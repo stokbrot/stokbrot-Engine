@@ -143,7 +143,11 @@ int main(int argc, char **argv) {
     auto finish = [&](int exitCode) {
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
         if (options.headlessVulkan) {
-            gpu.reset(); // destroy first: leak reports from vkDestroyDevice must be counted too
+            if (gpu) {
+                gpu->reportStats(stats); // before the device goes: the memory the run still held
+                gpu.reset(); // destroy first: leak reports from vkDestroyDevice must be counted too
+            }
+            stats.setCounter("gpu.leaks", stok::gpuLeakedResources());
             const stok::GpuValidationCounts validation = stok::gpuValidationCounts();
             stats.setCounter("gpu.validation.errors", validation.errors);
             stats.setCounter("gpu.validation.warnings", validation.warnings);

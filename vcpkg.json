@@ -12,6 +12,7 @@
     "sdl3",
     "spdlog",
     "vk-bootstrap",
+    "vulkan-memory-allocator",
     "volk",
     "vulkan-headers",
     { "name": "tracy", "features": [ "on-demand" ] }

@@ -532,6 +532,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--headless-vulkan: stats name the device and say validation was on",
           bool(g.get("run", {}).get("gpu.device")) and g["run"].get("gpu.validation") is True
           and g["run"].get("headless") is True, g.get("run"))
+    check("--headless-vulkan: no leaked GPU resources and a memory entry per tag (Task 2.2)",
+          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.memory.total.bytes") == 0
+          and all(f"gpu.memory.{tag}.bytes" in g["counters"]
+                  for tag in ("staging", "geometry", "texture", "rendertarget", "readback", "misc")), g.get("counters"))
     r = run("--headless-vulkan", "--frames", "1", "--set", "gpu.simulate_missing_feature=dynamicRendering",
             "--stats", str(gpu_stats))
     check("a missing GPU feature exits 1 and names the feature and its Vulkan version",

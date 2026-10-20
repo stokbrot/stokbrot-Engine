@@ -64,7 +64,7 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 - Vulkan validation must report ZERO errors in every run
 
 ## Where the project stands (read this first in a new session)
-Phases 0 and 1 are done (core services, platform layer, input, tests); **Phase 2 (Vulkan) is in progress: 2.1 done, next is 2.2**. The phase report, deviations and open
+Phases 0 and 1 are done (core services, platform layer, input, tests); **Phase 2 (Vulkan) is in progress: 2.1 and 2.2 done, next is 2.3**. The phase report, deviations and open
 issues are at the end of Phase 1 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write

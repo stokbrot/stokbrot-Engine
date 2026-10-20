@@ -1,13 +1,10 @@
 #include "stok/gpu/gpu_device.hpp"
+#include "gpu/gpu_device_impl.hpp"
 
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
-
-#include <volk.h> // first: it defines VK_NO_PROTOTYPES before vulkan_core.h is seen
-
-#include <VkBootstrap.h>
 
 #include <algorithm>
 #include <atomic>
@@ -207,25 +204,21 @@ bool loadVulkanOnce() {
 
 } // namespace
 
-struct GpuDevice::Impl {
-    vkb::Instance instance;
-    vkb::Device device;
-    VkQueue graphicsQueue = VK_NULL_HANDLE;
-    uint32_t graphicsQueueFamily = 0;
-    GpuDeviceInfo info;
-
-    ~Impl() {
-        STOK_PROFILE_ZONE("GpuDevice destroy");
-        if (device.device != VK_NULL_HANDLE) {
-            vkDeviceWaitIdle(device.device);
-            vkb::destroy_device(device);
+GpuDevice::Impl::~Impl() {
+    STOK_PROFILE_ZONE("GpuDevice destroy");
+    if (device.device != VK_NULL_HANDLE) {
+        vkDeviceWaitIdle(device.device);
+        releaseLeakedResources();
+        if (allocator != nullptr) {
+            vmaDestroyAllocator(allocator);
         }
-        if (instance.instance != VK_NULL_HANDLE) {
-            vkb::destroy_instance(instance); // also the debug messenger: leak reports above still reach it
-        }
-        g_deviceExists.store(false);
+        vkb::destroy_device(device);
     }
-};
+    if (instance.instance != VK_NULL_HANDLE) {
+        vkb::destroy_instance(instance); // also the debug messenger: leak reports above still reach it
+    }
+    g_deviceExists.store(false);
+}
 
 std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std::string *error) {
     STOK_PROFILE_ZONE("GpuDevice create");
@@ -343,6 +336,24 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
     }
     impl->graphicsQueue = queue->first;
     impl->graphicsQueueFamily = queue->second;
+
+    {
+        VmaAllocatorCreateInfo allocatorInfo{};
+        allocatorInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT; // bufferDeviceAddress is a required feature
+        allocatorInfo.physicalDevice = physical->physical_device;
+        allocatorInfo.device = impl->device.device;
+        allocatorInfo.instance = impl->instance.instance;
+        allocatorInfo.vulkanApiVersion = VK_API_VERSION_1_3;
+        VmaVulkanFunctions functions{}; // VMA fetches the rest itself (VMA_DYNAMIC_VULKAN_FUNCTIONS)
+        functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+        functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+        allocatorInfo.pVulkanFunctions = &functions;
+        const VkResult result = vmaCreateAllocator(&allocatorInfo, &impl->allocator);
+        if (result != VK_SUCCESS) {
+            return fail(std::format("cannot create the GPU memory allocator (VkResult {})", static_cast<int>(result)));
+        }
+    }
+    impl->debugUtils = impl->instance.debug_messenger != VK_NULL_HANDLE; // the messenger needs VK_EXT_debug_utils
 
     impl->info = {.name = chosen->name,
                   .type = deviceTypeName(chosen->type),
