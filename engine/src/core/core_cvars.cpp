@@ -27,6 +27,15 @@ void registerCoreCVars(CVarRegistry &registry) {
         }
     });
 
+    registry.add("jobs.single_threaded", false,
+                 "Run every job inline on the calling thread (a debugging aid: results must not change)");
+    registry.add<int64_t>("jobs.threads", 0, "Threads that run jobs, including the main thread; 0 = all hardware threads (read at startup)",
+                          CVAR_READ_ONLY, [](const CVarValue &value) -> std::string {
+                              const int64_t threads = std::get<int64_t>(value);
+                              return (threads >= 0 && threads <= 256) ? std::string()
+                                                                      : "must be between 0 and 256, got " + std::to_string(threads);
+                          });
+
     registry.add<int64_t>("mem.frame_arena_kib", 1024, "Size of the per-frame arena in KiB (read at startup)",
                           CVAR_READ_ONLY, [](const CVarValue &value) -> std::string {
                               const int64_t kib = std::get<int64_t>(value);

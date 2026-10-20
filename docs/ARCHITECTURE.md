@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -32,7 +32,7 @@ Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
@@ -82,7 +82,8 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test) | doctest unit tests, one entry per test case |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17) |
+| `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
@@ -159,6 +160,40 @@ the new object. Details worth knowing:
 - `raw()` / `fromRaw()` convert to a 64-bit number for scripts and save files; `forEach(fn(handle, object))` visits live objects.
 - **Not thread-safe**: concurrent reads (`get`, `forEach`, `size`) are fine while nobody creates or destroys; every `create`/`destroy`
   needs exclusive access (lock, or one pool per thread). The pool reports its chunk memory to the `MemoryTag` given to the constructor.
+
+## Job system (`stok/core/jobs.hpp`)
+
+A thread pool on enkiTS (private; no enkiTS type is in a public header). `JobSystem(threadCount)` runs jobs on `threadCount`
+threads in total (0 = all hardware threads: one worker per hardware thread minus one, and the calling thread), and the thread that
+waits helps run jobs. `parallelFor(count, batchSize, fn(begin, end, threadIndex))` visits `[0, count)` exactly once and returns when
+done; a `JobGroup` is the "counter you can wait on": `run(job)`, async `parallelFor`, `wait()`, `isDone()`, `pending()`, and its
+destructor waits so a job can never outlive what it uses. Facts to know:
+
+- `batchSize` is a **grain-size hint**, not a guarantee: enkiTS may split ranges smaller (a test caught the opposite assumption).
+  Only "disjoint and covering `[0, count)`" is promised. `threadIndex < threadCount()` is for per-thread scratch data.
+- Submit and wait only from the creating thread or from inside a job; any other thread is a `STOK_VERIFY` failure and the work runs
+  inline on the caller. A job may start jobs and wait for them (nested `parallelFor` is tested to three levels), but only for its own.
+- **Single-thread fallback:** cvar `jobs.single_threaded` (or `setSingleThreaded`) runs everything inline, in order, on the caller,
+  with exact batch sizes. Threaded and single-threaded results must be identical; the tests compare them for many sizes.
+  `jobs.threads` (read-only, 0 = automatic) sets the thread count at startup.
+- Stats in the player's stats file: `jobs.threads`, `jobs.parallelForCalls`, `jobs.jobsRun`, `jobs.batches`. Each batch is a Tracy
+  zone ("job batch"), so a connected profiler shows which threads ran what.
+- **ThreadSanitizer is not available** with MSVC (docs/ENVIRONMENT.md), so the "TSan clean" criterion of Task 1.6 is open: it needs a Linux CI
+  job or a 🧑 run elsewhere (decision 007). What stands in for it here: exact-once visitation checked per index, threaded == single-threaded
+  results, a rendezvous test that only passes if ranges truly overlap on two threads, nested/stress tests (1000 random iterations),
+  all repeated 30 times under ASan and in release without a failure.
+
+**Measured speed-up** (`stok_jobs_benchmark --items 1000000 --repeat 5`, `dev` build, Ryzen 5 3600: 6 cores / 12 threads; median ms):
+
+| Workload | plain loop | jobs, 1 thread | 2 | 4 | 6 | 8 | 12 threads | best speed-up |
+|---|---|---|---|---|---|---|---|---|
+| light, 4 integer rounds/item | 3.70 | 3.57 | 1.85 | 1.06 | 0.81 | 0.65 | 0.66 | 5.7x at 8 threads |
+| heavy, 200 rounds/item | 316.9 | 304.6 | 164.8 | 90.2 | 60.8 | 46.2 | 35.4 | 9.0x at 12 threads |
+
+Read this honestly: the heavy workload scales almost linearly up to the 6 physical cores (87% efficiency at 6) and gains a further
+~1.7x from the second hardware thread per core; the light workload is limited by memory bandwidth and scheduling overhead, and
+12 threads are no faster than 8. The inline single-thread mode is 0.74x of a plain loop on the light workload (a `std::function` call
+per range), about equal on the heavy one. Every threaded result was verified equal to the plain loop.
 
 ## Console variables and config files (`stok/core/cvar.hpp`)
 

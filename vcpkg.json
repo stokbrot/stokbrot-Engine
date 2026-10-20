@@ -5,6 +5,7 @@
   "builtin-baseline": "469a0504e4a6ebf6173d1c0f51a7fa34c382fd43",
   "dependencies": [
     "doctest",
+    "enkits",
     "glfw3",
     "glm",
     "nlohmann-json",

@@ -8,6 +8,7 @@ add_executable(stok_tests
     core/cvar_tests.cpp
     core/frame_stats_tests.cpp
     core/handle_tests.cpp
+    core/jobs_tests.cpp
     core/log_tests.cpp
     core/memory_tests.cpp
     core/project_tests.cpp
@@ -18,7 +19,8 @@ stok_target_defaults(stok_tests)
 
 # one ctest entry per doctest test case
 include(doctest)
-doctest_discover_tests(stok_tests)
+# a hang (a deadlock in a job test, say) must fail the test, not stall the run
+doctest_discover_tests(stok_tests PROPERTIES TIMEOUT 120)
 
 # a program that fails an assertion on purpose; the test checks how the failure looks
 add_executable(stok_assert_demo assert_demo.cpp)
@@ -27,6 +29,13 @@ stok_target_defaults(stok_assert_demo)
 add_test(NAME assert_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/assert_smoke.py
             $<TARGET_FILE:stok_assert_demo> $<IF:$<CONFIG:Release>,off,on>)
+
+# job system benchmark: a real run is manual (`stok_jobs_benchmark`), ctest runs a quick correctness pass
+add_executable(stok_jobs_benchmark jobs_benchmark.cpp)
+target_link_libraries(stok_jobs_benchmark PRIVATE stok::engine)
+stok_target_defaults(stok_jobs_benchmark)
+add_test(NAME jobs_benchmark_quick COMMAND stok_jobs_benchmark --quick)
+set_tests_properties(jobs_benchmark_quick PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "all results match the plain loop")
 
 # end-to-end: run the real player and check its exit codes and stats file
 add_test(NAME player_smoke

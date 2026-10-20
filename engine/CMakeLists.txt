@@ -1,5 +1,6 @@
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
+find_package(enkiTS CONFIG REQUIRED)
 
 add_library(stok_engine STATIC
     src/core/assert.cpp
@@ -8,6 +9,7 @@ add_library(stok_engine STATIC
     src/core/cvar.cpp
     src/core/frame_stats.cpp
     src/core/input_script.cpp
+    src/core/jobs.cpp
     src/core/log.cpp
     src/core/memory.cpp
     src/core/project.cpp
@@ -21,7 +23,7 @@ target_include_directories(stok_engine
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # JSON and the logging backend are implementation details: no public header includes them
-target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
+target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS)
 
 # Tracy is PUBLIC on purpose: STOK_PROFILE_ZONE expands in the caller's code (stok/core/profile.hpp).
 # Linking Tracy::TracyClient is what enables it (the target defines TRACY_ENABLE); OFF = not linked.

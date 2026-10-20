@@ -262,6 +262,28 @@ with tempfile.TemporaryDirectory() as tmp:
           r.returncode == EXIT_OK and "must be between 1 and 1048576 KiB" in r.stderr and
           json.loads(stats_path.read_text())["counters"].get("frameArena.capacityBytes") == 1024 * 1024, r.stderr)
 
+    # job system (Task 1.6)
+    r = run("--frames", "1", "--stats", str(stats_path))
+    counters = json.loads(stats_path.read_text())["counters"]
+    check("stats: the job system runs with at least one thread and counts its work",
+          counters.get("jobs.threads", 0) >= 1 and counters.get("jobs.parallelForCalls") == 0, counters)
+    r = run("--frames", "1", "--stats", str(stats_path), "--set", "jobs.single_threaded=true")
+    stats = json.loads(stats_path.read_text())
+    check("--set jobs.single_threaded=true works and is listed in the stats",
+          r.returncode == EXIT_OK and stats["run"].get("cvar.jobs.single_threaded") is True, r.stderr)
+    user_jobs = tmp / "jobs_user_dir"
+    user_jobs.mkdir()
+    (user_jobs / "user.cfg").write_text("jobs.threads = 3\n")
+    r = run("--frames", "1", "--user-dir", str(user_jobs), "--stats", str(stats_path))
+    check("jobs.threads from a config layer sets the thread count",
+          json.loads(stats_path.read_text())["counters"].get("jobs.threads") == 3, r.stderr)
+    r = run("--frames", "1", "--set", "jobs.threads=2")
+    check("jobs.threads is read-only at runtime", r.returncode == EXIT_USAGE and "read-only" in r.stderr, r.stderr)
+    (user_jobs / "user.cfg").write_text("jobs.threads = 5000\n")
+    r = run("--frames", "1", "--user-dir", str(user_jobs), "--stats", str(stats_path))
+    check("an impossible jobs.threads is warned about and ignored",
+          r.returncode == EXIT_OK and "must be between 0 and 256" in r.stderr, r.stderr)
+
     # default user folder: %APPDATA%\Stokbrot\<project name or "player">, with an unsafe name made safe
     appdata = tmp / "appdata"
     env = {**os.environ, "APPDATA": str(appdata)}

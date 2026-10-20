@@ -84,6 +84,13 @@ of one type that come and go use an `ObjectPool<T>`. Containers that stay around
 memory shows up per system. Reserve before a hot loop (`vector::reserve`) so the loop itself never allocates; a test that wraps
 it in `AllocationScope` and checks `count() == 0` is the proof. Never keep a pointer into the arena across `reset()`.
 
+## Jobs and threads
+
+Parallel work goes through `stok::JobSystem` (`parallelFor`, `JobGroup`), never through ad-hoc `std::thread`s. Write the loop body so
+that each index only touches its own data (or per-thread scratch indexed by `threadIndex`), then check that `jobs.single_threaded=true`
+gives the same result: every new parallel system gets a test that compares the two. Do not hold a mutex while waiting for jobs, and
+keep jobs short; jobs must not throw. Shared state a job reads must not change while the job runs.
+
 ## Handles
 
 Systems hand out `Handle<Tag>` values, never raw pointers, for anything that can be destroyed while others still refer to it

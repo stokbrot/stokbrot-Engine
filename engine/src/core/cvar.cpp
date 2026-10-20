@@ -314,6 +314,16 @@ void CVarRegistry::addChangeCallback(detail::CVarEntry *entry, std::function<voi
     entry->callbacks.push_back(std::move(callback));
 }
 
+bool CVarRegistry::onChange(std::string_view name, std::function<void(const CVarValue &)> callback) {
+    std::lock_guard lock(mutex_);
+    detail::CVarEntry *entry = find(name);
+    if (!entry) {
+        return false;
+    }
+    entry->callbacks.push_back(std::move(callback));
+    return true;
+}
+
 detail::CVarEntry *CVarRegistry::find(std::string_view name) const {
     const auto it = entries_.find(name);
     return it == entries_.end() ? nullptr : it->second.get();

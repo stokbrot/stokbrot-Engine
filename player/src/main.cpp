@@ -5,6 +5,7 @@
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
+#include "stok/core/jobs.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/memory.hpp"
 #include "stok/core/profile.hpp"
@@ -118,6 +119,7 @@ int main(int argc, char **argv) {
     stok::CVarRegistry &cvars = stok::CVarRegistry::global();
     stok::Vfs vfs;
     std::optional<stok::FrameArena> frameArena; // created once the cvars are loaded; reset every frame
+    std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
 
     // A command-line path is either a real path or a virtual one (user://...).
     auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
@@ -159,6 +161,13 @@ int main(int argc, char **argv) {
         if (frameArena) {
             stats.setCounter("frameArena.capacityBytes", static_cast<int64_t>(frameArena->capacity()));
             stats.setCounter("frameArena.peakBytes", static_cast<int64_t>(frameArena->peak()));
+        }
+        if (jobs) {
+            const stok::JobStats work = jobs->stats();
+            stats.setCounter("jobs.threads", work.threadCount);
+            stats.setCounter("jobs.parallelForCalls", work.parallelForCalls);
+            stats.setCounter("jobs.jobsRun", work.jobsRun);
+            stats.setCounter("jobs.batches", work.batches);
         }
         stok::logFlush();
         // Flush stdout ourselves: with the Tracy client loaded, text still buffered at process exit
@@ -261,6 +270,10 @@ int main(int argc, char **argv) {
     // the cvar is validated (1 KiB .. 1 GiB), so this cannot fail
     frameArena.emplace(static_cast<size_t>(std::get<int64_t>(cvars.info("mem.frame_arena_kib")->value)) * 1024,
                        stok::MemoryTag::Temp);
+
+    // jobs.threads is validated (0..256); 0 means all hardware threads
+    jobs.emplace(static_cast<uint32_t>(std::get<int64_t>(cvars.info("jobs.threads")->value)));
+    stok::bindJobSystemToCVars(*jobs, cvars);
 
     if (options.inputScript) {
         std::string error;
