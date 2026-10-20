@@ -30,6 +30,7 @@ add_subdirectory(engine)
 add_subdirectory(editor)
 add_subdirectory(player)
 add_subdirectory(cooker)
+add_subdirectory(tests)
 
 if(STOK_BUILD_SAMPLES)
     add_subdirectory(samples/hello_triangle)

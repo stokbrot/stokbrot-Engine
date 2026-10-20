@@ -18,7 +18,7 @@ Acceptance: a broken shader fails the build with the compiler message; a good on
 Goal: CMake only exposes `engine/include` publicly; a script (`tools/check_deps.py`) fails if a header violates the dependency direction or if projects include private headers. Add `-Werror` for own code.
 Acceptance: introducing a forbidden include makes the check fail (demonstrate and revert).
 
-**0.5 Agent observability harness** (most important task in Phase 0)
+**0.5 Agent observability harness** ✅ done 2026-10-20 (most important task in Phase 0)
 Goal: player flags `--headless`, `--frames N`, `--screenshot path`, `--stats path.json` (frame times, counts), `--input-script path.json`, `--seed`, deterministic exit codes. Initially it just runs an empty loop and writes the JSON.
 Acceptance: `player --headless --frames 10 --stats s.json` exits 0 with valid JSON; ctest runs it.
 

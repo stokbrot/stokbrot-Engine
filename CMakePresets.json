@@ -48,5 +48,16 @@
     { "name": "debug", "configurePreset": "debug" },
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" }
+  ],
+  "testPresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    { "name": "debug", "configurePreset": "debug", "inherits": "base" },
+    { "name": "dev", "configurePreset": "dev", "inherits": "base" },
+    { "name": "release", "configurePreset": "release", "inherits": "base" }
   ]
 }
