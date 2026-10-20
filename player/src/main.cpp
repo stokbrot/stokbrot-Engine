@@ -9,10 +9,12 @@
 #include "stok/core/profile.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
+#include "stok/core/vfs.hpp"
 
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <variant>
@@ -27,25 +29,52 @@ STOK_DEFINE_LOG_CATEGORY(Player, "player")
 
 namespace {
 
+namespace fs = std::filesystem;
+
 volatile std::sig_atomic_t g_interrupted = 0;
 
 void onInterrupt(int) { g_interrupted = 1; }
 
 // Folder of the running executable; engine_assets/ is copied next to it by the build.
-std::filesystem::path executableDirectory(const char *argv0) {
+fs::path executableDirectory(const char *argv0) {
 #if defined(_WIN32)
     wchar_t buffer[MAX_PATH * 4];
     const DWORD length = GetModuleFileNameW(nullptr, buffer, static_cast<DWORD>(std::size(buffer)));
     if (length > 0 && length < std::size(buffer)) {
-        return std::filesystem::path(std::wstring(buffer, length)).parent_path();
+        return fs::path(std::wstring(buffer, length)).parent_path();
     }
 #endif
-    return std::filesystem::absolute(argv0).parent_path();
+    return fs::absolute(argv0).parent_path();
+}
+
+// %APPDATA%/Stokbrot/<name>: where settings and saves of this project live by default.
+fs::path defaultUserDirectory(const std::string &name) {
+    fs::path base = fs::temp_directory_path();
+#if defined(_WIN32)
+    char *appData = nullptr;
+    size_t length = 0;
+    if (_dupenv_s(&appData, &length, "APPDATA") == 0 && appData != nullptr) {
+        base = appData;
+    }
+    std::free(appData);
+#endif
+    std::string folder = name;
+    for (char &c : folder) { // a project name is free text, a folder name is not
+        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 0x20) {
+            c = '_';
+        }
+    }
+    while (!folder.empty() && (folder.back() == '.' || folder.back() == ' ')) {
+        folder.pop_back();
+    }
+    return base / "Stokbrot" / (folder.empty() ? "player" : folder);
 }
 
 stok::FrameStats::RunValue toRunValue(const stok::CVarValue &value) {
     return std::visit([](const auto &v) -> stok::FrameStats::RunValue { return v; }, value);
 }
+
+bool isVirtualPath(const fs::path &path) { return path.string().find("://") != std::string::npos; }
 
 } // namespace
 
@@ -65,7 +94,8 @@ int main(int argc, char **argv) {
     }
 
     stok::installCrashHandler();
-    if (options.logFile) {
+    // A real log path can be opened right away; a virtual one (user://...) waits for the mounts.
+    if (options.logFile && !isVirtualPath(*options.logFile)) {
         std::string error;
         if (!stok::logAddFileSink(*options.logFile, &error)) {
             STOK_LOG_ERROR(Player, "{}", error);
@@ -84,6 +114,15 @@ int main(int argc, char **argv) {
     }
 
     stok::CVarRegistry &cvars = stok::CVarRegistry::global();
+    stok::Vfs vfs;
+
+    // A command-line path is either a real path or a virtual one (user://...).
+    auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
+        if (!isVirtualPath(argument)) {
+            return argument;
+        }
+        return vfs.resolveToDisk(argument.string(), forWrite, error);
+    };
 
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
@@ -97,13 +136,21 @@ int main(int argc, char **argv) {
         stats.setCounter("log.warnings", logged.warnings);
         stats.setCounter("log.errors", logged.errors);
         stats.setCounter("log.critical", logged.critical);
+        const stok::VfsStats files = vfs.stats();
+        stats.setCounter("vfs.reads", files.reads);
+        stats.setCounter("vfs.writes", files.writes);
+        stats.setCounter("vfs.bytesRead", files.bytesRead);
+        stats.setCounter("vfs.bytesWritten", files.bytesWritten);
+        stats.setCounter("vfs.misses", files.misses);
+        stats.setCounter("vfs.failures", files.failures);
         stok::logFlush();
         // Flush stdout ourselves: with the Tracy client loaded, text still buffered at process exit
         // was occasionally lost (decision 008).
         std::fflush(stdout);
         if (options.stats) {
             std::string error;
-            if (!stats.writeJson(*options.stats, &error)) {
+            const std::optional<fs::path> statsPath = realPath(*options.stats, true, &error);
+            if (!statsPath || !stats.writeJson(*statsPath, &error)) {
                 STOK_LOG_ERROR(Player, "cannot write stats: {}", error);
                 return exitCode == EXIT_OK ? static_cast<int>(EXIT_RUNTIME_FAILURE) : exitCode;
             }
@@ -131,45 +178,73 @@ int main(int argc, char **argv) {
         }
     }
 
-    std::filesystem::path projectConfig;
+    std::optional<stok::Project> project;
     if (options.project) {
-        const stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
+        stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
         if (!loaded.project) {
             STOK_LOG_ERROR(Player, "cannot open project: {}", loaded.error);
             return finish(EXIT_INPUT_FILE);
         }
-        const stok::Project &project = *loaded.project;
-        std::printf("stok_player: project: %s (engine %s, start scene %s)\n", project.name().c_str(),
-                    project.engineVersion().c_str(), project.startScene().c_str());
-        stats.setRunValue("project", project.name());
-        projectConfig = project.rootDirectory() / "config" / "project.cfg";
+        project = std::move(loaded.project);
+        std::printf("stok_player: project: %s (engine %s, start scene %s)\n", project->name().c_str(),
+                    project->engineVersion().c_str(), project->startScene().c_str());
+        stats.setRunValue("project", project->name());
+    }
+
+    // Mount the four schemes. A failed mount is a warning; whatever needs it fails later with a clear message.
+    {
+        const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory(project ? project->name() : "player");
+        const fs::path cacheDir = project ? project->rootDirectory() / ".cache" : userDir / "cache";
+        std::string error;
+        auto mount = [&](std::string_view scheme, const fs::path &folder, bool writable) {
+            if (!vfs.mountFolder(scheme, folder, 0, writable, &error)) {
+                STOK_LOG_WARN(Player, "{}", error);
+            }
+        };
+        mount("engine", executableDirectory(argv[0]) / "engine_assets", false);
+        if (project) {
+            mount("project", project->rootDirectory(), false);
+        }
+        mount("user", userDir, true);
+        mount("cache", cacheDir, true);
+    }
+    if (options.logFile && isVirtualPath(*options.logFile)) {
+        std::string error;
+        const std::optional<fs::path> logPath = realPath(*options.logFile, true, &error);
+        if (!logPath || !stok::logAddFileSink(*logPath, &error)) {
+            STOK_LOG_ERROR(Player, "cannot open the log file: {}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
     }
 
     // config layers: engine defaults -> project -> user (a bad line is a warning, never fatal)
-    auto loadLayer = [&](const std::filesystem::path &path, stok::CVarLayer layer, bool expected) {
-        const stok::CVarLoadResult result = cvars.loadFile(path, layer);
-        for (const std::string &error : result.errors) {
-            if (!result.opened && !expected) {
-                STOK_LOG_DEBUG(Player, "no {} config: {}", stok::cvarLayerName(layer), error);
-            } else {
+    auto loadLayer = [&](const std::string &path, stok::CVarLayer layer, bool expected) {
+        std::string error;
+        const std::optional<std::string> text = vfs.readText(path, &error);
+        if (!text) {
+            if (expected) {
                 STOK_LOG_WARN(Player, "{}", error);
+            } else {
+                STOK_LOG_DEBUG(Player, "no {} config: {}", stok::cvarLayerName(layer), error);
             }
+            return;
         }
-        if (result.opened) {
-            STOK_LOG_INFO(Player, "{} config {}: {} value(s) set", stok::cvarLayerName(layer), path.string(), result.applied);
+        const stok::CVarLoadResult result = cvars.loadText(*text, path, layer);
+        for (const std::string &problem : result.errors) {
+            STOK_LOG_WARN(Player, "{}", problem);
         }
+        STOK_LOG_INFO(Player, "{}: {} value(s) set", path, result.applied);
     };
-    loadLayer(executableDirectory(argv[0]) / "engine_assets" / "config" / "engine.cfg", stok::CVarLayer::Engine, true);
-    if (!projectConfig.empty()) {
-        loadLayer(projectConfig, stok::CVarLayer::Project, false);
+    loadLayer("engine://config/engine.cfg", stok::CVarLayer::Engine, true);
+    if (project) {
+        loadLayer("project://config/project.cfg", stok::CVarLayer::Project, false);
     }
-    if (options.userConfig) {
-        loadLayer(*options.userConfig, stok::CVarLayer::User, false);
-    }
+    loadLayer("user://user.cfg", stok::CVarLayer::User, false);
 
     if (options.inputScript) {
         std::string error;
-        const auto script = stok::InputScript::load(*options.inputScript, &error);
+        const std::optional<fs::path> scriptPath = realPath(*options.inputScript, false, &error);
+        const auto script = scriptPath ? stok::InputScript::load(*scriptPath, &error) : std::nullopt;
         if (!script) {
             STOK_LOG_ERROR(Player, "{}", error);
             return finish(EXIT_INPUT_FILE);
@@ -201,11 +276,11 @@ int main(int argc, char **argv) {
 
     if (options.saveConfig) {
         std::string error;
-        if (!cvars.saveFile(*options.userConfig, &error)) {
+        if (!vfs.writeFile("user://user.cfg", cvars.saveText(), &error)) {
             STOK_LOG_ERROR(Player, "cannot save the user config: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        STOK_LOG_INFO(Player, "saved user config {}", options.userConfig->string());
+        STOK_LOG_INFO(Player, "saved user://user.cfg");
     }
     return finish(EXIT_OK);
 }

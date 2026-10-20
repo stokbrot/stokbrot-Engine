@@ -38,7 +38,8 @@ class STOK_API Project {
 
     // Resolves a project-relative path ("scenes/main.scene") to an absolute path inside the
     // project folder. Returns nullopt for empty or absolute paths and for paths that leave the
-    // folder ("../x"). This is the minimal resolver; virtual paths come with the VFS (Task 1.3).
+    // folder ("../x"). This is the project loader's own check; other code uses project:// paths
+    // through stok::Vfs, which is stricter and refuses links that leave the folder.
     std::optional<std::filesystem::path> resolve(std::string_view relativePath) const;
 
   private:

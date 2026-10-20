@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -82,8 +82,8 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25) | doctest unit tests, one entry per test case |
-| `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `--user-config`, `--save-config`) |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15) | doctest unit tests, one entry per test case |
+| `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
 ## Logging, asserts and crashes (`stok/core/log.hpp`, `assert.hpp`, `crash.hpp`)
@@ -103,6 +103,27 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 - **Crashes:** `installCrashHandler()` logs the code and address of an unhandled exception and flushes. Minidumps are Task 12.3.
 - spdlog stays private: no public header includes it.
 
+## Virtual file system (`stok/core/vfs.hpp`)
+
+Code never uses real disk paths: it uses `scheme://relative/path` with the schemes `engine://`, `project://`, `user://`
+and `cache://`. A scheme can have several folder mounts; reads try the highest priority first (equal priority: the most
+recently mounted), writes go to the highest-priority *writable* mount and are atomic (temp file + rename). API: `mountFolder`,
+`unmountFolder`, `exists`, `readFile`/`readText`, `writeFile`, `listDirectory` (merged over the mounts), `resolveToDisk`
+(for tools and for handing a path to another library, such as the log file), `stats()`. Archive (`.stokpak`) mounts are Task 12.1.
+
+The player mounts: `engine://` = `<exe>/engine_assets` (read-only), `project://` = the project folder (read-only),
+`user://` = `--user-dir` or `%APPDATA%\Stokbrot\<project>` (writable), `cache://` = `<project>/.cache` or `<user>/cache` (writable).
+`--stats`, `--log` and `--input-script` accept `user://...` paths.
+
+**Path rules** (`parseVfsPath`, checked on every call): forward slashes only; no empty, `.` or `..` segments (so no
+escapes, even ones that would stay inside); no leading slash, `:` (drive letters, NTFS streams) or backslash; no control
+characters or `<>"|?*`; no segment ending in `.` or space (Windows treats `a.` as `a`); no device names (`con`, `nul`, `com1`,
+... with any extension: opening `nul` through a mount would open the NUL device). Names are UTF-8. A symlink or junction
+inside a mount that leads outside it is refused (verified by a test that creates a junction). These rules came from probing
+Windows behaviour (see the test names under `Vfs:`), not from assumption.
+Statistics in the stats file: `vfs.reads`, `vfs.writes`, `vfs.bytesRead`, `vfs.bytesWritten`, `vfs.misses` (lookups that found
+nothing, normal for optional files) and `vfs.failures` (invalid paths, refused writes, I/O errors, nothing mounted).
+
 ## Console variables and config files (`stok/core/cvar.hpp`)
 
 A cvar is a named, typed setting (`bool`, `int64_t`, `double`, `std::string`) registered once and readable from any
@@ -116,9 +137,9 @@ Names are lowercase and dot-separated (`r.vsync`, `input.mouse_sensitivity`); an
 | Layer | Source |
 |---|---|
 | code default | the value passed to `add()` |
-| `Engine` | `engine_assets/config/engine.cfg` |
-| `Project` | `<project>/config/project.cfg` |
-| `User` | the file given with `player --user-config PATH` (the user:// folder arrives with the VFS, Task 1.3) |
+| `Engine` | `engine://config/engine.cfg` |
+| `Project` | `project://config/project.cfg` |
+| `User` | `user://user.cfg` |
 | `Runtime` | `--set name=value`, `--log-level`, `CVar::set()` |
 
 **Config file format:** one `name = value` per line; `#` starts a comment (not inside quotes); strings may be quoted with
@@ -156,8 +177,8 @@ handler that was installed before it (Tracy's), so both work.
 | `--log PATH` | also write the log to this file (exit code 1 if it cannot be created) |
 | `--log-level LEVEL` | same as `--set log.level=LEVEL` |
 | `--set NAME=VALUE` | set a cvar for this run (Runtime layer); repeatable; a wrong name, type or value exits with code 2 |
-| `--user-config PATH` | load the User layer from this file (a missing file is fine) |
-| `--save-config` | after a successful run, write the changed saved cvars to `--user-config` (required with it) |
+| `--user-dir PATH` | the real folder behind `user://` (default `%APPDATA%\Stokbrot\<project name, or "player">`, unsafe characters in the name become `_`) |
+| `--save-config` | after a successful run, write the changed saved cvars to `user://user.cfg` |
 | `-h`, `--help` | usage |
 
 **Exit codes** (`player/src/exit_codes.hpp`): `0` ok, `1` runtime failure (for example the stats file cannot be
@@ -182,5 +203,6 @@ for every cvar whose value differs from its default (for example `"cvar.log.leve
 A project is a folder with one `<name>.stokproj` JSON file (`name`, `engineVersion`, `startScene`, optional flat
 `settings`). `stok::Project::load()` accepts the file or the folder, reports errors as values that name the file, and
 applies the version rule of decision 006. `Project::resolve()` maps project-relative paths to absolute ones and rejects
-absolute paths and `../` escapes. It does not follow symlinks and is replaced by `project://` in Task 1.3.
+absolute paths and `../` escapes. It does not follow symlinks; new code should use `project://` paths through the VFS
+instead (it is stricter and link-safe), and `resolve()` is kept for the project loader's own checks.
 The scene named by `startScene` does not have to exist yet.

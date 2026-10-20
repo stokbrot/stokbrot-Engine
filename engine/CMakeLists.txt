@@ -10,7 +10,8 @@ add_library(stok_engine STATIC
     src/core/input_script.cpp
     src/core/log.cpp
     src/core/project.cpp
-    src/core/version.cpp)
+    src/core/version.cpp
+    src/core/vfs.cpp)
 add_library(stok::engine ALIAS stok_engine)
 
 # include/ is the ONLY public include directory; src/ stays private to the engine

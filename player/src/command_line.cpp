@@ -96,11 +96,11 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.set.emplace_back(text);
-        } else if (flag == "--user-config") {
+        } else if (flag == "--user-dir") {
             if (!value(text)) {
                 return result;
             }
-            options.userConfig = std::filesystem::path(text);
+            options.userDir = std::filesystem::path(text);
         } else if (flag == "--save-config") {
             options.saveConfig = true;
         } else if (flag == "--input-script") {
@@ -113,9 +113,6 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             return result;
         }
     }
-    if (options.saveConfig && !options.userConfig) {
-        result.error = "--save-config needs --user-config PATH (the file to write)";
-    }
     return result;
 }
 
@@ -126,15 +123,15 @@ const char *usageText() {
            "  --headless            run without a window (recorded in the stats; no window exists yet)\n"
            "  --frames N            run exactly N frames, then exit (default: until Ctrl+C)\n"
            "  --project PATH        open a project: a .stokproj file or a folder containing one\n"
-           "  --stats PATH          write run statistics (frame times, counters) as JSON\n"
+           "  --stats PATH          write run statistics (frame times, counters) as JSON (real or user:// path)\n"
            "  --screenshot PATH     save the last frame as PNG (not available until Task 2.4)\n"
            "  --input-script PATH   load a scripted input file {\"events\": [...]} (events are not\n"
            "                        executed until Task 1.8; the file is validated and counted)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
            "  --set NAME=VALUE      set a console variable (cvar) for this run; repeatable\n"
-           "  --user-config PATH    load the user cvar layer from this file (missing is fine)\n"
-           "  --save-config         write the changed saved cvars to --user-config after a successful run\n"
-           "  --log PATH            also write the log to this file\n"
+           "  --user-dir PATH       the folder behind user:// (default %APPDATA%\\Stokbrot\\<project or player>)\n"
+           "  --save-config         write the changed saved cvars to user://user.cfg after a successful run\n"
+           "  --log PATH            also write the log to this file (a real path, or user://... once mounted)\n"
            "  --log-level LEVEL     minimum log level for every category (default info)\n"
            "  -h, --help            show this text\n"
            "\n"

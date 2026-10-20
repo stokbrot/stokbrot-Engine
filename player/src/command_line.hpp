@@ -22,8 +22,8 @@ struct CommandLine {
     std::optional<std::filesystem::path> logFile;
     std::optional<stok::LogLevel> logLevel; // applies to every log category
     std::vector<std::string> set;           // "name=value" strings from --set, in order
-    std::optional<std::filesystem::path> userConfig;
-    bool saveConfig = false;                // write the user config at the end of a successful run
+    std::optional<std::filesystem::path> userDir; // the real folder behind user:// (default: %APPDATA%/Stokbrot/<name>)
+    bool saveConfig = false;                // write user://user.cfg at the end of a successful run
 };
 
 struct ParseResult {

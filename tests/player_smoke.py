@@ -4,6 +4,7 @@
 Usage: player_smoke.py <path to stok_player.exe>
 """
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -15,8 +16,19 @@ EXIT_OK, EXIT_USAGE, EXIT_INPUT_FILE, EXIT_NOT_AVAILABLE = 0, 2, 3, 4  # player/
 failures = []
 
 
-def run(*args):
-    return subprocess.run([PLAYER, *args], capture_output=True, text=True, timeout=60)
+_run_counter = 0
+SCRATCH = None  # a fresh folder per run() call for user://, set below
+
+
+def run(*args, env=None, own_user_dir=True):
+    """Runs the player. Unless the test passes its own --user-dir, the run gets a private empty one,
+    so a developer's real %APPDATA%\\Stokbrot settings can never leak into the tests."""
+    global _run_counter
+    extra = []
+    if own_user_dir and "--user-dir" not in args:
+        _run_counter += 1
+        extra = ["--user-dir", str(SCRATCH / f"user{_run_counter}")]
+    return subprocess.run([PLAYER, *extra, *args], capture_output=True, text=True, timeout=60, env=env)
 
 
 def check(name, condition, detail=""):
@@ -27,6 +39,7 @@ def check(name, condition, detail=""):
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
+    SCRATCH = tmp / "scratch"
     stats_path = tmp / "s.json"
 
     # headless run: exactly 10 frames, valid stats
@@ -147,53 +160,105 @@ with tempfile.TemporaryDirectory() as tmp:
     (layered / "config").mkdir(parents=True)
     (layered / "layered.stokproj").write_text('{"name": "Layered", "engineVersion": "0.1.0", "startScene": "s.scene"}')
     (layered / "config" / "project.cfg").write_text("# project defaults\nlog.level = warn\n")
-    user_cfg = tmp / "user.cfg"
+    user_dir = tmp / "the_user_dir"  # the folder behind user://
+    user_dir.mkdir()
+    user_cfg = user_dir / "user.cfg"  # user://user.cfg
     r, level = cvar_level("--project", str(layered))
     check("project.cfg sets a cvar", r.returncode == EXIT_OK and level == "warn", f"{r.stderr} / {level}")
     user_cfg.write_text('log.level = "error"\n')
-    r, level = cvar_level("--project", str(layered), "--user-config", str(user_cfg))
-    check("the user config beats project.cfg", level == "error", level)
-    r, level = cvar_level("--project", str(layered), "--user-config", str(user_cfg), "--set", "log.level=debug")
+    r, level = cvar_level("--project", str(layered), "--user-dir", str(user_dir))
+    check("user://user.cfg beats project.cfg", level == "error", level)
+    r, level = cvar_level("--project", str(layered), "--user-dir", str(user_dir), "--set", "log.level=debug")
     check("--set beats the user config", level == "debug", level)
 
     # bad --set values are usage errors, and say why
     for args, expected in ((["--set", "no.such=1"], "unknown cvar 'no.such'"),
                            (["--set", "log.level=loud"], "expects trace, debug, info"),
                            (["--set", "log.level"], "name=value"),
-                           (["--set", "=5"], "name=value"),
-                           (["--save-config"], "--user-config")):
+                           (["--set", "=5"], "name=value")):
         r = run("--frames", "1", *args)
         check(f"usage error exits 2: {' '.join(args)}", r.returncode == EXIT_USAGE and expected in r.stderr,
               f"exit {r.returncode}: {r.stderr}")
 
     # a malformed config file is a warning with file:line, never fatal
     user_cfg.write_text("log.level = warn\nthis is not a setting\nno.such = 1\n")
-    r = run("--frames", "1", "--user-config", str(user_cfg), "--stats", str(stats_path))
+    r = run("--frames", "1", "--user-dir", str(user_dir), "--stats", str(stats_path))
     check("a malformed user config does not stop the run", r.returncode == EXIT_OK, f"exit {r.returncode}")
     check("the malformed lines are warned about with file:line",
-          "user.cfg:2: expected 'name = value'" in r.stderr and "user.cfg:3: unknown cvar 'no.such'" in r.stderr, r.stderr)
+          "user://user.cfg:2: expected 'name = value'" in r.stderr and "user://user.cfg:3: unknown cvar 'no.such'" in r.stderr,
+          r.stderr)
     check("stats: log.warnings counts them", json.loads(stats_path.read_text())["counters"]["log.warnings"] == 2)
     check("the valid line of a partly bad config still applies",
           json.loads(stats_path.read_text())["run"].get("cvar.log.level") == "warn")
 
-    # --save-config writes what changed, and the next run loads it
-    saved = tmp / "saved" / "user.cfg"
-    r = run("--frames", "1", "--set", "log.level=debug", "--user-config", str(saved), "--save-config")
-    check("--save-config exits 0 and creates the file (and its folder)", r.returncode == EXIT_OK and saved.is_file(), r.stderr)
-    check("the saved file lists the changed saved cvar", 'log.level = "debug"' in saved.read_text(), saved.read_text())
-    r, level = cvar_level("--user-config", str(saved))
+    # --save-config writes what changed to user://user.cfg, and the next run loads it
+    saved_dir = tmp / "saved_user_dir"
+    r = run("--frames", "1", "--set", "log.level=debug", "--user-dir", str(saved_dir), "--save-config")
+    check("--save-config exits 0 and creates user://user.cfg (and its folder)",
+          r.returncode == EXIT_OK and (saved_dir / "user.cfg").is_file(), r.stderr)
+    check("the saved file lists the changed saved cvar", 'log.level = "debug"' in (saved_dir / "user.cfg").read_text(),
+          (saved_dir / "user.cfg").read_text())
+    r, level = cvar_level("--user-dir", str(saved_dir))
     check("the next run loads the saved value", level == "debug", level)
-    r = run("--frames", "1", "--user-config", str(tmp / "saved" / "empty.cfg"), "--save-config")
+    empty_dir = tmp / "empty_user_dir"
+    r = run("--frames", "1", "--user-dir", str(empty_dir), "--save-config")
     check("saving with nothing changed writes a file without settings",
-          "log.level" not in (tmp / "saved" / "empty.cfg").read_text())
-    r = run("--frames", "1", "--user-config", str(blocker / "user.cfg"), "--save-config")
-    check("an unwritable user config path exits 1", r.returncode == 1, f"exit {r.returncode}: {r.stderr}")
+          r.returncode == EXIT_OK and "log.level" not in (empty_dir / "user.cfg").read_text())
+    r = run("--frames", "1", "--user-dir", str(blocker / "sub"), "--save-config")
+    check("an unwritable user folder exits 1 and says so",
+          r.returncode == 1 and "cannot create folder" in r.stderr and
+          "cannot save the user config: nothing is mounted for user://" in r.stderr, f"exit {r.returncode}: {r.stderr}")
+
+    # virtual file system (Task 1.3)
+    vdir = tmp / "vfs_user_dir"
+    r = run("--frames", "1", "--user-dir", str(vdir), "--stats", "user://out/stats.json", "--log", "user://logs/p.log")
+    check("--stats user://... writes into the user folder (creating folders)",
+          r.returncode == EXIT_OK and (vdir / "out" / "stats.json").is_file(), f"exit {r.returncode}: {r.stderr}")
+    check("--log user://... writes the log into the user folder",
+          (vdir / "logs" / "p.log").is_file() and "[info] [player]" in (vdir / "logs" / "p.log").read_text())
+    vstats = json.loads((vdir / "out" / "stats.json").read_text())
+    check("stats: vfs counters are recorded (engine.cfg was read, nothing failed)",
+          vstats["counters"].get("vfs.reads", 0) >= 1 and vstats["counters"].get("vfs.failures") == 0, vstats["counters"])
+    check("stats: a missing optional user.cfg is a miss, not a failure", vstats["counters"].get("vfs.misses", 0) >= 1)
+
+    for bad_stats, expected in (("engine://stats.json", "no writable mount"),
+                                ("project://stats.json", "no writable mount"),
+                                ("user://../escape.json", "'..' is not allowed"),
+                                ("nosuch://stats.json", "unknown scheme")):
+        r = run("--frames", "1", "--project", str(layered), "--stats", bad_stats)
+        check(f"--stats {bad_stats} exits 1 with a clear reason",
+              r.returncode == 1 and expected in r.stderr, f"exit {r.returncode}: {r.stderr}")
+    check("a refused --stats path wrote nothing outside the user folder", not (tmp / "escape.json").exists())
+
+    (vdir / "in.json").write_text(json.dumps({"events": [{}, {}, {}]}))
+    r = run("--frames", "1", "--user-dir", str(vdir), "--input-script", "user://in.json", "--stats", str(stats_path))
+    check("--input-script user://... reads through the VFS",
+          r.returncode == EXIT_OK and json.loads(stats_path.read_text())["counters"].get("inputEvents") == 3,
+          f"exit {r.returncode}: {r.stderr}")
+    r = run("--frames", "1", "--user-dir", str(vdir), "--input-script", "user://missing.json")
+    check("a missing virtual --input-script exits 3", r.returncode == EXIT_INPUT_FILE, f"exit {r.returncode}: {r.stderr}")
+
+    check("a project gets its .cache/ folder (cache://) created", (layered / ".cache").is_dir())
+
+    # default user folder: %APPDATA%\Stokbrot\<project name or "player">, with an unsafe name made safe
+    appdata = tmp / "appdata"
+    env = {**os.environ, "APPDATA": str(appdata)}
+    r = run("--frames", "1", "--set", "log.level=debug", "--save-config", env=env, own_user_dir=False)
+    check("without --user-dir the user folder is %APPDATA%/Stokbrot/player",
+          r.returncode == EXIT_OK and (appdata / "Stokbrot" / "player" / "user.cfg").is_file(), f"{r.stderr}")
+    odd = tmp / "odd"
+    odd.mkdir()
+    (odd / "odd.stokproj").write_text('{"name": "Bad:Name/x?.", "engineVersion": "0.1.0", "startScene": "s.scene"}')
+    r = run("--frames", "1", "--project", str(odd), "--set", "log.level=debug", "--save-config", env=env, own_user_dir=False)
+    check("a project's user folder is named after it, unsafe characters replaced",
+          r.returncode == EXIT_OK and (appdata / "Stokbrot" / "Bad_Name_x_" / "user.cfg").is_file(),
+          f"{sorted(p.name for p in (appdata / 'Stokbrot').glob('*'))} {r.stderr}")
 
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
         flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
-        "--set", "--user-config", "--save-config")))
+        "--set", "--user-dir", "--save-config")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

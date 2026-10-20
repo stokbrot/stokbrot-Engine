@@ -16,8 +16,7 @@ option(STOK_BUILD_SAMPLES "Build samples/ (hello_triangle)" ON)
 include(cmake/StokTargetDefaults.cmake)
 include(cmake/StokShaders.cmake)
 
-# engine_assets/ next to the executables (build/<preset>/bin/engine_assets); the virtual file system
-# will mount it as engine:// (Task 1.3)
+# engine_assets/ next to the executables (build/<preset>/bin/engine_assets); the player mounts it as engine://
 add_custom_target(stok_engine_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/engine_assets ${CMAKE_BINARY_DIR}/bin/engine_assets
     COMMENT "Copying engine_assets")

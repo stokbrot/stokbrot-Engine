@@ -26,7 +26,10 @@ Lighting math happens in linear HDR; conversion to display happens once, at the 
 
 Code never hard-codes file system paths. It uses virtual paths: `engine://` (engine-owned data), `project://`
 (the open project), `user://` (settings, saves), `cache://` (cooked data, never committed). The virtual file
-system arrives in Task 1.3. Until then `Project::resolve()` is the only resolver, and it stays inside the project folder.
+system is `stok::Vfs` (ARCHITECTURE.md): read and write through it, and ask it for a real path
+(`resolveToDisk`) only when another library needs one. Path rules are strict and checked on every call: no `..`, no
+absolute paths, no backslashes or colons, no Windows device names. User data goes to `user://`, derived data to `cache://`;
+nothing writes into `engine://` or `project://` at run time.
 
 ## Naming
 
