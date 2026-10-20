@@ -3,7 +3,8 @@ find_package(nlohmann_json CONFIG REQUIRED) # tests parse the JSON files the eng
 
 add_executable(stok_tests
     main.cpp
-    core/frame_stats_tests.cpp)
+    core/frame_stats_tests.cpp
+    core/project_tests.cpp)
 target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json)
 stok_target_defaults(stok_tests)
 

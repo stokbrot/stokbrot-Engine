@@ -3,6 +3,7 @@
 
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
+#include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 
 #include <chrono>
@@ -53,6 +54,18 @@ int main(int argc, char **argv) {
         }
         return exitCode;
     };
+
+    if (options.project) {
+        const stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
+        if (!loaded.project) {
+            std::fprintf(stderr, "stok_player: cannot open project: %s\n", loaded.error.c_str());
+            return finish(EXIT_INPUT_FILE);
+        }
+        const stok::Project &project = *loaded.project;
+        std::printf("stok_player: project: %s (engine %s, start scene %s)\n", project.name().c_str(),
+                    project.engineVersion().c_str(), project.startScene().c_str());
+        stats.setRunValue("project", project.name());
+    }
 
     if (options.inputScript) {
         std::string error;

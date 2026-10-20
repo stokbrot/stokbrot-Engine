@@ -3,6 +3,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 add_library(stok_engine STATIC
     src/core/frame_stats.cpp
     src/core/input_script.cpp
+    src/core/project.cpp
     src/core/version.cpp)
 add_library(stok::engine ALIAS stok_engine)
 

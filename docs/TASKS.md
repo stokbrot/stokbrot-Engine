@@ -22,7 +22,7 @@ Acceptance: introducing a forbidden include makes the check fail (demonstrate an
 Goal: player flags `--headless`, `--frames N`, `--screenshot path`, `--stats path.json` (frame times, counts), `--input-script path.json`, `--seed`, deterministic exit codes. Initially it just runs an empty loop and writes the JSON.
 Acceptance: `player --headless --frames 10 --stats s.json` exits 0 with valid JSON; ctest runs it.
 
-**0.6 Project file and `Project` class**
+**0.6 Project file and `Project` class** ✅ done 2026-10-20
 Goal: `.stokproj ` JSON (name, engineVersion, startScene, settings), loader, path resolver; sandbox and fps_game projects exist.
 Acceptance: unit tests for parsing, invalid files, version mismatch; `player --project projects/sandbox` logs the name.
 

@@ -83,10 +83,31 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--frames", "1", "--stats", str(blocker / "s.json"))
     check("unwritable --stats path exits 1", r.returncode == 1, f"exit {r.returncode}")
 
+    # projects (Task 0.6): the real sandbox and fps_game projects of this repository
+    repo = Path(__file__).resolve().parent.parent
+    for folder, name in (("sandbox", "Sandbox"), ("fps_game", "Fps Game")):
+        r = run("--frames", "1", "--project", str(repo / "projects" / folder), "--stats", str(stats_path))
+        check(f"--project projects/{folder} exits 0 and logs '{name}'",
+              r.returncode == EXIT_OK and f"project: {name} " in r.stdout, f"exit {r.returncode}: {r.stdout}{r.stderr}")
+        check(f"stats: run.project == '{name}'", json.loads(stats_path.read_text())["run"].get("project") == name)
+    r = run("--frames", "1", "--project", str(repo / "projects" / "sandbox" / "sandbox.stokproj"))
+    check("--project accepts the .stokproj file itself", r.returncode == EXIT_OK, r.stderr)
+
+    broken = tmp / "broken"
+    broken.mkdir()
+    (broken / "broken.stokproj").write_text('{"name": "Broken", "engineVersion": "9.9.9", "startScene": "s.scene"}')
+    r = run("--frames", "1", "--project", str(broken), "--stats", str(stats_path))
+    check("incompatible project exits 3 with a clear message", r.returncode == EXIT_INPUT_FILE and
+          "was made for engine 9.9.9" in r.stderr, f"exit {r.returncode}: {r.stderr}")
+    check("failed project still writes stats with exit code 3",
+          json.loads(stats_path.read_text())["run"]["exitCode"] == EXIT_INPUT_FILE)
+    r = run("--frames", "1", "--project", str(tmp / "no_such_folder"))
+    check("missing project exits 3", r.returncode == EXIT_INPUT_FILE, f"exit {r.returncode}")
+
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
-        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed")))
+        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

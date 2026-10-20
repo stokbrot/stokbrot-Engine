@@ -66,6 +66,11 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.stats = std::filesystem::path(text);
+        } else if (flag == "--project") {
+            if (!value(text)) {
+                return result;
+            }
+            options.project = std::filesystem::path(text);
         } else if (flag == "--input-script") {
             if (!value(text)) {
                 return result;
@@ -85,6 +90,7 @@ const char *usageText() {
            "options:\n"
            "  --headless            run without a window (recorded in the stats; no window exists yet)\n"
            "  --frames N            run exactly N frames, then exit (default: until Ctrl+C)\n"
+           "  --project PATH        open a project: a .stokproj file or a folder containing one\n"
            "  --stats PATH          write run statistics (frame times, counters) as JSON\n"
            "  --screenshot PATH     save the last frame as PNG (not available until Task 2.4)\n"
            "  --input-script PATH   load a scripted input file {\"events\": [...]} (events are not\n"

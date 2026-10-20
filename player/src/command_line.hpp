@@ -15,6 +15,7 @@ struct CommandLine {
     std::optional<std::filesystem::path> screenshot;
     std::optional<std::filesystem::path> stats;
     std::optional<std::filesystem::path> inputScript;
+    std::optional<std::filesystem::path> project; // a .stokproj file or a folder containing one
 };
 
 struct ParseResult {
