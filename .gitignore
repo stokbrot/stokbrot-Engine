@@ -1,0 +1,15 @@
+# build output
+/build/
+/out/
+vcpkg_installed/
+*.spv
+
+# per-project cooked data, thumbnails, shader cache
+.cache/
+
+# IDEs
+.vs/
+.vscode/*
+!.vscode/extensions.json
+.idea/
+CMakeUserPresets.json
