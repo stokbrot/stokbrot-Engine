@@ -2,6 +2,8 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(enkiTS CONFIG REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
+find_package(volk CONFIG REQUIRED)
+find_package(vk-bootstrap CONFIG REQUIRED)
 
 add_library(stok_engine STATIC
     src/core/assert.cpp
@@ -16,6 +18,7 @@ add_library(stok_engine STATIC
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp
+    src/gpu/gpu_device.cpp
     src/platform/input.cpp
     src/platform/input_script.cpp
     src/platform/input_trace.cpp
@@ -28,8 +31,10 @@ target_include_directories(stok_engine
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-# JSON and the logging backend are implementation details: no public header includes them
-target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3)
+# JSON, the logging backend and Vulkan are implementation details: no public header includes them.
+# volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
+target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
+    volk::volk vk-bootstrap::vk-bootstrap)
 
 # Tracy is PUBLIC on purpose: STOK_PROFILE_ZONE expands in the caller's code (stok/core/profile.hpp).
 # Linking Tracy::TracyClient is what enables it (the target defines TRACY_ENABLE); OFF = not linked.

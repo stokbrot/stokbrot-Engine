@@ -12,6 +12,7 @@
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/platform/input_script.hpp"
 #include "stok/platform/input_trace.hpp"
@@ -128,6 +129,7 @@ int main(int argc, char **argv) {
     stok::Vfs vfs;
     std::optional<stok::FrameArena> frameArena; // created once the cvars are loaded; reset every frame
     std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
+    std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan until the renderer exists (Task 2.4)
 
     // A command-line path is either a real path or a virtual one (user://...).
     auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
@@ -140,6 +142,12 @@ int main(int argc, char **argv) {
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
+        if (options.headlessVulkan) {
+            gpu.reset(); // destroy first: leak reports from vkDestroyDevice must be counted too
+            const stok::GpuValidationCounts validation = stok::gpuValidationCounts();
+            stats.setCounter("gpu.validation.errors", validation.errors);
+            stats.setCounter("gpu.validation.warnings", validation.warnings);
+        }
         for (const stok::CVarInfo &cvar : cvars.list()) { // cvars that differ from their default
             if (!(cvar.value == cvar.defaultValue)) {
                 stats.setRunValue("cvar." + cvar.name, toRunValue(cvar.value));
@@ -195,6 +203,7 @@ int main(int argc, char **argv) {
     // Runtime layer first: it beats every config file whenever those are loaded, and a bad
     // --set should fail before any work is done.
     stok::registerCoreCVars(cvars);
+    stok::registerGpuCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -322,6 +331,25 @@ int main(int argc, char **argv) {
     if (options.screenshot) {
         STOK_LOG_ERROR(Player, "--screenshot is not available until Task 2.4 (no renderer yet)");
         return finish(EXIT_NOT_AVAILABLE);
+    }
+
+    if (options.headlessVulkan) {
+        std::string error;
+        gpu = stok::GpuDevice::create(
+            {.appName = project ? project->name() : "Stokbrot Player",
+             .validation = std::get<bool>(cvars.info("gpu.validation")->value),
+             .simulateMissingFeature = std::get<std::string>(cvars.info("gpu.simulate_missing_feature")->value)},
+            &error);
+        if (!gpu) {
+            STOK_LOG_ERROR(Player, "cannot create the GPU device: {}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        const stok::GpuDeviceInfo &device = gpu->info();
+        stats.setRunValue("gpu.device", device.name);
+        stats.setRunValue("gpu.type", device.type);
+        stats.setRunValue("gpu.apiVersion", device.apiVersion);
+        stats.setRunValue("gpu.driver", device.driver);
+        stats.setRunValue("gpu.validation", device.validation);
     }
 
     // --- window and main loop ----------------------------------------------------------------

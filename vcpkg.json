@@ -11,6 +11,9 @@
     "nlohmann-json",
     "sdl3",
     "spdlog",
+    "vk-bootstrap",
+    "volk",
+    "vulkan-headers",
     { "name": "tracy", "features": [ "on-demand" ] }
   ]
 }

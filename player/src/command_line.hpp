@@ -13,6 +13,7 @@ namespace stok::player {
 struct CommandLine {
     bool help = false;
     bool headless = false;
+    bool headlessVulkan = false; // --headless-vulkan: headless, and create the Vulkan device (Task 2.1)
     bool relativeMouse = false; // capture the pointer and read raw motion (for checking mouse input by hand)
     std::optional<int64_t> frames; // run exactly this many frames; unset = until Ctrl+C
     uint64_t seed = 0;

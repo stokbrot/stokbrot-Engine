@@ -38,6 +38,9 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.help = true;
         } else if (flag == "--headless") {
             options.headless = true;
+        } else if (flag == "--headless-vulkan") {
+            options.headless = true;
+            options.headlessVulkan = true;
         } else if (flag == "--relative-mouse") {
             options.relativeMouse = true;
         } else if (flag == "--frames") {
@@ -140,6 +143,8 @@ const char *usageText() {
            "\n"
            "options:\n"
            "  --headless            no display: use SDL's dummy video driver (a window object still exists)\n"
+           "  --headless-vulkan     --headless, and also create (and at exit destroy) the Vulkan device, without a\n"
+           "                        swapchain; exit code 1 if no GPU has the required features\n"
            "  --relative-mouse      hide and capture the pointer and read raw, unaccelerated motion (use with --input-trace\n"
            "                        and --frames to check mouse input by hand; Alt+F4 closes the window)\n"
            "  --frames N            run exactly N rendered frames, then exit (default: until the window closes or Ctrl+C)\n"

@@ -84,7 +84,7 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 
 **Prep: before any Vulkan task, the agent reads `docs/ENVIRONMENT.md` and runs `vulkaninfo`. If no device exists, install a software ICD first.**
 
-**2.1 Instance, device, validation.** vk-bootstrap, required features list, debug messenger → log. Acceptance: `player --headless-vulkan` creates/destroys device with zero validation messages; missing feature gives a clear error.
+**2.1 Instance, device, validation.** ✅ done 2026-10-20 (decision 013; `--headless-vulkan` is a stand-in until 2.4) vk-bootstrap, required features list, debug messenger → log. Acceptance: `player --headless-vulkan` creates/destroys device with zero validation messages; missing feature gives a clear error.
 **2.2 VMA and resource module.** Buffers/images with debug names and memory tags. Acceptance: create/destroy 1000 resources; leak report clean; stats show GPU memory per tag.
 **2.3 Frame system and deletion queue.** 2 frames in flight, per-frame command pools, fences, deletion queues. Acceptance: runs 10,000 empty frames, validation clean; deliberately deleted-in-use resource is caught in a test (or by validation).
 **2.4 Offscreen render and screenshot readback.** Render to an image, read back to PNG (works headless, no swapchain). Acceptance: clear color PNG matches expected pixel values. (This is how the agent "sees".)
@@ -95,7 +95,8 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 **2.9 Textures, mipmaps, samplers.** Acceptance: golden image of a textured quad with visible mip transitions (checker at distance); sRGB gradient test reads back expected values.
 **2.10 Bindless descriptor array.** Acceptance: test shader samples 8 different textures by index → golden image.
 **2.11 HDR target and blit.** Acceptance: HDR image values above 1.0 survive until the blit (readback check).
-**2.12 Debug names, labels, GPU timestamps, ImGui overlay with theme.** Acceptance: stats JSON contains GPU pass times (software renderer: values only sanity-checked); ImGui screenshot golden.
+**2.12a Debug names, labels, GPU timestamps.** Acceptance: stats JSON contains GPU pass times (values only sanity-checked).
+**2.12b ImGui overlay with theme.** Acceptance: ImGui screenshot golden. (2.12 was split in two on 2026-10-20: one session each.)
 **2.13 Clean shutdown.** Acceptance: validation leak report empty; ASan clean.
 🧑 **Gate after Phase 2:** run on a real GPU, capture in RenderDoc, check validation incl. synchronization validation, note any driver differences.
 

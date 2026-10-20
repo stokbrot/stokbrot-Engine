@@ -18,6 +18,11 @@ function(stok_target_defaults target)
     if(STOK_ASAN)
         if(MSVC)
             target_compile_options(${target} PRIVATE /fsanitize=address)
+            # vk-bootstrap is a static library built without ASan (its vcpkg port allows no DLL); MSVC refuses to link
+            # STL containers with and without ASan annotations into one binary (LNK2038 annotate_string/annotate_vector).
+            # Container-overflow checks inside std::vector/std::string capacity are lost; heap overflows and
+            # use-after-free are still caught (decision 013).
+            target_compile_definitions(${target} PRIVATE _DISABLE_VECTOR_ANNOTATION _DISABLE_STRING_ANNOTATION)
             # the ASan runtime DLL is only on PATH inside a VS dev shell; put it next to the exe
             get_target_property(type ${target} TYPE)
             if(type STREQUAL "EXECUTABLE")

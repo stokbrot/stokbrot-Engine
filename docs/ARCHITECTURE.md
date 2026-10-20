@@ -1,6 +1,6 @@
 # Architecture
 
-What exists **today** (end of Phase 0). Planned structure lives in `docs/engine_roadmap_v2.pdf`; this page is
+What exists **today** (Phase 2 in progress: Task 2.1 done). Planned structure lives in `docs/engine_roadmap_v2.pdf`; this page is
 updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVENTIONS.md](CONVENTIONS.md).
 
 ## Repository layout
@@ -10,7 +10,7 @@ CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
-                   frame_clock, frame_stats, project) and platform/ (window, input, input_script, input_trace)
+                   frame_clock, frame_stats, project), platform/ (window, input, input_script, input_trace) and gpu/ (gpu_device)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -27,13 +27,13 @@ docs/              this page, CONVENTIONS, ENVIRONMENT, TASKS, agent_task_pack, 
 ```
 
 `engine_assets/` (engine-owned data: `config/engine.cfg`) is copied next to the executables by the build.
-Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`, modules other than `core`.
+Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`, modules other than `core`, `platform` and `gpu`.
 
 ## Targets and what links what
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3 (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
@@ -50,7 +50,7 @@ All own targets get `stok_target_defaults()`: `/W4 /WX /permissive- /Zc:__cplusp
 
 Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `anim`,
 `script` depend on `core` only; the renderer never includes scene/ECS headers; editor and player depend on
-everything and nothing depends on them. Only `core` exists so far.
+everything and nothing depends on them. `core`, `platform` and `gpu` exist so far.
 
 **The single source of truth is the `ALLOWED` table in `tools/check_deps.py`**, run by the `check_deps` target
 and by ctest. It also rejects public headers that include private ones, and editor/player/cooker/projects/tests
@@ -60,7 +60,7 @@ that include anything but `stok/...` headers. A new module directory is an error
 
 | Preset | Build type | Purpose |
 |---|---|---|
-| `debug` | Debug + AddressSanitizer, Tracy off | bug hunting; copies the ASan runtime DLL next to each exe |
+| `debug` | Debug + AddressSanitizer, Tracy off | bug hunting; copies the ASan runtime DLL next to each exe; STL container annotations off (vk-bootstrap is a non-ASan static lib, decision 013) |
 | `dev` | RelWithDebInfo, `STOK_DEVELOPMENT=ON`, Tracy on | daily build; judge performance only here |
 | `release` | Release, samples off, `STOK_TRACY=OFF` | what players get: no Tracy DLL, zones compile to nothing |
 
@@ -83,7 +83,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad) |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9, on the real GPU) |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
@@ -222,6 +222,35 @@ The device layer turns keyboard, mouse and gamepad activity into state. (The act
 - **Traces** (`--input-trace`, `stok/platform/input_trace.hpp`): per rendered frame the keys/mouse/gamepad state, the frame's edges, and one entry per
   tick with the edges that tick consumed (cut off after 200,000 frames, and says so).
 
+## GPU device (`stok/gpu/gpu_device.hpp`)
+
+`GpuDevice::create(config, &error)` makes the Vulkan instance, picks a physical device and creates the logical device with one
+graphics queue; the destructor waits for the GPU, then destroys device, debug messenger and instance. **Vulkan stays private**
+(decision 013): the public header has no Vulkan type, only `GpuDeviceConfig`, `GpuDeviceInfo` (name, type, API version, driver,
+whether validation is really on) and the counters. Vulkan is loaded at run time by **volk**; instance and device come from
+**vk-bootstrap** (both 1.4.363, matching the SDK). Only one `GpuDevice` may exist at a time. The Vulkan loader is loaded on the
+first `create()` and stays loaded until the process ends (vk-bootstrap caches its function pointers).
+
+- **Requirements:** Vulkan 1.3 and the features in `gpuRequiredFeatures()`: `samplerAnisotropy`, `shaderInt64` (1.0),
+  `shaderDrawParameters` (1.1), `bufferDeviceAddress`, `scalarBlockLayout`, `timelineSemaphore`, `descriptorIndexing`,
+  `runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, `descriptorBindingVariableDescriptorCount`,
+  `descriptorBindingSampledImageUpdateAfterBind`, `shaderSampledImageArrayNonUniformIndexing` (1.2), `dynamicRendering`,
+  `synchronization2` (1.3). The engine checks this table itself for every device and prefers discrete > integrated > virtual > CPU;
+  if none qualifies the error lists each device and what it lacks, e.g. `NVIDIA GeForce RTX 3060 Ti (discrete, Vulkan 1.4.341) lacks:
+  feature dynamicRendering (Vulkan 1.3)`. Then vk-bootstrap selects that device with the features required, which enables them.
+  Extra device extensions can be required through `GpuDeviceConfig::requiredExtensions` (missing ones are named the same way).
+- **Validation:** cvar `gpu.validation` (default on in `debug` and `dev`, off in `release`; read when the device is created) enables
+  `VK_LAYER_KHRONOS_validation`; if the layer is not installed that is a warning and the run continues without it. The debug messenger
+  (warning and error severity; general, validation and performance types) logs every message in category `gpu` and counts it:
+  `gpuValidationCounts()`, process-wide like `logCounts()`. The callback never asks a layer to skip a call.
+- **Testing the failure path:** cvar `gpu.simulate_missing_feature=<name>` makes the check treat one required feature as missing
+  (an unknown name is rejected by the cvar). `debugSubmitMessage()` sends a message through the messenger so a test can prove
+  counting works; the real layer-to-counter path was checked by hand once with a deliberately leaked `VkDevice` (decision 013).
+- **Implicit layers** (Steam, EOS, NVIDIA's own) stay on in tests as in real runs: they produce no messages today, and disabling all
+  of them with `VK_LOADER_LAYERS_DISABLE` also removes the driver's layers and makes the loader warn.
+- Stats (with `--headless-vulkan`): `run.gpu.device`, `run.gpu.type`, `run.gpu.apiVersion`, `run.gpu.driver`, `run.gpu.validation`,
+  `counters.gpu.validation.errors`, `counters.gpu.validation.warnings` (counted after the device is destroyed, so leak reports are included).
+
 ## Job system (`stok/core/jobs.hpp`)
 
 A thread pool on enkiTS (private; no enkiTS type is in a public header). `JobSystem(threadCount)` runs jobs on `threadCount`
@@ -289,7 +318,7 @@ Built in: `log.level` (string, saved) sets the minimum level of every log catego
 `STOK_PROFILE_FRAME()` marks a frame boundary. They are Tracy zones when the `STOK_TRACY` CMake option is ON (`dev`)
 and compile to nothing when OFF (`debug`, `release`; the Tracy DLL is not even linked). Tracy runs in on-demand
 mode: it records only while a profiler is connected. The Tracy viewer is not installed here (docs/ENVIRONMENT.md);
-vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`, `Window::pollEvents`,
+vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`, `Window::pollEvents`, GPU device create/destroy,
 `FrameStats::writeJson` and the player's frame loop; every new system adds its own (CLAUDE.md rule 9).
 The stats file records `run.tracy` (true when the client is compiled in). `installCrashHandler()` chains to the
 handler that was installed before it (Tracy's), so both work.
@@ -302,6 +331,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | Flag | Meaning |
 |---|---|
 | `--headless` | no display: SDL's dummy video driver |
+| `--headless-vulkan` | `--headless`, and create the Vulkan device (no swapchain) for the run, destroyed before the stats are written; a stand-in until the renderer creates the device in every run (Task 2.4) |
 | `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
 | `--relative-mouse` | hide and capture the pointer, raw unaccelerated motion; a hand-check tool (docs/HUMAN_CHECKS.md), recorded as `run.relativeMouse` |
 | `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |

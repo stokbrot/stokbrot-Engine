@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 PLAYER = sys.argv[1]
-EXIT_OK, EXIT_USAGE, EXIT_INPUT_FILE, EXIT_NOT_AVAILABLE = 0, 2, 3, 4  # player/src/exit_codes.hpp
+EXIT_OK, EXIT_RUNTIME_FAILURE, EXIT_USAGE, EXIT_INPUT_FILE, EXIT_NOT_AVAILABLE = 0, 1, 2, 3, 4  # player/src/exit_codes.hpp
 
 failures = []
 
@@ -521,10 +521,34 @@ with tempfile.TemporaryDirectory() as tmp:
           r.returncode == EXIT_OK and (appdata / "Stokbrot" / "Bad_Name_x_" / "user.cfg").is_file(),
           f"{sorted(p.name for p in (appdata / 'Stokbrot').glob('*'))} {r.stderr}")
 
+    # --headless-vulkan (Task 2.1): device without a swapchain, validation forced on so release builds are checked too
+    gpu_stats = tmp / "gpu.json"
+    r = run("--headless-vulkan", "--frames", "10", "--set", "gpu.validation=true", "--stats", str(gpu_stats))
+    g = json.loads(gpu_stats.read_text()) if gpu_stats.exists() else {}
+    check("--headless-vulkan exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    check("--headless-vulkan: zero validation errors and warnings",
+          g.get("counters", {}).get("gpu.validation.errors") == 0 and g["counters"].get("gpu.validation.warnings") == 0
+          and g["counters"].get("log.warnings") == 0 and g["counters"].get("log.errors") == 0, g.get("counters"))
+    check("--headless-vulkan: stats name the device and say validation was on",
+          bool(g.get("run", {}).get("gpu.device")) and g["run"].get("gpu.validation") is True
+          and g["run"].get("headless") is True, g.get("run"))
+    r = run("--headless-vulkan", "--frames", "1", "--set", "gpu.simulate_missing_feature=dynamicRendering",
+            "--stats", str(gpu_stats))
+    check("a missing GPU feature exits 1 and names the feature and its Vulkan version",
+          r.returncode == EXIT_RUNTIME_FAILURE and "feature dynamicRendering (Vulkan 1.3)" in r.stderr,
+          f"exit {r.returncode}: {r.stderr}")
+    check("a failed device creation still writes the stats file with the exit code",
+          gpu_stats.exists() and json.loads(gpu_stats.read_text())["run"].get("exitCode") == EXIT_RUNTIME_FAILURE)
+    r = run("--headless-vulkan", "--frames", "1", "--set", "gpu.simulate_missing_feature=bogus")
+    check("simulating an unknown feature is a usage error", r.returncode == EXIT_USAGE and "bogus" in r.stderr, r.stderr)
+    r = run("--frames", "1", "--stats", str(gpu_stats))
+    check("without --headless-vulkan no GPU stats are written",
+          "gpu.validation.errors" not in json.loads(gpu_stats.read_text()).get("counters", {}))
+
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
-        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
+        flag in r.stdout for flag in ("--headless", "--headless-vulkan", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
         "--set", "--user-dir", "--save-config", "--fixed-dt", "--input-trace", "--relative-mouse")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
