@@ -84,6 +84,13 @@ of one type that come and go use an `ObjectPool<T>`. Containers that stay around
 memory shows up per system. Reserve before a hot loop (`vector::reserve`) so the loop itself never allocates; a test that wraps
 it in `AllocationScope` and checks `count() == 0` is the proof. Never keep a pointer into the arena across `reset()`.
 
+## Handles
+
+Systems hand out `Handle<Tag>` values, never raw pointers, for anything that can be destroyed while others still refer to it
+(textures, meshes, sounds, bodies, entities seen from scripts). Declare `struct FooTag; using FooHandle = stok::Handle<FooTag>;` and
+keep the objects in a `HandlePool<Foo, FooTag>`. Always check `get()` for `nullptr`: a stale handle is a normal situation, not a bug.
+Do not keep a `Foo*` across frames when a `FooHandle` will do.
+
 ## Console variables
 
 Every tunable value is a cvar, not a constant buried in code: `CVarRegistry::global().add("system.name", default,

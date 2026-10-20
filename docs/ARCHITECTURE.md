@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -82,7 +82,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out) | doctest unit tests, one entry per test case |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
@@ -141,6 +141,24 @@ nothing, normal for optional files) and `vfs.failures` (invalid paths, refused w
 - **Zero-allocation check:** the test executable replaces global `operator new/delete` with a **per-thread** counter
   (`tests/support/alloc_counter.hpp`, `AllocationScope`), so the profiler thread cannot disturb a measurement. The test
   "a simulated frame using arena and pools makes zero heap allocations" runs 1000 frames under it.
+
+## Handles (`stok/core/handle.hpp`)
+
+Engine objects (textures, meshes, sounds, entities seen from scripts) are referred to by `Handle<Tag>`: a 32-bit slot index plus a
+32-bit generation, 8 bytes, trivially copyable, ordered and hashable. Each kind of object has its own empty tag type, so a texture
+handle cannot be passed where a mesh handle is expected (compile-time checked). `HandlePool<T, Tag>` owns the objects:
+`create(args...)` constructs in place, `get(h)` returns the object or `nullptr` if the handle is null or stale, `destroy(h)` returns
+false (harmlessly) for a stale handle, so a double destroy is safe. Reusing a slot bumps its generation, so an old handle never sees
+the new object. Details worth knowing:
+
+- Objects are stored in fixed-size chunks that never move: a pointer from `get()` stays valid until that object is destroyed, and `T`
+  need not be movable or copyable. `reserve(n)` allocates the chunks up front; after that, create and destroy do not touch the heap.
+- The most recently freed slot is reused first; new slots are handed out in index order.
+- A slot whose generation counter would reach 2^32-1 is retired for good (`retiredSlots()`), so a handle can never become valid
+  again by wrapping around.
+- `raw()` / `fromRaw()` convert to a 64-bit number for scripts and save files; `forEach(fn(handle, object))` visits live objects.
+- **Not thread-safe**: concurrent reads (`get`, `forEach`, `size`) are fine while nobody creates or destroys; every `create`/`destroy`
+  needs exclusive access (lock, or one pool per thread). The pool reports its chunk memory to the `MemoryTag` given to the constructor.
 
 ## Console variables and config files (`stok/core/cvar.hpp`)
 

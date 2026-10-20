@@ -36,7 +36,7 @@ Acceptance: files exist; AGENTS.md links to them. Human check: read and adjust.
 **1.2 CVars and config files.** ✅ done 2026-10-20 Typed registry, engine→project→user config layers, save/load. Acceptance: unit tests incl. type errors and layering order.
 **1.3 Virtual file system.** ✅ done 2026-10-20 Mount points (folder and later archive), `engine://project://user://cache://`. Acceptance: tests for mounting, precedence, missing files, path escape attempts (`../`).
 **1.4 Memory tools.** ✅ done 2026-10-20 Frame arena, pool allocator, memory tags with stats. Acceptance: tests; zero allocations in a simulated frame (counter).
-**1.5 Handle pool template.** Generational handles. Acceptance: stale-handle tests, reuse tests, thread-safety documented.
+**1.5 Handle pool template.** ✅ done 2026-10-20 Generational handles. Acceptance: stale-handle tests, reuse tests, thread-safety documented.
 **1.6 Job system.** Thread pool, `parallel_for`, counters, single-thread fallback cvar. Acceptance: 1M-item sum correct; TSan clean; speedup measured and reported honestly. Struggle: races, deadlock on wait inside jobs.
 **1.7 SDL3 platform layer and main loop.** Window, events, fixed-step loop with interpolation factor, clamped frame time, minimize handling. Acceptance: headless-compatible mode (dummy video driver) runs; test that N frames at fixed dt produce exactly the expected tick count.
 **1.8 Input device layer.** Keyboard/mouse/gamepad state, relative mouse mode, per-frame mouse delta, pressed/released edges kept until consumed by a fixed step. Acceptance: input-script playback test produces expected state sequence. 🧑 later: real mouse feel.

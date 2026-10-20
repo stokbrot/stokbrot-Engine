@@ -7,6 +7,7 @@ add_executable(stok_tests
     core/assert_tests.cpp
     core/cvar_tests.cpp
     core/frame_stats_tests.cpp
+    core/handle_tests.cpp
     core/log_tests.cpp
     core/memory_tests.cpp
     core/project_tests.cpp
