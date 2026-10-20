@@ -84,6 +84,13 @@ of one type that come and go use an `ObjectPool<T>`. Containers that stay around
 memory shows up per system. Reserve before a hot loop (`vector::reserve`) so the loop itself never allocates; a test that wraps
 it in `AllocationScope` and checks `count() == 0` is the proof. Never keep a pointer into the arena across `reset()`.
 
+## Time and the main loop
+
+Gameplay, physics and scripts advance in fixed ticks (`sim.tick_rate`), always by `1 / tickRate` seconds, never by the frame time. Anything
+that must look smooth at any frame rate (camera, animation blending, rendered positions) uses the frame's `alpha` to interpolate between
+the last two simulation states. Mouse look is applied once per rendered frame, not in a tick, or aiming feels laggy at high frame rates. A
+test of time-dependent code uses `FrameClock` with integer nanoseconds, or `player --fixed-dt`, never the wall clock.
+
 ## Jobs and threads
 
 Parallel work goes through `stok::JobSystem` (`parallelFor`, `JobGroup`), never through ad-hoc `std::thread`s. Write the loop body so
@@ -137,6 +144,9 @@ updates the version in the repository's project files (decision 006).
 
 - Unit tests use doctest in `tests/<module>/*_tests.cpp`; each test case becomes one ctest entry.
 - Tests include public headers only (`check_deps.py` covers `tests/`).
+- **Test case names must not contain square brackets `[ ]` or semicolons.** ctest discovers the doctest cases by listing
+  their names into a generated CMake script, and those characters break it ("add_test called with incorrect number of
+  arguments"); every test then fails. Write "between 0 and 1", not "[0, 1)".
 - Tests create their files under the system temp folder (`stok_tests/...`), never in the repository.
 - End-to-end tests drive the real player (`tests/player_smoke.py`). Rendering tests will compare against golden
   images in `tests/golden/` (from Task 2.4 on).

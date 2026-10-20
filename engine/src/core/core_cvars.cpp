@@ -36,6 +36,24 @@ void registerCoreCVars(CVarRegistry &registry) {
                                                                       : "must be between 0 and 256, got " + std::to_string(threads);
                           });
 
+    // an integer cvar restricted to [low, high]
+    auto ranged = [&](const char *name, int64_t defaultValue, const char *description, uint32_t flags, int64_t low, int64_t high) {
+        registry.add<int64_t>(name, defaultValue, description, flags,
+                              [low, high](const CVarValue &value) -> std::string {
+                                  const int64_t v = std::get<int64_t>(value);
+                                  return (v >= low && v <= high) ? std::string()
+                                                                 : "must be between " + std::to_string(low) + " and " +
+                                                                       std::to_string(high) + ", got " + std::to_string(v);
+                              });
+    };
+    ranged("sim.tick_rate", 60, "Simulation ticks per second (the project setting fixedTickRate sets it too; read at startup)",
+           CVAR_READ_ONLY, 1, 1000);
+    ranged("sim.max_frame_time_ms", 250, "Longest frame time that is simulated, in ms; longer frames are clamped (read at startup)",
+           CVAR_READ_ONLY, 1, 5000);
+    ranged("app.background_sleep_ms", 50, "Sleep per loop iteration while the window is minimized or unfocused, in ms", CVAR_NONE, 0, 1000);
+    ranged("app.frame_sleep_ms", 1,
+           "Sleep after every frame in real-time runs, in ms; a stand-in until the renderer provides vsync (Phase 2)", CVAR_NONE, 0, 100);
+
     registry.add<int64_t>("mem.frame_arena_kib", 1024, "Size of the per-frame arena in KiB (read at startup)",
                           CVAR_READ_ONLY, [](const CVarValue &value) -> std::string {
                               const int64_t kib = std::get<int64_t>(value);

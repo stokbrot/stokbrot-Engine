@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 PLAYER = sys.argv[1]
@@ -20,14 +21,17 @@ _run_counter = 0
 SCRATCH = None  # a fresh folder per run() call for user://, set below
 
 
-def run(*args, env=None, own_user_dir=True):
+def run(*args, env=None, own_user_dir=True, windowed=False):
     """Runs the player. Unless the test passes its own --user-dir, the run gets a private empty one,
-    so a developer's real %APPDATA%\\Stokbrot settings can never leak into the tests."""
+    so a developer's real %APPDATA%\\Stokbrot settings can never leak into the tests. Runs are
+    headless (SDL's dummy video driver) unless windowed=True: tests must not pop up windows."""
     global _run_counter
     extra = []
     if own_user_dir and "--user-dir" not in args:
         _run_counter += 1
         extra = ["--user-dir", str(SCRATCH / f"user{_run_counter}")]
+    if not windowed and "--headless" not in args:
+        extra.append("--headless")
     return subprocess.run([PLAYER, *extra, *args], capture_output=True, text=True, timeout=60, env=env)
 
 
@@ -284,6 +288,79 @@ with tempfile.TemporaryDirectory() as tmp:
     check("an impossible jobs.threads is warned about and ignored",
           r.returncode == EXIT_OK and "must be between 0 and 256" in r.stderr, r.stderr)
 
+    # window, fixed-step clock and main loop (Task 1.7)
+    def sim(*args):
+        """Runs the player and returns (result, counters, run) from its stats."""
+        result = run("--stats", str(stats_path), *args)
+        stats_json = json.loads(stats_path.read_text()) if stats_path.exists() else {}
+        return result, stats_json.get("counters", {}), stats_json.get("run", {})
+
+    def expected_ticks(frames, dt_ns, rate, max_frame_ns=250_000_000):
+        return frames * min(dt_ns, max_frame_ns) * rate // 1_000_000_000  # exact integer arithmetic
+
+    r, c, info = sim("--frames", "600", "--fixed-dt", "0.016666667")
+    check("600 frames at a fixed 1/60 s give exactly 600 ticks at 60 Hz",
+          r.returncode == EXIT_OK and c.get("sim.frames") == 600 and c.get("sim.ticks") == 600 and c.get("sim.tickRate") == 60,
+          f"{c} {r.stderr}")
+    check("a headless run uses SDL's dummy video driver", info.get("videoDriver") == "dummy", info)
+    check("stats: the fixed frame time is recorded in nanoseconds", info.get("fixedDtNanoseconds") == 16_666_667, info)
+    check("a fixed-dt run does not skip or clamp frames", c.get("sim.skippedFrames") == 0 and c.get("sim.clampedFrames") == 0, c)
+
+    for frames, dt, rate in ((100, 0.02, 60), (250, 0.004, 60), (97, 0.0333, 60), (1000, 0.001, 60)):
+        dt_ns = round(dt * 1e9)
+        r, c, info = sim("--frames", str(frames), "--fixed-dt", str(dt))
+        check(f"{frames} frames of {dt} s give exactly {expected_ticks(frames, dt_ns, rate)} ticks",
+              c.get("sim.ticks") == expected_ticks(frames, dt_ns, rate), f"{c.get('sim.ticks')} {r.stderr}")
+
+    r, c, info = sim("--frames", "10", "--fixed-dt", "0.5")
+    check("long frames are clamped to 250 ms: 15 ticks each, all 10 frames counted as clamped",
+          c.get("sim.ticks") == 150 and c.get("sim.clampedFrames") == 10, c)
+
+    tick_project = tmp / "tick30"
+    tick_project.mkdir()
+    (tick_project / "tick30.stokproj").write_text(
+        '{"name": "Tick30", "engineVersion": "0.1.0", "startScene": "s.scene", "settings": {"fixedTickRate": 30}}')
+    r, c, info = sim("--frames", "100", "--fixed-dt", "0.02", "--project", str(tick_project))
+    check("the project setting fixedTickRate sets the tick rate (30 Hz: 2 s = 60 ticks)",
+          c.get("sim.tickRate") == 30 and c.get("sim.ticks") == 60 and info.get("cvar.sim.tick_rate") == 30, f"{c} {info}")
+    (tick_project / "config").mkdir()
+    (tick_project / "config" / "project.cfg").write_text("sim.tick_rate = 50\n")
+    r, c, info = sim("--frames", "100", "--fixed-dt", "0.02", "--project", str(tick_project))
+    check("project.cfg overrides the project file's fixedTickRate", c.get("sim.tickRate") == 50 and c.get("sim.ticks") == 100, c)
+
+    tick_user = tmp / "tick_user"
+    tick_user.mkdir()
+    (tick_user / "user.cfg").write_text("sim.tick_rate = 120\nsim.max_frame_time_ms = 100\n")
+    r, c, info = sim("--frames", "100", "--fixed-dt", "0.01", "--user-dir", str(tick_user))
+    check("the user config sets tick rate and maximum frame time (120 Hz, 1 s = 120 ticks)",
+          c.get("sim.tickRate") == 120 and c.get("sim.ticks") == 120, c)
+    r, c, info = sim("--frames", "4", "--fixed-dt", "1", "--user-dir", str(tick_user))
+    check("a configured maximum frame time clamps (100 ms at 120 Hz = 12 ticks a frame)",
+          c.get("sim.ticks") == 48 and c.get("sim.clampedFrames") == 4, c)
+
+    r = run("--frames", "1", "--set", "sim.tick_rate=30")
+    check("the tick rate cannot be changed at runtime", r.returncode == EXIT_USAGE and "read-only" in r.stderr, r.stderr)
+    for bad_dt in ("0", "-1", "abc", "11", "0.01x", ""):
+        r = run("--frames", "1", "--fixed-dt", bad_dt)
+        check(f"--fixed-dt '{bad_dt}' is a usage error", r.returncode == EXIT_USAGE and "--fixed-dt" in r.stderr,
+              f"exit {r.returncode}: {r.stderr}")
+    (tick_user / "user.cfg").write_text("sim.tick_rate = 5000\napp.frame_sleep_ms = 500\n")
+    r, c, info = sim("--frames", "10", "--fixed-dt", "0.1", "--user-dir", str(tick_user))
+    check("an impossible tick rate or sleep time is warned about and the defaults stay",
+          r.returncode == EXIT_OK and c.get("sim.tickRate") == 60 and "must be between 1 and 1000" in r.stderr and
+          "must be between 0 and 100" in r.stderr, f"{c} {r.stderr}")
+
+    # real time (no --fixed-dt): ticks follow the wall clock at the configured rate
+    started = time.monotonic()
+    r, c, info = sim("--frames", "60", "--set", "app.frame_sleep_ms=20")
+    wall = time.monotonic() - started
+    # 60 frames contain only 59 measured 20 ms sleeps (the last sleep happens after the last frame was
+    # timed), and a sleep is never shorter than requested: 59 x 20 ms x 60 Hz = 70.8, so at least 70 ticks
+    check("a real-time run advances the simulation with the clock (at least 70 ticks, never more than the wall time allows)",
+          r.returncode == EXIT_OK and c.get("sim.frames") == 60 and 70 <= c.get("sim.ticks", 0) <= wall * 60 + 1,
+          f"ticks={c.get('sim.ticks')} wall={wall:.2f}s {r.stderr}")
+    check("a real-time headless run never counts frames as skipped", c.get("sim.skippedFrames") == 0, c)
+
     # default user folder: %APPDATA%\Stokbrot\<project name or "player">, with an unsafe name made safe
     appdata = tmp / "appdata"
     env = {**os.environ, "APPDATA": str(appdata)}
@@ -302,7 +379,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
         flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
-        "--set", "--user-dir", "--save-config")))
+        "--set", "--user-dir", "--save-config", "--fixed-dt")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

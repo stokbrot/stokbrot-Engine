@@ -3,6 +3,7 @@
 
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
+#include "stok/core/frame_clock.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
 #include "stok/core/jobs.hpp"
@@ -12,14 +13,18 @@
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/platform/window.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <variant>
 
 #if defined(_WIN32)
@@ -263,6 +268,14 @@ int main(int argc, char **argv) {
     };
     loadLayer("engine://config/engine.cfg", stok::CVarLayer::Engine, true);
     if (project) {
+        // the project file's own `fixedTickRate` setting comes first; project.cfg can still override it
+        if (const auto tickRate = project->setting("fixedTickRate")) {
+            std::string error;
+            const auto asCVarValue = std::visit([](const auto &v) { return stok::CVarValue(v); }, *tickRate);
+            if (!cvars.setValue("sim.tick_rate", asCVarValue, stok::CVarLayer::Project, &error)) {
+                STOK_LOG_WARN(Player, "project setting fixedTickRate: {}", error);
+            }
+        }
         loadLayer("project://config/project.cfg", stok::CVarLayer::Project, false);
     }
     loadLayer("user://user.cfg", stok::CVarLayer::User, false);
@@ -291,23 +304,93 @@ int main(int argc, char **argv) {
         return finish(EXIT_NOT_AVAILABLE);
     }
 
-    std::signal(SIGINT, onInterrupt);
-
-    // empty main loop: there is no window, input or renderer yet (Tasks 1.7, 1.8, 2.x)
-    using Clock = std::chrono::steady_clock;
-    for (int64_t frame = 0; (!options.frames || frame < *options.frames) && !g_interrupted; ++frame) {
-        const auto start = Clock::now();
-        frameArena->reset(); // everything allocated from the arena last frame is gone now
-        {
-            STOK_PROFILE_ZONE("frame");
-            // (frame work goes here)
+    // --- window and main loop ----------------------------------------------------------------
+    auto intCVar = [&](const char *name) { return std::get<int64_t>(cvars.info(name)->value); }; // validated ranges
+    std::unique_ptr<stok::Window> window;
+    {
+        std::string error;
+        window = stok::Window::create({.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
+                                       .width = 1280,
+                                       .height = 720,
+                                       .resizable = true,
+                                       .headless = options.headless},
+                                      &error);
+        if (!window) {
+            STOK_LOG_ERROR(Player, "{}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
         }
-        STOK_PROFILE_FRAME();
-        const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
-        stats.addFrame(elapsed.count());
+        stats.setRunValue("videoDriver", window->videoDriver());
     }
 
-    std::printf("stok_player: ran %lld frame(s)\n", static_cast<long long>(stats.frameCount()));
+    stok::FrameClock clock({.tickRate = static_cast<int>(intCVar("sim.tick_rate")),
+                            .maxFrameNanoseconds = intCVar("sim.max_frame_time_ms") * 1'000'000});
+    const int64_t fixedDtNanoseconds = options.fixedDt ? std::llround(*options.fixedDt * 1e9) : 0;
+    if (options.fixedDt) {
+        stats.setRunValue("fixedDtNanoseconds", fixedDtNanoseconds);
+    }
+
+    std::signal(SIGINT, onInterrupt);
+
+    using Clock = std::chrono::steady_clock;
+    int64_t renderedFrames = 0; // frames that simulated and drew; --frames counts these
+    int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
+    auto lastFrameTime = Clock::now();
+    while (!g_interrupted && (!options.frames || renderedFrames < *options.frames)) {
+        stok::Window::pollEvents();
+        const stok::WindowState &windowState = window->state();
+        if (windowState.closeRequested) {
+            STOK_LOG_INFO(Player, "the window was closed");
+            break;
+        }
+        // Minimized or unfocused: sleep instead of rendering (laptops and handhelds will thank us).
+        // A headless window has no real focus, so only a minimize event counts there.
+        if (windowState.minimized || (!options.headless && !windowState.focused)) {
+            ++skippedFrames;
+            std::this_thread::sleep_for(std::chrono::milliseconds(intCVar("app.background_sleep_ms")));
+            lastFrameTime = Clock::now(); // the time spent asleep is not game time
+            continue;
+        }
+
+        const auto frameStart = Clock::now();
+        const int64_t deltaNanoseconds =
+            fixedDtNanoseconds > 0 ? fixedDtNanoseconds
+                                   : std::chrono::duration_cast<std::chrono::nanoseconds>(frameStart - lastFrameTime).count();
+        lastFrameTime = frameStart;
+
+        frameArena->reset(); // everything allocated from the arena last frame is gone now
+        const stok::FrameStep step = clock.advance(deltaNanoseconds);
+        {
+            STOK_PROFILE_ZONE("frame");
+            for (int tick = 0; tick < step.ticks; ++tick) {
+                STOK_PROFILE_ZONE("tick");
+                // fixed-step simulation goes here: physics, gameplay, scripts (Phases 4 and 7)
+            }
+            {
+                STOK_PROFILE_ZONE("present");
+                // presentation goes here, drawing with step.alpha (Phase 2): animation, camera, render
+            }
+        }
+        STOK_PROFILE_FRAME();
+        stats.addFrame(std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count());
+        ++renderedFrames;
+
+        // No renderer to wait for vsync on yet, so do not spin a whole core; a fixed-dt run goes as fast as it can.
+        if (fixedDtNanoseconds == 0) {
+            if (const int64_t sleepMs = intCVar("app.frame_sleep_ms"); sleepMs > 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
+            }
+        }
+    }
+
+    const stok::FrameClock::Totals &simulated = clock.totals();
+    stats.setCounter("sim.frames", renderedFrames);
+    stats.setCounter("sim.ticks", simulated.ticks);
+    stats.setCounter("sim.clampedFrames", simulated.clampedFrames);
+    stats.setCounter("sim.skippedFrames", skippedFrames);
+    stats.setCounter("sim.tickRate", clock.tickRate());
+    stats.setRunValue("fps", clock.framesPerSecond());
+    std::printf("stok_player: ran %lld frame(s), %lld tick(s) at %d Hz\n", static_cast<long long>(renderedFrames),
+                static_cast<long long>(simulated.ticks), clock.tickRate());
 
     if (options.saveConfig) {
         std::string error;

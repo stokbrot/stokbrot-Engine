@@ -56,6 +56,18 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 result.error = "--seed expects a non-negative integer, got '" + std::string(text) + "'";
                 return result;
             }
+        } else if (flag == "--fixed-dt") {
+            if (!value(text)) {
+                return result;
+            }
+            double seconds = 0.0;
+            const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), seconds);
+            if (ec != std::errc{} || end != text.data() + text.size() || !(seconds > 0.0) || seconds > 10.0) {
+                result.error = "--fixed-dt expects a number of seconds greater than 0 and at most 10, got '" +
+                               std::string(text) + "'";
+                return result;
+            }
+            options.fixedDt = seconds;
         } else if (flag == "--screenshot") {
             if (!value(text)) {
                 return result;
@@ -120,8 +132,10 @@ const char *usageText() {
     return "usage: stok_player [options]\n"
            "\n"
            "options:\n"
-           "  --headless            run without a window (recorded in the stats; no window exists yet)\n"
-           "  --frames N            run exactly N frames, then exit (default: until Ctrl+C)\n"
+           "  --headless            no display: use SDL's dummy video driver (a window object still exists)\n"
+           "  --frames N            run exactly N rendered frames, then exit (default: until the window closes or Ctrl+C)\n"
+           "  --fixed-dt SECONDS    advance the clock by this much every frame instead of real time (deterministic,\n"
+           "                        no sleeping): N frames then give exactly floor(N*dt*tickRate) ticks\n"
            "  --project PATH        open a project: a .stokproj file or a folder containing one\n"
            "  --stats PATH          write run statistics (frame times, counters) as JSON (real or user:// path)\n"
            "  --screenshot PATH     save the last frame as PNG (not available until Task 2.4)\n"

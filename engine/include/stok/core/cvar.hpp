@@ -232,6 +232,8 @@ void CVar<T>::onChange(std::function<void(const T &)> callback) const {
 //   log.level (string, saved): minimum level of every log category; see stok/core/log.hpp
 //   mem.frame_arena_kib (int, read-only): size of the per-frame arena; see stok/core/memory.hpp
 //   jobs.single_threaded (bool): run all jobs inline; jobs.threads (int, read-only): see stok/core/jobs.hpp
+//   sim.tick_rate, sim.max_frame_time_ms (int, read-only): see stok/core/frame_clock.hpp
+//   app.background_sleep_ms, app.frame_sleep_ms (int): main loop pacing, see the player (Task 1.7)
 STOK_API void registerCoreCVars(CVarRegistry &registry);
 
 } // namespace stok

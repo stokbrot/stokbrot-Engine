@@ -1,20 +1,23 @@
 find_package(doctest CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED) # tests parse the JSON files the engine writes
+find_package(SDL3 CONFIG REQUIRED)          # window tests push synthetic SDL events
 
 add_executable(stok_tests
     main.cpp
     support/alloc_counter.cpp
     core/assert_tests.cpp
     core/cvar_tests.cpp
+    core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
     core/handle_tests.cpp
     core/jobs_tests.cpp
     core/log_tests.cpp
     core/memory_tests.cpp
     core/project_tests.cpp
-    core/vfs_tests.cpp)
+    core/vfs_tests.cpp
+    core/window_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json)
+target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
 
 # one ctest entry per doctest test case

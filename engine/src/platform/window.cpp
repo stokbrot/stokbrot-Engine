@@ -1,0 +1,150 @@
+#include "stok/platform/window.hpp"
+
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+
+#include <SDL3/SDL.h>
+
+#include <algorithm>
+#include <vector>
+
+STOK_DEFINE_LOG_CATEGORY(Platform, "platform")
+
+namespace stok {
+
+namespace {
+
+// Every live window, so one pump of the (single, global) SDL event queue reaches all of them.
+std::vector<Window *> &liveWindows() {
+    static std::vector<Window *> windows;
+    return windows;
+}
+
+} // namespace
+
+std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *error) {
+    auto fail = [&](const std::string &message) -> std::unique_ptr<Window> {
+        if (error) {
+            *error = message;
+        }
+        return nullptr;
+    };
+    if (config.width < 1 || config.height < 1) {
+        return fail("cannot create a window of " + std::to_string(config.width) + "x" + std::to_string(config.height) +
+                    ": the size must be at least 1x1");
+    }
+
+    if (config.headless) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy"); // only takes effect when the video subsystem starts
+    }
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { // reference counted: one call per window
+        return fail(std::string("cannot start SDL video: ") + SDL_GetError());
+    }
+    const std::string driver = SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "";
+    if (config.headless && driver != "dummy") {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return fail("cannot create a headless window: SDL video is already running with the '" + driver + "' driver");
+    }
+
+    SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (config.resizable) {
+        flags |= SDL_WINDOW_RESIZABLE;
+    }
+    SDL_Window *handle = SDL_CreateWindow(config.title.c_str(), config.width, config.height, flags);
+    if (!handle) {
+        const std::string reason = SDL_GetError();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return fail("cannot create the window: " + reason);
+    }
+
+    std::unique_ptr<Window> window(new Window());
+    window->window_ = handle;
+    window->id_ = SDL_GetWindowID(handle);
+    window->videoDriver_ = driver;
+    const SDL_WindowFlags actual = SDL_GetWindowFlags(handle);
+    window->state_.minimized = (actual & SDL_WINDOW_MINIMIZED) != 0;
+    window->state_.focused = (actual & SDL_WINDOW_INPUT_FOCUS) != 0;
+    window->refreshSize();
+    liveWindows().push_back(window.get());
+
+    STOK_LOG_INFO(Platform, "window '{}' created: {}x{} ({}x{} pixels), video driver '{}'", config.title,
+                  window->state_.width, window->state_.height, window->state_.pixelWidth, window->state_.pixelHeight,
+                  driver);
+    return window;
+}
+
+Window::~Window() {
+    auto &windows = liveWindows();
+    windows.erase(std::remove(windows.begin(), windows.end(), this), windows.end());
+    if (window_) {
+        SDL_DestroyWindow(window_);
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+}
+
+void Window::setTitle(const std::string &title) { SDL_SetWindowTitle(window_, title.c_str()); }
+
+void Window::refreshSize() {
+    SDL_GetWindowSize(window_, &state_.width, &state_.height);
+    SDL_GetWindowSizeInPixels(window_, &state_.pixelWidth, &state_.pixelHeight);
+}
+
+void Window::handleWindowEvent(uint32_t eventType) {
+    switch (eventType) {
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        state_.closeRequested = true;
+        break;
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+        const WindowState before = state_;
+        refreshSize(); // ask SDL for the real size: the event only carries one of the two
+        // creating a window also sends a size event; only a real change counts as "resized"
+        if (state_.width != before.width || state_.height != before.height || state_.pixelWidth != before.pixelWidth ||
+            state_.pixelHeight != before.pixelHeight) {
+            state_.resized = true;
+        }
+        break;
+    }
+    case SDL_EVENT_WINDOW_MINIMIZED:
+        state_.minimized = true;
+        break;
+    case SDL_EVENT_WINDOW_RESTORED:
+    case SDL_EVENT_WINDOW_MAXIMIZED: // a maximized window is by definition not minimized
+        state_.minimized = false;
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        state_.focused = true;
+        break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        state_.focused = false;
+        break;
+    default:
+        break;
+    }
+}
+
+void Window::pollEvents() {
+    STOK_PROFILE_ZONE("Window::pollEvents");
+    auto &windows = liveWindows();
+    for (Window *window : windows) {
+        window->state_.resized = false; // "resized" means: since the previous pump
+    }
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_EVENT_QUIT) {
+            for (Window *window : windows) {
+                window->state_.closeRequested = true;
+            }
+        } else if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
+            for (Window *window : windows) {
+                if (window->id_ == event.window.windowID) {
+                    window->handleWindowEvent(event.type);
+                    break;
+                }
+            }
+        }
+        // anything else (keyboard, mouse, gamepad) is dropped until the input layer exists
+    }
+}
+
+} // namespace stok

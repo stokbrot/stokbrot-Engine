@@ -1,0 +1,75 @@
+#pragma once
+
+#include "stok/core/export.hpp"
+
+#include <cstdint>
+#include <memory>
+#include <string>
+
+// An OS window on SDL3. SDL itself stays out of this header (only the handle type is forward declared).
+//
+//   auto window = stok::Window::create({.title = "Game", .width = 1280, .height = 720}, &error);
+//   each frame:  stok::Window::pollEvents();           // once per frame, pumps ALL windows
+//                if (window->state().closeRequested) break;
+//                if (window->state().minimized) { sleep; continue; }
+//
+// Headless mode (`headless = true`) uses SDL's "dummy" video driver: the same code path runs with no
+// display, which is how tests and the player's `--headless` work. The dummy driver ignores requests
+// to minimize or move a window, so minimize/restore/focus can only be exercised there with events.
+// Window state is driven by events, not by polling flags, so it behaves the same on every driver.
+// Not thread-safe: create windows and poll events on the main thread.
+
+struct SDL_Window;
+
+namespace stok {
+
+struct WindowConfig {
+    std::string title = "Stokbrot";
+    int width = 1280;  // in window units; must be at least 1
+    int height = 720;
+    bool resizable = true;
+    bool headless = false; // use the dummy video driver: no display needed
+};
+
+struct WindowState {
+    int width = 0;  // window units
+    int height = 0;
+    int pixelWidth = 0; // framebuffer pixels (larger than the window on high-DPI displays)
+    int pixelHeight = 0;
+    bool minimized = false;
+    bool focused = false;
+    bool closeRequested = false; // the user closed the window, or the application is quitting; stays set
+    bool resized = false;        // the size changed during the most recent pollEvents()
+};
+
+class STOK_API Window {
+  public:
+    // Returns nullptr and fills `error` (with SDL's reason) if the window cannot be created.
+    static std::unique_ptr<Window> create(const WindowConfig &config, std::string *error);
+    ~Window();
+    Window(const Window &) = delete;
+    Window &operator=(const Window &) = delete;
+
+    // Pumps the operating system's event queue once and updates the state of every window.
+    // Events other than window events and quit are discarded until the input layer (Task 1.8) takes them.
+    static void pollEvents();
+
+    const WindowState &state() const { return state_; }
+    void requestClose() { state_.closeRequested = true; }
+    void setTitle(const std::string &title);
+    const std::string &videoDriver() const { return videoDriver_; } // "windows", "dummy", ...
+    uint32_t id() const { return id_; }
+    SDL_Window *sdlWindow() const { return window_; } // for the renderer's surface (Task 2.5)
+
+  private:
+    Window() = default;
+    void handleWindowEvent(uint32_t eventType);
+    void refreshSize();
+
+    SDL_Window *window_ = nullptr;
+    uint32_t id_ = 0;
+    WindowState state_;
+    std::string videoDriver_;
+};
+
+} // namespace stok

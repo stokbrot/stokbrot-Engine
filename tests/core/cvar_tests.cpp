@@ -472,7 +472,7 @@ TEST_CASE("CVar: invalid names are programmer errors and give an invalid handle"
     }
 }
 
-TEST_CASE("CVar: registering a name twice is reported; the same type returns the existing cvar") {
+TEST_CASE("CVar: registering a name twice is reported, and the same type returns the existing cvar") {
     FailureCapture capture;
     CVarRegistry registry;
     const auto first = registry.add<int64_t>("test.count", 1, "");

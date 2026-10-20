@@ -9,7 +9,8 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
+                   frame_clock, frame_stats, input_script, project) and platform/ (window)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -32,7 +33,7 @@ Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3 (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
@@ -82,7 +83,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17) |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events) |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
@@ -161,6 +162,35 @@ the new object. Details worth knowing:
 - **Not thread-safe**: concurrent reads (`get`, `forEach`, `size`) are fine while nobody creates or destroys; every `create`/`destroy`
   needs exclusive access (lock, or one pool per thread). The pool reports its chunk memory to the `MemoryTag` given to the constructor.
 
+## Window and main loop (`stok/platform/window.hpp`, `stok/core/frame_clock.hpp`, the player)
+
+**The two clocks.** Simulation runs in fixed steps, exactly `sim.tick_rate` (default 60; the project setting `fixedTickRate` sets
+it too) per second of simulated time; presentation runs as often as the hardware allows. Each rendered frame does zero, one or
+several ticks, then draws with `alpha` in [0, 1), the fraction between the last two simulation states. `FrameClock::advance(dtNs)`
+keeps its accumulator in integers (nanoseconds x ticks per second), so the tick count over any duration is *exactly*
+`floor(simulated seconds x rate)`: no floating-point drift (tested over a million frames and with random frame times). A frame longer than
+`sim.max_frame_time_ms` (default 250) is clamped, so a debugger break costs at most 15 ticks at 60 Hz, never thousands.
+Negative frame times count as zero. Mouse look will be applied once per rendered frame, never inside a tick (Task 1.8).
+
+**`Window`** wraps an SDL3 window; SDL stays out of the header. `Window::create(config, &error)`, then **one** static
+`Window::pollEvents()` per frame pumps SDL's single global event queue and updates every window (two windows each draining the
+queue would steal each other's events). The state (`size`, `pixel size`, `minimized`, `focused`, `closeRequested`, `resized`) is driven
+by events, never by polling flags: SDL's dummy driver ignores minimize requests, which the tests found by probing. `resized` means
+"the size really changed since the last poll" (creating a window also sends a size event, which is ignored). SDL video is reference
+counted: it starts with the first window and stops with the last. Events other than window and quit events are dropped until the
+input layer (Task 1.8) takes them.
+
+**Headless** = SDL's `dummy` video driver: the same code runs with no display (`stok_player --headless`, every test).
+A headless window cannot be created while SDL already runs another driver (reported). Other drivers present here: `windows`, `offscreen`.
+
+**The player loop**, per iteration: `Window::pollEvents()`; window closed -> leave; minimized (or, with a real window, unfocused)
+-> sleep `app.background_sleep_ms` and skip (the sleeping time is not game time); otherwise measure the frame time,
+`clock.advance`, run `step.ticks` ticks, present with `step.alpha`, and (real-time runs only) sleep `app.frame_sleep_ms` (default 1 ms) as a
+stand-in for vsync until the renderer exists. `--frames N` counts *rendered* frames. `--fixed-dt SECONDS` replaces the real clock by a
+constant frame time (rounded to whole nanoseconds) and removes all sleeping, so N frames always give exactly
+`floor(N x dt_ns x rate / 10^9)` ticks. Note the rounding: 600 frames of 16,666,666 ns give 599 ticks, of 16,666,667 ns give 600.
+Stats: `sim.frames`, `sim.ticks`, `sim.clampedFrames`, `sim.skippedFrames`, `sim.tickRate`, `run.fps`, `run.videoDriver`, `run.fixedDtNanoseconds`.
+
 ## Job system (`stok/core/jobs.hpp`)
 
 A thread pool on enkiTS (private; no enkiTS type is in a public header). `JobSystem(threadCount)` runs jobs on `threadCount`
@@ -234,12 +264,14 @@ handler that was installed before it (Tracy's), so both work.
 
 ## The player (observability harness)
 
-`stok_player [options]`: until Task 1.7 there is no window, so `--headless` is only recorded in the stats.
+`stok_player [options]`: opens a window (or, with `--headless`, a window on SDL's dummy driver) and runs the main loop described above.
+Every automated run passes `--headless`; a plain run opens a real window that stays until it is closed or Ctrl+C.
 
 | Flag | Meaning |
 |---|---|
-| `--headless` | no window (recorded) |
-| `--frames N` | run exactly N frames, then exit; without it, run until Ctrl+C |
+| `--headless` | no display: SDL's dummy video driver |
+| `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
+| `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |
 | `--stats PATH` | write the stats JSON (below) |
 | `--project PATH` | open a project: a `.stokproj` file or a folder with exactly one |
 | `--input-script PATH` | load and validate `{"events": [...]}`; events are counted, not executed until Task 1.8 |

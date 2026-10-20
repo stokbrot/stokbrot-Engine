@@ -15,6 +15,7 @@ struct CommandLine {
     bool headless = false;
     std::optional<int64_t> frames; // run exactly this many frames; unset = until Ctrl+C
     uint64_t seed = 0;
+    std::optional<double> fixedDt; // seconds per frame instead of the real clock: deterministic, no sleeping
     std::optional<std::filesystem::path> screenshot;
     std::optional<std::filesystem::path> stats;
     std::optional<std::filesystem::path> inputScript;
