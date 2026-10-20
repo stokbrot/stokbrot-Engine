@@ -225,7 +225,16 @@ TEST_CASE("Window: SDL video starts with the first window and stops with the las
     }
     CHECK_FALSE(videoIsRunning());
 
-    for (int i = 0; i < 25; ++i) { // creating and destroying many times leaks nothing
+    // Every cycle restarts the SDL gamepad subsystem, which enumerates input devices (~120 ms each on Windows).
+    for (int i = 0; i < 3; ++i) { // creating and destroying again leaks nothing
+        auto window = makeWindow(64 + i, 64 + i);
+        CHECK(window->state().width == 64 + i);
+    }
+    CHECK_FALSE(videoIsRunning());
+}
+
+TEST_CASE("Window: creating and destroying a window many times leaks nothing (slow)" * doctest::test_suite("slow")) {
+    for (int i = 0; i < 25; ++i) {
         auto window = makeWindow(64 + i, 64 + i);
         CHECK(window->state().width == 64 + i);
     }

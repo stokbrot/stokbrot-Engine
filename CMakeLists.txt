@@ -31,6 +31,7 @@ add_custom_target(check_deps
     VERBATIM)
 add_test(NAME check_deps COMMAND ${STOK_CHECK_DEPS} --root ${CMAKE_SOURCE_DIR})
 add_test(NAME check_deps_self_test COMMAND ${STOK_CHECK_DEPS} --self-test)
+set_tests_properties(check_deps check_deps_self_test PROPERTIES LABELS fast)
 
 add_subdirectory(engine)
 add_subdirectory(editor)

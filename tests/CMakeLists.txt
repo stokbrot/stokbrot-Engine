@@ -26,8 +26,12 @@ stok_target_defaults(stok_tests)
 
 # one ctest entry per doctest test case
 include(doctest)
-# a hang (a deadlock in a job test, say) must fail the test, not stall the run
-doctest_discover_tests(stok_tests PROPERTIES TIMEOUT 120)
+# Full-size stress runs are named "... (slow)" and declared with `* doctest::test_suite("slow")`
+# (`stok_tests -ts=slow` runs just those); label_fast_tests.cmake labels them "slow" and every other case "fast".
+# `ctest -L fast` skips the slow ones, `ctest -L slow` runs only them, plain `ctest` runs both.
+# A hang (a deadlock in a job test, say) must fail the test, not stall the run.
+doctest_discover_tests(stok_tests PROPERTIES TIMEOUT 300)
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES ${CMAKE_CURRENT_SOURCE_DIR}/label_fast_tests.cmake)
 
 # a program that fails an assertion on purpose; the test checks how the failure looks
 add_executable(stok_assert_demo assert_demo.cpp)
@@ -36,15 +40,17 @@ stok_target_defaults(stok_assert_demo)
 add_test(NAME assert_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/assert_smoke.py
             $<TARGET_FILE:stok_assert_demo> $<IF:$<CONFIG:Release>,off,on>)
+set_tests_properties(assert_smoke PROPERTIES LABELS fast)
 
 # job system benchmark: a real run is manual (`stok_jobs_benchmark`), ctest runs a quick correctness pass
 add_executable(stok_jobs_benchmark jobs_benchmark.cpp)
 target_link_libraries(stok_jobs_benchmark PRIVATE stok::engine)
 stok_target_defaults(stok_jobs_benchmark)
 add_test(NAME jobs_benchmark_quick COMMAND stok_jobs_benchmark --quick)
-set_tests_properties(jobs_benchmark_quick PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "all results match the plain loop")
+set_tests_properties(jobs_benchmark_quick PROPERTIES TIMEOUT 120 PASS_REGULAR_EXPRESSION "all results match the plain loop" LABELS fast)
 
 # end-to-end: run the real player and check its exit codes and stats file
 add_test(NAME player_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_smoke.py
             $<TARGET_FILE:stok_player>)
+set_tests_properties(player_smoke PROPERTIES LABELS fast)

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <concepts>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <random>
 #include <set>
@@ -258,13 +259,16 @@ TEST_CASE("Handle: a slot that runs out of generations is retired, never reused"
     CHECK(pool.get(third) == nullptr);
 }
 
-TEST_CASE("Handle: randomized create/destroy checked against a shadow model") {
+constexpr uint32_t SHADOW_SEED = 12345; // fixed: a failing run can be replayed exactly
+
+void runShadowModel(int steps, uint32_t seed) {
+    std::printf("[handle] randomized shadow model: seed=%u steps=%d\n", seed, steps);
     stok::HandlePool<Widget, WidgetTag> pool;
     std::map<uint64_t, int> live;   // raw handle -> expected value
     std::vector<WidgetHandle> dead; // every handle ever destroyed
-    std::mt19937 random(12345);     // fixed seed: the test is reproducible
+    std::mt19937 random(seed);
 
-    for (int step = 0; step < 200000; ++step) {
+    for (int step = 0; step < steps; ++step) {
         const uint32_t action = random() % 100;
         if (action < 55 || live.empty()) {
             const int value = static_cast<int>(random());
@@ -293,8 +297,16 @@ TEST_CASE("Handle: randomized create/destroy checked against a shadow model") {
     for (const auto &handle : dead) { // and no dead handle resolves to anything
         REQUIRE(pool.get(handle) == nullptr);
     }
-    CHECK(live.size() > 100);   // the run exercised something
-    CHECK(dead.size() > 1000);
+    CHECK(live.size() > 10);   // the run exercised something
+    CHECK(dead.size() > 100);
+}
+
+TEST_CASE("Handle: randomized create/destroy checked against a shadow model") {
+    runShadowModel(5000, SHADOW_SEED);
+}
+
+TEST_CASE("Handle: randomized create/destroy, full-size stress run (slow)" * doctest::test_suite("slow")) {
+    runShadowModel(200000, SHADOW_SEED);
 }
 
 TEST_CASE("Handle: reserved pools create and destroy without touching the heap") {

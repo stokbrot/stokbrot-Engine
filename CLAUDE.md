@@ -48,7 +48,8 @@ cmake --preset release && cmake --build --preset release
 build\dev\bin\stok_player.exe                           # all exes land in build/<preset>/bin
 ```
 
-Tests: `ctest --preset dev` runs everything (unit tests, `player_smoke`, `check_deps`). Architecture guardrails alone:
+Tests: `ctest --preset dev` runs everything (unit tests, `player_smoke`, `check_deps`); `ctest --preset dev -L fast` skips the full-size stress runs
+(doctest cases named `... (slow)` in suite `slow`, label `slow`; `ctest -L slow` runs only those). Architecture guardrails alone:
 `cmake --build --preset dev --target check_deps` fails on forbidden #includes; run it after touching includes or adding a module (table in tools/check_deps.py).
 
 Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmake): /W4 /WX,
