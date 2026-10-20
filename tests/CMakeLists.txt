@@ -25,6 +25,7 @@ add_executable(stok_tests
     gpu/gpu_frame_tests.cpp
     gpu/gpu_resource_tests.cpp
     gpu/gpu_swapchain_tests.cpp
+    render/mesh_tests.cpp
     render/pipeline_tests.cpp
     render/renderer_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -135,6 +135,13 @@ struct GpuDevice::Impl {
     // VK_NULL_HANDLE and a message on failure. Destroy with vkDestroyPipeline once no frame in flight uses it.
     VkPipeline createGraphicsPipeline(const GpuGraphicsPipelineDesc &desc, std::string &error);
 
+    // Uploads (gpu_upload.cpp): a transient command pool and a fence for the one-shot copies, made on first use.
+    VkCommandPool uploadPool = VK_NULL_HANDLE;
+    VkFence uploadFence = VK_NULL_HANDLE;
+    GpuUploadStats uploadStats;
+    mutable std::mutex uploadMutex; // guards the three above
+    void destroyUpload();
+
     // Runs `function` once the GPU has finished the frames that could still use something the caller just stopped
     // using (a view of a retired image, say). Any thread.
     void defer(std::function<void()> function);

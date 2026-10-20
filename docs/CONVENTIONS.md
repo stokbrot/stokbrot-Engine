@@ -12,6 +12,7 @@ Structure and commands live in [ARCHITECTURE.md](ARCHITECTURE.md); the reasons b
 | Units | 1 unit = 1 meter. Angles in radians in code, degrees only in editor UI and files meant for humans. |
 | Depth | **Reversed-Z**, depth range 0..1 (near plane maps to 1, far to 0; depth compare is `GREATER`). |
 | Matrices | Column-major (GLM). Vulkan's clip space has Y pointing down; the camera projection handles the flip, not individual shaders. |
+| Winding | Counter-clockwise seen from outside is the front face. With the projection flipping y, that is `VK_FRONT_FACE_COUNTER_CLOCKWISE` on screen too; back faces are culled. |
 | Time | Gameplay runs on a fixed tick (default 60 Hz, project setting `fixedTickRate`); rendering interpolates. Durations in seconds as `double` or `float`, timings in stats in milliseconds. |
 
 The depth, handedness and Y-flip rules are pinned down by tests in Task 2.8 (projection unit tests and the
@@ -130,7 +131,7 @@ values with a valid range. Never read a config file yourself; the layers (engine
 | `.scene` | Scene, JSON while editing | planned (Phase 4) |
 | `.stok` | Cooked asset | planned (Phase 3) |
 | `.stokpak` | Packed archive of cooked assets | planned (Phase 12) |
-| `.slang` / `.spv` | Shader source (`shaders/`) / compiled SPIR-V, loaded as `engine://shaders/<name>.spv` | implemented (Tasks 0.3, 2.6) |
+| `.slang` / `.spv` | Shader source (`shaders/`) / compiled SPIR-V, loaded as `engine://shaders/<name>.spv` | implemented (Tasks 0.3, 2.6, 2.7) |
 | `.cfg` | cvar values, `name = value` per line (engine.cfg, project.cfg, user config) | implemented (Task 1.2) |
 
 A change to any file format bumps the engine's minor version (`project(VERSION)` in the root CMakeLists.txt) and

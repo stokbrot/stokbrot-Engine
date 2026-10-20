@@ -141,7 +141,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task 2.6: the hard-coded triangle (shaders/triangle.slang) against its golden image, on a cold and then a warm pipeline cache
     tri = tmp / "tri"
     tri.mkdir()
-    for run, expect_hit in (("cold", 0), ("warm", 1)):
+    for run, expect_hit in (("cold", 0), ("warm", 2)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -154,10 +154,28 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 1 pipeline, {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 1 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 2 pipelines (triangle, mesh), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 2 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
+
+    # Task 2.7: the indexed cube, vertices pulled from a buffer address after a staging upload (shaders/mesh.slang)
+    shot_cube, stats_cube = tmp / "cube.png", tmp / "cube.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "cube_user"), "--frames", "3", "--screenshot", str(shot_cube),
+         "--stats", str(stats_cube), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
+         "--set", "render.test_cube=true"], capture_output=True, text=True, timeout=60)
+    check("cube: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_cube, GOLDEN_DIR / "cube_128x96.png")
+    check("cube: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_cube.read_text()) if stats_cube.exists() else {}
+    c = c.get("counters", c)
+    check("cube: zero validation errors and warnings, nothing leaked",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
+    check("cube: 2 uploads (720 bytes), 1 mesh, 3 draw calls of 12 triangles, staging freed",
+          c.get("gpu.uploads") == 2 and c.get("gpu.upload.bytes") == 720 and c.get("render.meshes") == 1
+          and c.get("render.drawCalls") == 3 and c.get("render.triangles") == 36 and c.get("gpu.memory.staging.count") == 0,
+          {k: v for k, v in c.items() if "upload" in k or k.startswith("render.") or "staging" in k})
 
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

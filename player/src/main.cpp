@@ -19,6 +19,7 @@
 #include "stok/platform/input_trace.hpp"
 #include "stok/platform/window.hpp"
 #include "stok/render/renderer.hpp"
+#include "stok/render/test_scene.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -133,6 +134,7 @@ int main(int argc, char **argv) {
     std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
     std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
     stok::RenderView renderView;
+    std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
     std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
     const bool presenting = !options.headless; // a real window gets a swapchain; headless runs only render offscreen
     const bool useGpu = presenting || options.headlessVulkan || options.screenshot.has_value();
@@ -398,6 +400,14 @@ int main(int argc, char **argv) {
         // validated by the cvar, so this cannot fail
         stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value), renderView.clearColor, nullptr);
         renderView.drawTestTriangle = std::get<bool>(cvars.info("render.test_triangle")->value);
+        if (std::get<bool>(cvars.info("render.test_cube")->value)) {
+            const stok::MeshHandle cube = renderer->createMesh(stok::makeColorCube(), "test_cube", &error);
+            if (cube.isNull()) {
+                STOK_LOG_ERROR(Player, "cannot create the test cube: {}", error);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            testMeshes.push_back({.mesh = cube});
+        }
     }
     if (gpu && gpu->hasSwapchain()) { // the present mode follows its cvar, also while the game runs
         auto applyPresentMode = [&] {
@@ -467,6 +477,11 @@ int main(int argc, char **argv) {
             }
             {
                 STOK_PROFILE_ZONE("present");
+                if (renderer && !testMeshes.empty()) {
+                    stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()),
+                                                     renderView.viewProjection);
+                    renderView.meshes = testMeshes;
+                }
                 if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
                     renderer->renderFrame(renderView, options.screenshot.has_value());
                 }

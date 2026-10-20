@@ -70,6 +70,13 @@ struct GpuPipelineStats {
     int64_t cacheBytes = 0;     // size of the cache right now
 };
 
+// Staging uploads so far (Task 2.7).
+struct GpuUploadStats {
+    int64_t uploads = 0;
+    int64_t bytes = 0;
+    double seconds = 0.0; // CPU time spent in uploadToBuffer, which includes waiting for the copy
+};
+
 struct GpuRequiredFeature {
     const char *name;    // as in the Vulkan feature struct: "dynamicRendering"
     const char *version; // the struct it lives in: "1.0", "1.1", "1.2", "1.3"
@@ -128,6 +135,15 @@ class STOK_API GpuDevice {
     int64_t pendingDeletions() const; // retired, not yet destroyed
     int64_t executedDeletions() const;
 
+    // Upload path (Task 2.7). Copies `size` bytes to `dstOffset` of a buffer through a temporary staging buffer and a one-shot
+    // transfer submit, and returns when the copy is finished and visible to every later GPU read (vertex, index, storage).
+    // The destination needs the TransferDst usage. Main thread only (it submits to the same queue as the frames). False and a
+    // message for a stale handle, a missing usage or a range outside the buffer; nothing is copied then.
+    bool uploadToBuffer(GpuBufferHandle dst, uint64_t dstOffset, const void *data, uint64_t size, std::string *error = nullptr);
+    GpuUploadStats uploadStats() const;
+    // GPU address of a buffer created with GpuBufferUsage::DeviceAddress, for vertex pulling; 0 for any other buffer or a stale handle.
+    uint64_t bufferAddress(GpuBufferHandle handle) const;
+
     // Tests: records a fill of the whole buffer (needs the TransferDst usage) into the open frame's command buffer, so the
     // buffer is "in use" once endFrame has submitted it. False without an open frame or for a stale handle.
     bool debugFillBuffer(GpuBufferHandle handle, uint32_t value);
@@ -161,7 +177,8 @@ class STOK_API GpuDevice {
     MemoryStats memoryStats() const;
     // Sets counters gpu.memory.<tag>.bytes / .count, gpu.memory.total.bytes, gpu.memory.vma.blockBytes, gpu.buffers, gpu.images,
     // gpu.frames, gpu.deletions.pending, gpu.deletions.executed,
-    // gpu.pipelines, gpu.pipelines.cacheHits, gpu.pipelines.createMs, gpu.shaderModules, gpu.pipelineCache.bytes.
+    // gpu.pipelines, gpu.pipelines.cacheHits, gpu.pipelines.createMs, gpu.shaderModules, gpu.pipelineCache.bytes,
+    // gpu.uploads, gpu.upload.bytes, gpu.upload.ms.
     void reportStats(FrameStats &stats) const;
 
     struct Impl;

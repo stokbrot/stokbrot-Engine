@@ -385,6 +385,10 @@ void GpuDevice::reportStats(FrameStats &stats) const {
     stats.setCounter("gpu.pipelines.createMs", static_cast<int64_t>(pipelines.createSeconds * 1000.0));
     stats.setCounter("gpu.shaderModules", pipelines.shaderModules);
     stats.setCounter("gpu.pipelineCache.bytes", pipelines.cacheBytes);
+    const GpuUploadStats uploads = uploadStats();
+    stats.setCounter("gpu.uploads", uploads.uploads);
+    stats.setCounter("gpu.upload.bytes", uploads.bytes);
+    stats.setCounter("gpu.upload.ms", static_cast<int64_t>(uploads.seconds * 1000.0));
     if (hasSwapchain()) {
         const GpuSwapchainInfo swapchain = swapchainInfo();
         stats.setCounter("gpu.swapchain.width", swapchain.width);

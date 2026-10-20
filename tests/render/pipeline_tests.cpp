@@ -93,8 +93,8 @@ TEST_CASE("Pipeline: the triangle is drawn with its vertex colours and the clear
     CHECK(channel(30, 74, 2) > channel(30, 74, 0) + 60);
     CHECK(channel(64, 60, 3) == 255);
     CHECK(renderer->capturesTaken() == 1);
-    CHECK(device->pipelineStats().created == 1);
-    CHECK(device->pipelineStats().shaderModules == 1);
+    CHECK(device->pipelineStats().created == 2); // the triangle and the mesh pipeline
+    CHECK(device->pipelineStats().shaderModules == 2);
 }
 
 TEST_CASE("Pipeline: a missing shader file is a clear error and leaks nothing") {
@@ -143,8 +143,8 @@ TEST_CASE("Pipeline: the cache is saved at shutdown and the next run gets a cach
         auto device = makeDevice();
         auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
-        CHECK(device->pipelineStats().created == 1);
-        CHECK(device->pipelineStats().cacheHits == 1);
+        CHECK(device->pipelineStats().created == 2);
+        CHECK(device->pipelineStats().cacheHits == 2);
     }
 }
 
@@ -157,7 +157,7 @@ TEST_CASE("Pipeline: a corrupt cache file is ignored by the driver and the pipel
     std::string error;
     auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
     REQUIRE_MESSAGE(renderer != nullptr, error);
-    CHECK(device->pipelineStats().created == 1);
+    CHECK(device->pipelineStats().created == 2);
     CHECK(device->pipelineStats().cacheHits == 0);
     renderer->renderFrame({.drawTestTriangle = true}, false);
 }

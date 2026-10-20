@@ -8,6 +8,8 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/core/handle.hpp"
+#include "stok/core/memory.hpp"
 #include "stok/core/vfs.hpp"
 
 #include <algorithm>
@@ -19,6 +21,15 @@
 STOK_DEFINE_LOG_CATEGORY(Render, "render")
 
 namespace stok {
+
+// A mesh in video memory: vertices are pulled by address, indices come from a real index buffer.
+struct MeshEntry {
+    GpuBufferHandle vertices;
+    GpuBufferHandle indices;
+    uint64_t vertexAddress = 0;
+    uint32_t indexCount = 0;
+    std::string name;
+};
 
 struct Renderer::Impl {
     GpuDevice *device = nullptr;
@@ -37,7 +48,11 @@ struct Renderer::Impl {
     Vfs *vfs = nullptr;
     VkPipelineLayout emptyLayout = VK_NULL_HANDLE; // no descriptors or push constants yet
     VkPipeline trianglePipeline = VK_NULL_HANDLE;
+    VkPipelineLayout meshLayout = VK_NULL_HANDLE; // push constants: MeshPushConstants
+    VkPipeline meshPipeline = VK_NULL_HANDLE;
     size_t loadedCacheBytes = 0;
+    HandlePool<MeshEntry, MeshTag> meshes{MemoryTag::Render};
+    int64_t trianglesDrawn = 0;
 
     bool createTarget(uint32_t newWidth, uint32_t newHeight, std::string *error);
     void retireTarget(); // the GPU may still use it: freed once the frames in flight are done
@@ -47,6 +62,28 @@ struct Renderer::Impl {
 };
 
 namespace {
+
+// What shaders/mesh.slang reads from the push constants: 72 bytes, inside the 128 every Vulkan 1.3 device guarantees.
+struct MeshPushConstants {
+    float mvp[16];
+    uint64_t vertexAddress;
+};
+static_assert(sizeof(MeshPushConstants) == 72);
+
+// out = a * b, all column-major 4x4
+void multiply(const float *a, const float *b, float *out) {
+    float result[16];
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                sum += a[k * 4 + row] * b[column * 4 + k];
+            }
+            result[column * 4 + row] = sum;
+        }
+    }
+    std::memcpy(out, result, sizeof(result));
+}
 
 constexpr GpuFormat TARGET_FORMAT = GpuFormat::Rgba8Srgb;
 constexpr const char *PIPELINE_CACHE_PATH = "cache://pipeline_cache.bin";
@@ -111,6 +148,11 @@ Renderer::~Renderer() {
     STOK_PROFILE_ZONE("Renderer destroy");
     GpuDevice::Impl &gpu = gpuInternal(*impl_->device);
     impl_->device->waitIdle(); // frames in flight may still draw into the target
+    impl_->meshes.forEach([&](MeshHandle, MeshEntry &mesh) {
+        impl_->device->destroyBuffer(mesh.vertices);
+        impl_->device->destroyBuffer(mesh.indices);
+    });
+    impl_->meshes.clear();
     impl_->savePipelineCache();
     impl_->destroyPipelines();
     if (impl_->view != VK_NULL_HANDLE) {
@@ -217,6 +259,39 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     if (trianglePipeline == VK_NULL_HANDLE) {
         return fail(error, message);
     }
+
+    // The mesh pipeline: vertex pulling, so no vertex input; the matrix and the vertex buffer address are push constants.
+    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(MeshPushConstants)};
+    VkPipelineLayoutCreateInfo meshLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    meshLayoutInfo.pushConstantRangeCount = 1;
+    meshLayoutInfo.pPushConstantRanges = &pushRange;
+    if (const VkResult result = vkCreatePipelineLayout(gpu.device.device, &meshLayoutInfo, nullptr, &meshLayout); result != VK_SUCCESS) {
+        return fail(error, std::format("cannot create the mesh pipeline layout (VkResult {})", static_cast<int>(result)));
+    }
+    const std::string meshPath = "engine://shaders/mesh.spv";
+    const std::optional<std::vector<uint8_t>> meshSpirv = vfs->readFile(meshPath, &readError);
+    if (!meshSpirv) {
+        return fail(error, std::format("cannot load shader {}: {}", meshPath, readError));
+    }
+    module = gpu.createShaderModule(meshSpirv->data(), meshSpirv->size(), "mesh.spv", message);
+    if (module == VK_NULL_HANDLE) {
+        return fail(error, message);
+    }
+    GpuGraphicsPipelineDesc meshDesc;
+    meshDesc.name = "pipeline.mesh";
+    meshDesc.layout = meshLayout;
+    meshDesc.vertex = module;
+    meshDesc.fragment = module;
+    meshDesc.colorFormats = {VK_FORMAT_R8G8B8A8_SRGB};
+    meshDesc.cullMode = VK_CULL_MODE_BACK_BIT;
+    // The view-projection flips y for Vulkan's clip space, so a triangle that is counter-clockwise seen from outside (Y up) is
+    // counter-clockwise on screen too, which is what frontFace is measured in.
+    meshDesc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    meshPipeline = gpu.createGraphicsPipeline(meshDesc, message);
+    vkDestroyShaderModule(gpu.device.device, module, nullptr);
+    if (meshPipeline == VK_NULL_HANDLE) {
+        return fail(error, message);
+    }
     return true;
 }
 
@@ -225,6 +300,14 @@ void Renderer::Impl::destroyPipelines() {
     if (trianglePipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, trianglePipeline, nullptr);
         trianglePipeline = VK_NULL_HANDLE;
+    }
+    if (meshPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, meshPipeline, nullptr);
+        meshPipeline = VK_NULL_HANDLE;
+    }
+    if (meshLayout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(gpu.device.device, meshLayout, nullptr);
+        meshLayout = VK_NULL_HANDLE;
     }
     if (emptyLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(gpu.device.device, emptyLayout, nullptr);
@@ -350,6 +433,32 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             vkCmdDraw(commands, 3, 1, 0, 0);
             ++impl_->drawCalls;
         }
+        if (!view.meshes.empty()) {
+            STOK_PROFILE_ZONE("draw meshes");
+            STOK_ASSERT(impl_->meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->meshPipeline);
+            const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+            const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+            vkCmdSetViewport(commands, 0, 1, &viewport);
+            vkCmdSetScissor(commands, 0, 1, &scissor);
+            for (const MeshDraw &draw : view.meshes) {
+                const MeshEntry *mesh = impl_->meshes.get(draw.mesh);
+                STOK_VERIFY(mesh != nullptr, "RenderView::meshes holds a null or destroyed mesh handle");
+                VkBuffer indexBuffer = VK_NULL_HANDLE;
+                {
+                    std::lock_guard lock(gpu.resourceMutex);
+                    indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
+                }
+                MeshPushConstants constants;
+                multiply(view.viewProjection, draw.model, constants.mvp);
+                constants.vertexAddress = mesh->vertexAddress;
+                vkCmdPushConstants(commands, impl_->meshLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(constants), &constants);
+                vkCmdBindIndexBuffer(commands, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexed(commands, mesh->indexCount, 1, 0, 0, 0);
+                ++impl_->drawCalls;
+                impl_->trianglesDrawn += mesh->indexCount / 3;
+            }
+        }
         vkCmdEndRendering(commands);
     }
 
@@ -414,6 +523,72 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     ++impl_->frames;
 }
 
+MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer createMesh");
+    if (impl_->meshPipeline == VK_NULL_HANDLE) {
+        fail(error, std::format("cannot create mesh '{}': the renderer has no mesh pipeline (RendererConfig::vfs is not set)", name));
+        return {};
+    }
+    if (data.vertices.empty() || data.indices.empty() || data.indices.size() % 3 != 0) {
+        fail(error, std::format("cannot create mesh '{}': it needs vertices and a multiple of 3 indices (got {} and {})", name,
+                                data.vertices.size(), data.indices.size()));
+        return {};
+    }
+    for (const uint32_t index : data.indices) {
+        if (index >= data.vertices.size()) {
+            fail(error, std::format("cannot create mesh '{}': index {} is past the last of {} vertices", name, index, data.vertices.size()));
+            return {};
+        }
+    }
+
+    GpuDevice &device = *impl_->device;
+    const uint64_t vertexBytes = data.vertices.size() * sizeof(MeshVertex);
+    const uint64_t indexBytes = data.indices.size() * sizeof(uint32_t);
+    GpuBufferDesc vertexDesc;
+    vertexDesc.size = vertexBytes;
+    vertexDesc.usage = GpuBufferUsage::DeviceAddress | GpuBufferUsage::TransferDst;
+    vertexDesc.tag = GpuMemoryTag::Geometry;
+    vertexDesc.name = "mesh." + name + ".vertices";
+    GpuBufferDesc indexDesc;
+    indexDesc.size = indexBytes;
+    indexDesc.usage = GpuBufferUsage::Index | GpuBufferUsage::TransferDst;
+    indexDesc.tag = GpuMemoryTag::Geometry;
+    indexDesc.name = "mesh." + name + ".indices";
+
+    MeshEntry entry;
+    entry.name = name;
+    entry.indexCount = static_cast<uint32_t>(data.indices.size());
+    std::string message;
+    entry.vertices = device.createBuffer(vertexDesc, &message);
+    if (!entry.vertices.isNull()) {
+        entry.indices = device.createBuffer(indexDesc, &message);
+    }
+    if (entry.indices.isNull() || !device.uploadToBuffer(entry.vertices, 0, data.vertices.data(), vertexBytes, &message) ||
+        !device.uploadToBuffer(entry.indices, 0, data.indices.data(), indexBytes, &message)) {
+        device.destroyBuffer(entry.vertices); // nothing has been drawn with them
+        device.destroyBuffer(entry.indices);
+        fail(error, std::format("cannot create mesh '{}': {}", name, message));
+        return {};
+    }
+    entry.vertexAddress = device.bufferAddress(entry.vertices);
+    STOK_LOG_INFO(Render, "mesh '{}': {} vertices, {} triangles, {} bytes", name, data.vertices.size(), data.indices.size() / 3,
+                  vertexBytes + indexBytes);
+    return impl_->meshes.create(std::move(entry));
+}
+
+bool Renderer::destroyMesh(MeshHandle mesh) {
+    STOK_PROFILE_ZONE("Renderer destroyMesh");
+    const MeshEntry *entry = impl_->meshes.get(mesh);
+    if (entry == nullptr) {
+        return false;
+    }
+    impl_->device->retireBuffer(entry->vertices); // frames in flight may still draw it
+    impl_->device->retireBuffer(entry->indices);
+    return impl_->meshes.destroy(mesh);
+}
+
+int64_t Renderer::meshCount() const { return static_cast<int64_t>(impl_->meshes.size()); }
+
 bool Renderer::readLastCapture(ImageRgba8 *out, std::string *error) {
     STOK_PROFILE_ZONE("Renderer readLastCapture");
     STOK_ASSERT(out != nullptr, "readLastCapture needs an output image");
@@ -449,6 +624,8 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.captures", impl_->captures);
     stats.setCounter("render.resizes", impl_->resizes);
     stats.setCounter("render.drawCalls", impl_->drawCalls);
+    stats.setCounter("render.meshes", static_cast<int64_t>(impl_->meshes.size()));
+    stats.setCounter("render.triangles", impl_->trianglesDrawn);
     stats.setCounter("render.targetBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->target)));
 }
 
@@ -497,6 +674,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     size("render.width", 1280, "Width of the offscreen render target in pixels (read when the renderer is created)");
     size("render.height", 720, "Height of the offscreen render target in pixels (read when the renderer is created)");
     registry.add<bool>("render.test_triangle", false, "Draw the hard-coded test triangle (Task 2.6; read when the player starts)");
+    registry.add<bool>("render.test_cube", false, "Draw the test cube (Task 2.7; read when the player starts)");
     registry.add<std::string>(
         "render.clear_color", "0.02 0.02 0.04 1", "Colour the target is cleared to: linear \"r g b\" or \"r g b a\", each 0..1 (read when the player creates the renderer)",
         CVAR_NONE, [](const CVarValue &value) -> std::string {

@@ -214,6 +214,7 @@ GpuDevice::Impl::~Impl() {
         releaseLeakedResources();
         destroySwapchain();
         destroyFrames();
+        destroyUpload();
         destroyPipelineCache();
         if (allocator != nullptr) {
             vmaDestroyAllocator(allocator);

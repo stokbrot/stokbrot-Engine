@@ -90,7 +90,7 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 **2.4 Offscreen render and screenshot readback.** ✅ done 2026-10-20 (decision 016) Render to an image, read back to PNG (works headless, no swapchain). Acceptance: clear color PNG matches expected pixel values. (This is how the agent "sees".)
 **2.5 Swapchain and presentation.** ✅ done 2026-10-20 (decision 017; 🧑 real-display check pending, HUMAN_CHECKS 6b) Recreate on resize, minimize, present modes. Acceptance: scripted resize/minimize stress with validation on. 🧑 on a real display.
 **2.6 Pipeline builder and shader loading.** ✅ done 2026-10-21 (decision 018) Dynamic rendering, pipeline cache to disk. Acceptance: hard-coded triangle golden image.
-**2.7 Buffers, upload path, vertex pulling.** Staging upload; mesh drawn from a buffer address. Acceptance: golden image of an indexed cube.
+**2.7 Buffers, upload path, vertex pulling.** ✅ done 2026-10-21 (decision 019) Staging upload; mesh drawn from a buffer address. Acceptance: golden image of an indexed cube.
 **2.8 Depth, reversed-Z, camera.** Acceptance: unit tests for projection/view matrices; golden images of two overlapping cubes from fixed cameras; Y/winding convention test scene committed.
 **2.9 Textures, mipmaps, samplers.** Acceptance: golden image of a textured quad with visible mip transitions (checker at distance); sRGB gradient test reads back expected values.
 **2.10 Bindless descriptor array.** Acceptance: test shader samples 8 different textures by index → golden image.

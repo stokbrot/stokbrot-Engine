@@ -26,13 +26,15 @@ add_library(stok_engine STATIC
     src/gpu/gpu_pipeline.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/gpu_swapchain.cpp
+    src/gpu/gpu_upload.cpp
     src/gpu/vma_impl.cpp
     src/platform/input.cpp
     src/platform/input_script.cpp
     src/platform/input_trace.cpp
     src/platform/sdl_input.cpp
     src/platform/window.cpp
-    src/render/renderer.cpp)
+    src/render/renderer.cpp
+    src/render/test_scene.cpp)
 add_library(stok::engine ALIAS stok_engine)
 
 # include/ is the ONLY public include directory; src/ stays private to the engine
