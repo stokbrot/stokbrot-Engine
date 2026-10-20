@@ -92,6 +92,13 @@ sticks and press buttons. In `pad.json` look at `gamepads[0]`: sticks go from -1
 (`input.gamepad_deadzone`, default 0.15) makes small deflections read exactly 0, triggers go from 0 to 1. The log shows
 `gamepad 0 connected: <name>` when you plug it in. (Tested without hardware through an SDL virtual gamepad only.)
 
+## 6b. Swapchain on your display (Task 2.5)
+
+`build\dev\bin\stok_player.exe --project projects\sandbox`: a window with the clear colour opens. Drag-resize it hard, maximize, minimize and restore:
+the colour must never flicker black, stretch or tear, the log must show `swapchain WxH ...` lines and no `[error]`/validation lines. Try
+`--set gpu.present_mode=mailbox` (and `immediate`, `fifo_relaxed`): the log says which mode you actually got. Exit code stays 0.
+Note: while presenting, `app.frame_sleep_ms` no longer applies (vsync paces the loop).
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

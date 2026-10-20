@@ -69,6 +69,7 @@ VkFormat toVk(GpuFormat format) {
     switch (format) {
     case GpuFormat::Rgba8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
     case GpuFormat::Rgba8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
+    case GpuFormat::Bgra8Srgb: return VK_FORMAT_B8G8R8A8_SRGB;
     case GpuFormat::Rgba16Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
     case GpuFormat::Depth32Float: return VK_FORMAT_D32_SFLOAT;
     }
@@ -96,6 +97,7 @@ const char *gpuFormatName(GpuFormat format) {
     switch (format) {
     case GpuFormat::Rgba8Unorm: return "rgba8_unorm";
     case GpuFormat::Rgba8Srgb: return "rgba8_srgb";
+    case GpuFormat::Bgra8Srgb: return "bgra8_srgb";
     case GpuFormat::Rgba16Float: return "rgba16_float";
     case GpuFormat::Depth32Float: return "depth32_float";
     }
@@ -106,6 +108,7 @@ uint32_t gpuFormatBytesPerPixel(GpuFormat format) {
     switch (format) {
     case GpuFormat::Rgba8Unorm:
     case GpuFormat::Rgba8Srgb:
+    case GpuFormat::Bgra8Srgb:
     case GpuFormat::Depth32Float: return 4;
     case GpuFormat::Rgba16Float: return 8;
     }
@@ -376,6 +379,25 @@ void GpuDevice::reportStats(FrameStats &stats) const {
     stats.setCounter("gpu.frames", framesSubmitted());
     stats.setCounter("gpu.deletions.pending", pendingDeletions());
     stats.setCounter("gpu.deletions.executed", executedDeletions());
+    const GpuPipelineStats pipelines = pipelineStats();
+    stats.setCounter("gpu.pipelines", pipelines.created);
+    stats.setCounter("gpu.pipelines.cacheHits", pipelines.cacheHits);
+    stats.setCounter("gpu.pipelines.createMs", static_cast<int64_t>(pipelines.createSeconds * 1000.0));
+    stats.setCounter("gpu.shaderModules", pipelines.shaderModules);
+    stats.setCounter("gpu.pipelineCache.bytes", pipelines.cacheBytes);
+    if (hasSwapchain()) {
+        const GpuSwapchainInfo swapchain = swapchainInfo();
+        stats.setCounter("gpu.swapchain.width", swapchain.width);
+        stats.setCounter("gpu.swapchain.height", swapchain.height);
+        stats.setCounter("gpu.swapchain.images", swapchain.imageCount);
+        stats.setCounter("gpu.swapchain.acquired", swapchain.acquired);
+        stats.setCounter("gpu.swapchain.presented", swapchain.presented);
+        stats.setCounter("gpu.swapchain.recreations", swapchain.recreations);
+        stats.setCounter("gpu.swapchain.outOfDate", swapchain.outOfDate);
+        stats.setCounter("gpu.swapchain.suboptimal", swapchain.suboptimal);
+        stats.setCounter("gpu.swapchain.skipped", swapchain.skipped);
+        stats.setRunValue("gpu.presentMode", std::string(gpuPresentModeName(swapchain.mode)));
+    }
 }
 
 } // namespace stok

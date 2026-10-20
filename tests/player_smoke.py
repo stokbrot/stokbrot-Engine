@@ -89,10 +89,10 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--frames", "1", "--input-script", str(bad))
     check("input script without events array exits 3", r.returncode == EXIT_INPUT_FILE)
 
-    # screenshot is not available yet
+    # screenshot (Task 2.4): the pixel-level checks are in tests/golden/golden_check.py; here only that the flag works
     r = run("--frames", "1", "--screenshot", str(tmp / "x.png"))
-    check("--screenshot exits 4 (not available yet)", r.returncode == EXIT_NOT_AVAILABLE, f"exit {r.returncode}")
-    check("--screenshot names Task 2.4 and writes no file", "2.4" in r.stderr and not (tmp / "x.png").exists())
+    check("--screenshot exits 0 and writes a PNG", r.returncode == EXIT_OK and (tmp / "x.png").exists()
+          and (tmp / "x.png").read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"exit {r.returncode}: {r.stderr}")
 
     # usage errors
     for args in (["--bogus"], ["--frames", "abc"], ["--frames", "-3"], ["--frames"], ["--seed", "x"]):
@@ -532,11 +532,15 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--headless-vulkan: stats name the device and say validation was on",
           bool(g.get("run", {}).get("gpu.device")) and g["run"].get("gpu.validation") is True
           and g["run"].get("headless") is True, g.get("run"))
+    # at report time only the renderer's offscreen target (render target) and its readback buffer are alive (Task 2.4)
     check("--headless-vulkan: no leaked GPU resources and a memory entry per tag (Task 2.2)",
-          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.memory.total.bytes") == 0
+          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 1
+          and g["counters"].get("gpu.buffers") == 1 and g["counters"].get("gpu.memory.rendertarget.count") == 1
+          and g["counters"].get("gpu.memory.readback.count") == 1
+          and g["counters"].get("gpu.memory.rendertarget.bytes") >= 1280 * 720 * 4
           and all(f"gpu.memory.{tag}.bytes" in g["counters"]
                   for tag in ("staging", "geometry", "texture", "rendertarget", "readback", "misc")), g.get("counters"))
-    check("--headless-vulkan: one empty GPU frame per player frame, nothing left to delete (Task 2.3)",
+    check("--headless-vulkan: one GPU frame per player frame, nothing left to delete (Task 2.3)",
           g.get("counters", {}).get("gpu.frames") == 10 and g["counters"].get("gpu.deletions.pending") == 0, g.get("counters"))
     r = run("--headless-vulkan", "--frames", "1", "--set", "gpu.simulate_missing_feature=dynamicRendering",
             "--stats", str(gpu_stats))

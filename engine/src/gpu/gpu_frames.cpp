@@ -125,16 +125,60 @@ void GpuDevice::endFrame() {
     signalInfo.semaphore = impl_->timeline;
     signalInfo.value = value;
     signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSemaphoreSubmitInfo signals[2] = {signalInfo, {}};
+    VkSemaphoreSubmitInfo waitInfo{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
     VkSubmitInfo2 submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     submitInfo.commandBufferInfoCount = 1;
     submitInfo.pCommandBufferInfos = &commandInfo;
     submitInfo.signalSemaphoreInfoCount = 1;
-    submitInfo.pSignalSemaphoreInfos = &signalInfo;
+    GpuSwapchain *swapchain = impl_->swapchain.get();
+    const bool presenting = swapchain != nullptr && swapchain->acquiredThisFrame;
+    if (presenting) { // wait for the image, signal that the frame is drawn (the present waits for that)
+        waitInfo.semaphore = swapchain->imageAvailable[impl_->currentSlot];
+        waitInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submitInfo.waitSemaphoreInfoCount = 1;
+        submitInfo.pWaitSemaphoreInfos = &waitInfo;
+        signals[1] = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        signals[1].semaphore = swapchain->renderDone[swapchain->imageIndex];
+        signals[1].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submitInfo.signalSemaphoreInfoCount = 2;
+    }
+    submitInfo.pSignalSemaphoreInfos = signals;
     const VkResult result = vkQueueSubmit2(impl_->graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
     STOK_ASSERT(result == VK_SUCCESS, "vkQueueSubmit2 failed (VkResult {})", static_cast<int>(result));
     slot.submittedValue = value;
     impl_->frameOpen = false;
     ++impl_->framesSubmitted;
+
+    if (presenting) {
+        STOK_PROFILE_ZONE("present");
+        VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        presentInfo.waitSemaphoreCount = 1;
+        presentInfo.pWaitSemaphores = &swapchain->renderDone[swapchain->imageIndex];
+        presentInfo.swapchainCount = 1;
+        presentInfo.pSwapchains = &swapchain->handle;
+        presentInfo.pImageIndices = &swapchain->imageIndex;
+        const VkResult presented = vkQueuePresentKHR(impl_->graphicsQueue, &presentInfo);
+        swapchain->acquiredThisFrame = false;
+        if (presented == VK_SUCCESS) {
+            ++swapchain->counters.presented;
+        } else if (presented == VK_SUBOPTIMAL_KHR) {
+            ++swapchain->counters.presented;
+            ++swapchain->counters.suboptimal;
+            swapchain->dirty = true;
+        } else if (presented == VK_ERROR_OUT_OF_DATE_KHR) {
+            ++swapchain->counters.outOfDate; // the image was not shown; the window changed under us
+            swapchain->dirty = true;
+        } else {
+            STOK_ASSERT(false, "vkQueuePresentKHR failed (VkResult {})", static_cast<int>(presented));
+        }
+    }
+}
+
+void GpuDevice::Impl::defer(std::function<void()> function) {
+    std::lock_guard lock(deletionMutex);
+    frames[currentSlot].deletions.push_back(std::move(function));
+    ++pendingDeletions;
 }
 
 uint32_t GpuDevice::frameSlot() const {

@@ -16,7 +16,10 @@
 
 #include "stok/core/handle.hpp"
 
+#include <SDL3/SDL_vulkan.h>
+
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -45,6 +48,42 @@ struct GpuFrameSlot {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     uint64_t submittedValue = 0; // timeline value this slot's last submit signals (0 = never used)
     std::vector<std::function<void()>> deletions;
+};
+
+// The window's swapchain (gpu_swapchain.cpp). Main thread only, like the frame functions.
+struct GpuSwapchain {
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    SDL_Window *window = nullptr;
+    VkSwapchainKHR handle = VK_NULL_HANDLE; // null while the window has no area
+    std::vector<VkImage> images;            // owned by the swapchain
+    std::vector<VkImageView> views;
+    std::vector<VkSemaphore> renderDone;    // one per image: signaled by the frame's submit, waited by the present
+    VkSemaphore imageAvailable[GpuDevice::FRAMES_IN_FLIGHT] = {}; // one per frame slot
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent{};
+    GpuPresentMode requestedMode = GpuPresentMode::Fifo;
+    GpuPresentMode mode = GpuPresentMode::Fifo; // in use
+    GpuPresentMode builtForMode = GpuPresentMode::Fifo; // the requested mode the current swapchain was built for
+    bool dirty = false;           // recreate at the next acquire
+    bool acquiredThisFrame = false;
+    uint32_t imageIndex = 0;      // valid while acquiredThisFrame
+    GpuSwapchainInfo counters;    // the public view; size and mode are kept up to date
+};
+
+// What the pipeline builder takes (gpu_pipeline.cpp). Dynamic rendering only: no render pass objects. Viewport and scissor are
+// dynamic state, everything else is fixed per pipeline.
+struct GpuGraphicsPipelineDesc {
+    std::string name; // debug name and log text
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkShaderModule vertex = VK_NULL_HANDLE;
+    VkShaderModule fragment = VK_NULL_HANDLE;
+    const char *vertexEntry = "vsMain";
+    const char *fragmentEntry = "fsMain";
+    std::vector<VkFormat> colorFormats; // the attachments of the vkCmdBeginRendering this pipeline is used in
+    VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;
+    VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    bool blend = false; // standard alpha blending on every colour attachment
 };
 
 struct GpuDevice::Impl {
@@ -79,9 +118,37 @@ struct GpuDevice::Impl {
     void destroyFrames();
     void runAllDeletions(); // device idle
 
+    // Presentation, only when the device was created with a window (gpu_swapchain.cpp).
+    std::unique_ptr<GpuSwapchain> swapchain;
+    bool createSwapchainObjects(std::string &error); // semaphores for a new GpuSwapchain
+    void destroySwapchain();                         // device idle: everything incl. surface
+    bool rebuildSwapchain(bool *hasArea);            // device idle inside: (re)creates for the surface's current size
+
+    // Pipelines (gpu_pipeline.cpp). One VkPipelineCache serves every pipeline; its bytes can be saved and loaded.
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    GpuPipelineStats pipelineStats;
+    mutable std::mutex pipelineMutex; // guards pipelineStats and the cache handle
+    bool createPipelineCache(const void *data, size_t bytes, std::string &error);
+    void destroyPipelineCache();
+    // A SPIR-V binary, checked for size and magic number first. VK_NULL_HANDLE and a message on failure.
+    VkShaderModule createShaderModule(const void *spirv, size_t bytes, const std::string &name, std::string &error);
+    // VK_NULL_HANDLE and a message on failure. Destroy with vkDestroyPipeline once no frame in flight uses it.
+    VkPipeline createGraphicsPipeline(const GpuGraphicsPipelineDesc &desc, std::string &error);
+
+    // Runs `function` once the GPU has finished the frames that could still use something the caller just stopped
+    // using (a view of a retired image, say). Any thread.
+    void defer(std::function<void()> function);
+
     void setObjectName(VkObjectType type, uint64_t handle, const std::string &name);
     // Frees every resource that is still alive and logs it as a leak. Called with the device idle, before the allocator dies.
     void releaseLeakedResources();
 };
+
+// How the renderer reaches Vulkan (decision 016). Only engine/src/gpu/ and engine/src/render/ may use this or include this
+// header; tools/check_deps.py fails the build otherwise.
+struct GpuInternalAccess {
+    static GpuDevice::Impl &get(GpuDevice &device) { return *device.impl_; }
+};
+inline GpuDevice::Impl &gpuInternal(GpuDevice &device) { return GpuInternalAccess::get(device); }
 
 } // namespace stok

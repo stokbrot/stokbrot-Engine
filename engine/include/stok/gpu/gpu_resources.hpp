@@ -41,7 +41,7 @@ constexpr bool hasUsage(GpuBufferUsage usage, GpuBufferUsage bit) {
     return (static_cast<uint32_t>(usage) & static_cast<uint32_t>(bit)) != 0;
 }
 
-enum class GpuFormat { Rgba8Unorm, Rgba8Srgb, Rgba16Float, Depth32Float };
+enum class GpuFormat { Rgba8Unorm, Rgba8Srgb, Bgra8Srgb, Rgba16Float, Depth32Float }; // Bgra8Srgb: usual swapchain format
 STOK_API const char *gpuFormatName(GpuFormat format);
 STOK_API uint32_t gpuFormatBytesPerPixel(GpuFormat format);
 

@@ -130,7 +130,7 @@ values with a valid range. Never read a config file yourself; the layers (engine
 | `.scene` | Scene, JSON while editing | planned (Phase 4) |
 | `.stok` | Cooked asset | planned (Phase 3) |
 | `.stokpak` | Packed archive of cooked assets | planned (Phase 12) |
-| `.slang` / `.spv` | Shader source / compiled SPIR-V | implemented (Task 0.3) |
+| `.slang` / `.spv` | Shader source (`shaders/`) / compiled SPIR-V, loaded as `engine://shaders/<name>.spv` | implemented (Tasks 0.3, 2.6) |
 | `.cfg` | cvar values, `name = value` per line (engine.cfg, project.cfg, user config) | implemented (Task 1.2) |
 
 A change to any file format bumps the engine's minor version (`project(VERSION)` in the root CMakeLists.txt) and
@@ -156,6 +156,6 @@ updates the version in the repository's project files (decision 006).
   their names into a generated CMake script, and those characters break it ("add_test called with incorrect number of
   arguments"); every test then fails. Write "between 0 and 1", not "[0, 1)".
 - Tests create their files under the system temp folder (`stok_tests/...`), never in the repository.
-- End-to-end tests drive the real player (`tests/player_smoke.py`). Rendering tests will compare against golden
-  images in `tests/golden/` (from Task 2.4 on).
+- End-to-end tests drive the real player (`tests/player_smoke.py`). Rendering tests compare against golden
+  images in `tests/golden/` with `stok_golden_compare` (see "Rendering and golden images" in ARCHITECTURE.md).
 - A task is done when its acceptance commands have been run and their output pasted (CLAUDE.md rule 3).

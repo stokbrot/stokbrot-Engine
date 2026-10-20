@@ -5,6 +5,8 @@
 #include "stok/core/cvar.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/core/frame_stats.hpp"
+#include "stok/platform/window.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -210,11 +212,15 @@ GpuDevice::Impl::~Impl() {
         vkDeviceWaitIdle(device.device);
         runAllDeletions(); // retired resources are not leaks
         releaseLeakedResources();
+        destroySwapchain();
         destroyFrames();
+        destroyPipelineCache();
         if (allocator != nullptr) {
             vmaDestroyAllocator(allocator);
         }
         vkb::destroy_device(device);
+    } else if (swapchain && swapchain->surface != VK_NULL_HANDLE && instance.instance != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(instance.instance, swapchain->surface, nullptr); // creation failed after the surface existed
     }
     if (instance.instance != VK_NULL_HANDLE) {
         vkb::destroy_instance(instance); // also the debug messenger: leak reports above still reach it
@@ -253,12 +259,29 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         validation = false;
     }
 
+    if (config.window != nullptr && (SDL_GetWindowFlags(config.window->sdlWindow()) & SDL_WINDOW_VULKAN) == 0) {
+        return fail("the window was not created with vulkan = true, so it cannot present");
+    }
+
     {
         vkb::InstanceBuilder builder(vkGetInstanceProcAddr);
         builder.set_app_name(config.appName)
             .set_engine_name("Stokbrot Engine")
             .require_api_version(1, 3, 0)
-            .set_headless(true);
+            .set_headless(config.window == nullptr);
+        // vk-bootstrap caches its instance function pointers from the first instance of the process. A headless first
+        // instance without VK_KHR_surface would leave the surface functions null for every later windowed device.
+        builder.enable_extension("VK_KHR_surface");
+        if (config.window != nullptr) { // the surface extensions SDL needs for this window's video driver
+            uint32_t extensionCount = 0;
+            const char *const *extensions = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
+            if (extensions == nullptr) {
+                return fail(std::string("SDL cannot tell which Vulkan surface extensions it needs: ") + SDL_GetError());
+            }
+            for (uint32_t i = 0; i < extensionCount; ++i) {
+                builder.enable_extension(extensions[i]);
+            }
+        }
         if (validation) {
             builder.enable_validation_layers(true)
                 .set_debug_callback(&debugMessengerCallback)
@@ -274,6 +297,14 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         }
         impl->instance = instance.value();
         volkLoadInstanceOnly(impl->instance.instance);
+    }
+    if (config.window != nullptr) {
+        impl->swapchain = std::make_unique<GpuSwapchain>();
+        impl->swapchain->window = config.window->sdlWindow();
+        if (!SDL_Vulkan_CreateSurface(impl->swapchain->window, impl->instance.instance, nullptr, &impl->swapchain->surface)) {
+            return fail(std::string("cannot create the Vulkan surface for the window (was it created with vulkan = true?): ") +
+                        SDL_GetError());
+        }
     }
 
     // Our own check first, so a missing feature is reported by name (vk-bootstrap only says "no suitable device").
@@ -311,8 +342,11 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         entry.field(wanted) = VK_TRUE;
     }
     vkb::PhysicalDeviceSelector selector(impl->instance);
+    if (impl->swapchain) {
+        selector.set_surface(impl->swapchain->surface);
+    }
     selector.set_name(chosen->name)
-        .require_present(false)
+        .require_present(impl->swapchain != nullptr)
         .set_minimum_version(1, 3)
         .set_required_features(wanted.core.features)
         .set_required_features_11(wanted.v11)
@@ -338,6 +372,19 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
     }
     impl->graphicsQueue = queue->first;
     impl->graphicsQueueFamily = queue->second;
+    if (impl->swapchain) { // frames are presented from the graphics queue
+        VkBool32 canPresent = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(physical->physical_device, impl->graphicsQueueFamily, impl->swapchain->surface,
+                                             &canPresent);
+        if (!canPresent) {
+            return fail(chosen->name + " cannot present to the window from its graphics queue family");
+        }
+        std::string swapchainError;
+        if (!impl->createSwapchainObjects(swapchainError)) {
+            return fail(swapchainError);
+        }
+        impl->swapchain->counters.format = GpuFormat::Bgra8Srgb;
+    }
 
     {
         VmaAllocatorCreateInfo allocatorInfo{};
@@ -353,6 +400,12 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         const VkResult result = vmaCreateAllocator(&allocatorInfo, &impl->allocator);
         if (result != VK_SUCCESS) {
             return fail(std::format("cannot create the GPU memory allocator (VkResult {})", static_cast<int>(result)));
+        }
+    }
+    {
+        std::string cacheError;
+        if (!impl->createPipelineCache(nullptr, 0, cacheError)) {
+            return fail(cacheError);
         }
     }
     {
@@ -416,6 +469,15 @@ void registerGpuCVars(CVarRegistry &registry) {
     }
     registry.add("gpu.validation", STOK_ASSERTS_ENABLED != 0,
                  "Enable the Vulkan validation layer (read when the GPU device is created; default on in debug and dev builds)");
+    registry.add<std::string>(
+        "gpu.present_mode", "fifo",
+        "Present mode of a window: fifo (vsync), fifo_relaxed, mailbox (vsync without waiting) or immediate (tearing); "
+        "falls back to fifo if the GPU lacks it. Changes apply at the next frame",
+        CVAR_SAVED, [](const CVarValue &value) -> std::string {
+            return gpuPresentModeFromName(std::get<std::string>(value), nullptr)
+                       ? std::string()
+                       : "must be fifo, fifo_relaxed, mailbox or immediate, got '" + std::get<std::string>(value) + "'";
+        });
     registry.add<std::string>(
         "gpu.simulate_missing_feature", "",
         "Tests: pretend the GPU lacks this required Vulkan feature (for example dynamicRendering), so device creation fails",

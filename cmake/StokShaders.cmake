@@ -1,4 +1,5 @@
-# Compiles every top-level shaders/*.slang to <build>/bin/shaders/<name>.spv with slangc.
+# Compiles every top-level shaders/*.slang to <build>/bin/engine_assets/shaders/<name>.spv (the player
+# mounts engine_assets as engine://, so the renderer loads engine://shaders/<name>.spv) with slangc.
 # A shader error makes slangc exit non-zero, so it fails the build like a C++ error.
 # Entry points are declared in the shader with [shader("...")], so no -entry/-stage flags.
 #
@@ -6,7 +7,7 @@
 find_program(STOK_SLANGC slangc HINTS $ENV{VULKAN_SDK}/Bin REQUIRED)
 
 set(STOK_SHADER_SOURCE_DIR ${CMAKE_SOURCE_DIR}/shaders)
-set(STOK_SHADER_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin/shaders)
+set(STOK_SHADER_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin/engine_assets/shaders)
 
 file(GLOB STOK_SHADER_SOURCES CONFIGURE_DEPENDS ${STOK_SHADER_SOURCE_DIR}/*.slang)
 

@@ -52,7 +52,7 @@ void registerCoreCVars(CVarRegistry &registry) {
            CVAR_READ_ONLY, 1, 5000);
     ranged("app.background_sleep_ms", 50, "Sleep per loop iteration while the window is minimized or unfocused, in ms", CVAR_NONE, 0, 1000);
     ranged("app.frame_sleep_ms", 1,
-           "Sleep after every frame in real-time runs, in ms; a stand-in until the renderer provides vsync (Phase 2)", CVAR_NONE, 0, 100);
+           "Sleep after every real-time frame that is not presented to a window (headless runs), in ms; a presenting run is paced by gpu.present_mode", CVAR_NONE, 0, 100);
 
     auto deadzone = [&](const char *name, double defaultValue, const char *description) {
         registry.add<double>(name, defaultValue, description, CVAR_SAVED, [](const CVarValue &value) -> std::string {

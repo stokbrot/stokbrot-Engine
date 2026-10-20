@@ -1,6 +1,6 @@
 # Architecture
 
-What exists **today** (Phase 2 in progress: Task 2.1 done). Planned structure lives in `docs/engine_roadmap_v2.pdf`; this page is
+What exists **today** (Phase 2 in progress: Tasks 2.1 to 2.6 done). Planned structure lives in `docs/engine_roadmap_v2.pdf`; this page is
 updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVENTIONS.md](CONVENTIONS.md).
 
 ## Repository layout
@@ -10,7 +10,7 @@ CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
-                   frame_clock, frame_stats, project), platform/ (window, input, input_script, input_trace) and gpu/ (gpu_device, gpu_resources, gpu_frames)
+                   frame_clock, frame_stats, project, image), platform/ (window, input, input_script, input_trace), gpu/ (gpu_device, gpu_resources) and render/ (renderer)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -21,25 +21,26 @@ projects/
   fps_game/        fps_game.stokproj: the game, treated as an external project
 samples/
   hello_triangle/  pre-engine GLFW triangle; standalone, does not link the engine (decision 003)
-tests/             doctest unit tests (core/), player_smoke.py
+tests/             doctest unit tests (core/, gpu/, render/), player_smoke.py, golden/ (golden images, stok_golden_compare, golden_check.py)
 tools/             check_deps.py (dependency check)
 docs/              this page, CONVENTIONS, ENVIRONMENT, TASKS, agent_task_pack, decisions/
 ```
 
 `engine_assets/` (engine-owned data: `config/engine.cfg`) is copied next to the executables by the build.
-Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`, modules other than `core`, `platform` and `gpu`.
+Not there yet (created by their tasks): `templates/`, `.cache/`, modules other than `core`, `platform`, `gpu` and `render`.
 
 ## Targets and what links what
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap, VMA, stb (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
 | `stok_tests` | executable | `stok::engine`, doctest, nlohmann_json | one ctest entry per test case |
 | `stok_shaders` | custom target (ALL) | | compiles `shaders/*.slang` |
 | `stok_engine_assets` | custom target (ALL) | | copies `engine_assets/` to `build/<preset>/bin/engine_assets` |
+| `stok_golden_compare` | executable (test tool) | `stok::engine` | compares two PNGs; see "Rendering and golden images" |
 | `check_deps` | custom target | | runs `tools/check_deps.py` |
 | `hello_triangle` | executable (sample) | GLFW, GLM, Vulkan | off in the `release` preset |
 
@@ -50,7 +51,7 @@ All own targets get `stok_target_defaults()`: `/W4 /WX /permissive- /Zc:__cplusp
 
 Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `anim`,
 `script` depend on `core` only; the renderer never includes scene/ECS headers; editor and player depend on
-everything and nothing depends on them. `core`, `platform` and `gpu` exist so far.
+everything and nothing depends on them. `core`, `platform`, `gpu` and `render` exist so far.
 
 **The single source of truth is the `ALLOWED` table in `tools/check_deps.py`**, run by the `check_deps` target
 and by ctest. It also rejects public headers that include private ones, and editor/player/cooker/projects/tests
@@ -65,7 +66,7 @@ that include anything but `stok/...` headers. A new module directory is an error
 | `release` | Release, samples off, `STOK_TRACY=OFF` | what players get: no Tracy DLL, zones compile to nothing |
 
 Presets use Ninja + MSVC + the VS-bundled vcpkg (`$VCPKG_ROOT`), so run them from a VS 2022 developer shell
-(decision 004). Output goes to `build/<preset>/bin/` (executables and `shaders/*.spv`). Commands:
+(decision 004). Output goes to `build/<preset>/bin/` (executables, `engine_assets/` incl. `engine_assets/shaders/*.spv`). Commands:
 
 ```
 cmake --preset dev && cmake --build --preset dev
@@ -74,7 +75,7 @@ cmake --build --preset dev --target check_deps        # dependency check only
 ```
 
 **Shader step:** every top-level `shaders/*.slang` is compiled by `slangc` (`-target spirv -profile spirv_1_6
--warnings-as-errors all`) to `build/<preset>/bin/shaders/<name>.spv`. Entry points are declared in the shader with
+-warnings-as-errors all`) to `build/<preset>/bin/engine_assets/shaders/<name>.spv` (the player mounts `engine_assets` as `engine://`, so code loads `engine://shaders/<name>.spv`). Entry points are declared in the shader with
 `[shader("...")]`. Imports are tracked through a depfile, so editing an imported module rebuilds its users. Put
 shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shaders themselves.
 
@@ -82,8 +83,9 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 
 | Entry | What |
 |---|---|
-| `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9), `GpuResources: ...` (10) and `GpuFrames: ...` (8, one more is `(slow)`: 10,000 frames), all on the real GPU |
+| `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 27 built-in cases |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9), `GpuResources: ...` (10) and `GpuFrames: ...` (8, one more is `(slow)`: 10,000 frames), all on the real GPU, `Renderer: ...` (6, on the real GPU), `Pipeline: ...` (6, shaders, pipeline builder and cache on the real GPU), `GpuSwapchain: ...` (10, hidden Vulkan windows on the real GPU: resize stress, minimize/restore, present modes; one more is `(slow)`: 3000 frames of random resizes), `Image: ...` (5) |
+| `golden_clear_color` | `tests/golden/golden_check.py`: `player --screenshot` of a known clear colour, decoded and checked pixel by pixel, then `stok_golden_compare` against the committed golden image, plus the tool's mismatch, tolerance, size and error exit codes |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
@@ -288,7 +290,29 @@ previous frame signaled, runs that slot's deletion queue, resets the pool and op
 - **Immediate destroy of an in-use resource** is a bug the validation layer reports (VUID-vkDestroyBuffer-buffer-00922); a test provokes it on purpose
   with `debugFillBuffer` (records a fill into the open frame) and checks `gpu.validation.errors` rose.
 - **Shutdown:** the destructor waits idle, runs all queues, reports leaks, then destroys pools and the semaphore, so pending retirements are not leaks.
-- **Stats:** `gpu.frames`, `gpu.deletions.pending`, `gpu.deletions.executed`. The player runs one empty GPU frame per player frame until the renderer exists (2.4).
+- **Stats:** `gpu.frames`, `gpu.deletions.pending`, `gpu.deletions.executed`. The player runs one renderer frame per player frame (below).
+
+## Rendering and golden images (`stok/render/renderer.hpp`, `stok/core/image.hpp`, Task 2.4, decision 016)
+
+`Renderer::create(device, {width, height}, &error)` makes the **offscreen target** (`Rgba8Srgb`, tag `rendertarget`, name `renderer.target`) and a
+**readback buffer** (tag `readback`). `renderFrame(view, captureForReadback)` runs one whole GPU frame (`beginFrame` .. `endFrame`) that clears the target to
+`view.clearColor` (linear RGBA) with dynamic rendering; with `captureForReadback` it also copies the target to the readback buffer. Barriers use
+synchronization2; the target is discarded and re-cleared every frame, so two frames in flight need only an execution dependency on it, and the
+readback buffer has a write-after-write barrier between captures. `readLastCapture(&image, &error)` waits for the GPU and returns the 8-bit RGBA
+(row 0 = top) of the last captured frame; it is an error if none was captured. Because the target is sRGB, linear 0.5 reads back as 188 and alpha is not encoded.
+The destructor waits idle and frees everything. The render module reaches Vulkan through `gpuInternal(device)` from the private header `gpu/gpu_device_impl.hpp` (decision 016; `GpuDevice::internal()` was replaced by a `friend struct GpuInternalAccess`, and `tools/check_deps.py` fails on `gpuInternal` outside gpu/render and on Vulkan/VMA/volk includes in public headers or clients).
+
+**Presentation (Task 2.5, decision 017).** When the device is created with a `Window` (created with `vulkan = true`, else `GpuDevice::create` fails with a reason), it owns the surface and a swapchain (BGRA8 sRGB, `max(3, minImageCount)` images, present mode from cvar `gpu.present_mode` = fifo|fifo_relaxed|mailbox|immediate, unsupported falls back to fifo). `renderFrame` acquires an image, resizes the offscreen target to the swapchain extent if it differs, blits the target to the image and presents in `endFrame`. Resize / out-of-date / suboptimal recreate the swapchain with `oldSwapchain` (old one retired through the deletion queue); a zero-area or minimized window skips acquire and present (frames still run, `gpu.swapchain.skipped`). Stats: `gpu.swapchain.{acquired,presented,recreations,outOfDate,skipped}` and run value `gpu.presentMode`. The player now creates device, renderer and swapchain in every non-headless run (so `app.frame_sleep_ms` no longer applies when presenting; vsync paces).
+
+- **cvars:** `render.width`, `render.height` (1..16384, default 1280x720) and `render.clear_color` (linear `"r g b [a]"`, each 0..1; default `0.02 0.02 0.04 1`) and `render.test_triangle` (bool, default false, Task 2.6), all read when the player creates the renderer.
+- **Stats:** `render.frames`, `render.width`, `render.height`, `render.captures`, `render.resizes`, `render.targetBytes`, `render.drawCalls`; Tracy zones `Renderer renderFrame`, `clear pass`, `copy to readback`, `test triangle`, `Renderer createPipelines`; log category `render`.
+- **Pipelines and shaders (Task 2.6, decision 018).** `gpu_pipeline.cpp` (private, in `GpuDevice::Impl`): `createShaderModule` (refuses anything that is not SPIR-V: size multiple of 4, magic number), `createGraphicsPipeline(GpuGraphicsPipelineDesc)` (dynamic rendering: colour formats instead of a render pass; viewport and scissor are dynamic; no vertex input yet, vertex pulling comes in 2.7; optional alpha blend; measures cache hits with the pipeline creation feedback) and one `VkPipelineCache`. Public: `GpuDevice::loadPipelineCache(data, bytes)`, `pipelineCacheData()`, `pipelineStats()`. With `RendererConfig::vfs` the renderer loads `cache://pipeline_cache.bin`, reads `engine://shaders/triangle.spv`, builds the triangle pipeline (a missing or broken shader makes `Renderer::create` fail with the path), and at shutdown saves the cache if this run created a pipeline that was not a hit. `RenderView::drawTestTriangle` (cvar `render.test_triangle`, player only) draws `shaders/triangle.slang`. Stats: `gpu.pipelines`, `gpu.pipelines.cacheHits`, `gpu.pipelines.createMs`, `gpu.shaderModules`, `gpu.pipelineCache.bytes`; Tracy zones `create graphics pipeline`, `create shader module`, `load pipeline cache`, `get pipeline cache data`. Golden: `tests/golden/triangle_128x96.png` (cold and warm cache both compared in `golden_clear_color`); doctests `Pipeline: ...` (6) in `tests/render/pipeline_tests.cpp`.
+- **Images:** `ImageRgba8`, `writePng` / `readPng` (stb, PNG only, real paths), `compareImages(actual, expected, {channelTolerance, maxDifferentFraction})`, `makeDiffImage`.
+- **Golden compare tool:** `stok_golden_compare ACTUAL.png EXPECTED.png [--tolerance N] [--max-diff-fraction F] [--diff OUT.png]`. A pixel differs if any channel (alpha included)
+  is off by more than N; the images match if the same size and at most the fraction F of the pixels differ. Prints one summary line. Exit 0 match, 1 mismatch (also: different size), 2 usage error or unreadable file.
+  `--diff` writes a picture with the differing pixels red over a darkened expected image.
+- **Adding a golden test:** render with `stok_player --headless --screenshot out.png --frames N --set ...` (or `Renderer` in a doctest), look at the PNG, commit it as `tests/golden/<name>.png`,
+  and compare with the tool; use a tolerance when the image has anything but flat colour (other GPUs round differently). `tests/golden/golden_check.py` is the template.
 
 ## Job system (`stok/core/jobs.hpp`)
 
@@ -370,7 +394,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | Flag | Meaning |
 |---|---|
 | `--headless` | no display: SDL's dummy video driver |
-| `--headless-vulkan` | `--headless`, and create the Vulkan device (no swapchain) for the run, destroyed before the stats are written; a stand-in until the renderer creates the device in every run (Task 2.4) |
+| `--headless-vulkan` | `--headless`, and create the Vulkan device and the renderer (no swapchain) for the run, destroyed before the stats are written; `--screenshot` does the same; non-headless runs also create the device, renderer and swapchain and present (Task 2.5) |
 | `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
 | `--relative-mouse` | hide and capture the pointer, raw unaccelerated motion; a hand-check tool (docs/HUMAN_CHECKS.md), recorded as `run.relativeMouse` |
 | `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |
@@ -379,7 +403,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | `--input-script PATH` | play a scripted input file (events at given rendered frames) instead of the real devices; format in `stok/platform/input_script.hpp`; an invalid file exits with code 3 and names the offending event |
 | `--input-trace PATH` | write the input state of every rendered frame as JSON (what a test compares against) |
 | `--seed N` | recorded in the stats (nothing random exists yet) |
-| `--screenshot PATH` | exits with code 4 until the renderer exists (Task 2.4) |
+| `--screenshot PATH` | save the last rendered frame as PNG (a real or `user://` path; implies the Vulkan device and renderer; exit 1 if no frame was rendered or the file cannot be written). Size and colour: `--set render.width=64 --set render.height=48 --set "render.clear_color=0.5 0.25 0 1"` |
 | `--log PATH` | also write the log to this file (exit code 1 if it cannot be created) |
 | `--log-level LEVEL` | same as `--set log.level=LEVEL` |
 | `--set NAME=VALUE` | set a cvar for this run (Runtime layer); repeatable; a wrong name, type or value exits with code 2 |
@@ -388,7 +412,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | `-h`, `--help` | usage |
 
 **Exit codes** (`player/src/exit_codes.hpp`): `0` ok, `1` runtime failure (for example the stats file cannot be
-written), `2` usage error, `3` input file missing or invalid (project, input script), `4` not available yet.
+written), `2` usage error, `3` input file missing or invalid (project, input script), `4` not available yet (no flag uses it at the moment).
 After argument parsing, every exit writes the stats file (if requested) with `run.exitCode` filled in.
 
 **Stats JSON, `schemaVersion` 1** (`engine/include/stok/core/frame_stats.hpp`):

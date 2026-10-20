@@ -32,6 +32,13 @@ ALLOWED = {
     "script": {"core", "script"},
 }
 
+# Vulkan stays inside the engine (decision 013/016): no public header and no client file includes these, and the way
+# to Vulkan (gpu_device_impl.hpp, gpuInternal) is only for the gpu and render modules.
+VULKAN_INCLUDE_RE = re.compile(r"(^|/)(vulkan|vma)/|(^|/)(vulkan[_.a-z0-9]*|volk|VkBootstrap|vk_mem_alloc)\.h")
+INTERNAL_ACCESS_RE = re.compile(r"\bgpuInternal\s*\(|\bGpuInternalAccess\s*::")
+INTERNAL_MODULES = {"gpu", "render"}
+IMPL_HEADER = "gpu/gpu_device_impl.hpp"
+
 PUBLIC_ROOT = Path("engine/include")  # headers live in PUBLIC_ROOT/stok/<module>/
 PRIVATE_ROOT = Path("engine/src")  # mirrors the public layout without the stok/ prefix
 CLIENT_DIRS = ["editor", "player", "cooker", "projects", "tests"]
@@ -74,12 +81,30 @@ def resolve(root, source, text, search_dirs):
     return None
 
 
+def vulkan_access_errors(path, allow_internal, allow_vulkan):
+    """Errors for Vulkan headers and the private GPU access outside the places that may use them."""
+    errors = []
+    for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        code = line.split("//")[0]
+        match = INCLUDE_RE.match(code)
+        if match:
+            text = match.group(2)
+            if not allow_vulkan and VULKAN_INCLUDE_RE.search(text):
+                errors.append((number, f'Vulkan header "{text}" outside engine/src (public engine headers and clients must stay Vulkan-free)'))
+            if not allow_internal and text.endswith(IMPL_HEADER.split("/")[-1]):
+                errors.append((number, f'"{text}" is private to the gpu and render modules'))
+        elif not allow_internal and INTERNAL_ACCESS_RE.search(code):
+            errors.append((number, "gpuInternal()/GpuInternalAccess are only for the gpu and render modules"))
+    return errors
+
+
 def check_engine_file(root, path):
     errors = []
     module, is_public = module_of(root, path)
     if module not in ALLOWED:
         where = "directly in the include/src root" if module is None else f"module '{module}'"
         return [(1, f"{where} is not in ALLOWED in tools/check_deps.py (add the module there)")]
+    errors += vulkan_access_errors(path, module in INTERNAL_MODULES and not is_public, not is_public)
     for number, _, text in includes(path):
         if text.startswith("stok/"):
             parts = text.split("/")
@@ -102,7 +127,7 @@ def check_engine_file(root, path):
 
 
 def check_client_file(root, path):
-    errors = []
+    errors = vulkan_access_errors(path, False, False)
     ancestors = [p for p in path.parents if root in p.parents]  # up to, not including, the repo root
     for number, _, text in includes(path):
         if text.startswith("stok/"):
@@ -146,6 +171,7 @@ SELF_TEST_FILES = {  # fixture tree shared by all cases
     "engine/include/stok/scene/ok.hpp": "",
     "engine/src/core/secret.hpp": "",
     "engine/src/scene/b.hpp": "",
+    "engine/src/gpu/gpu_device_impl.hpp": "",
 }
 
 # name -> (file to add, content, expected number of violations)
@@ -166,6 +192,16 @@ SELF_TEST_CASES = {
     "player includes private by name": ("player/src/a.cpp", '#include "core/secret.hpp"\n', 1),
     "player includes missing public": ("player/src/a.cpp", '#include <stok/core/missing.hpp>\n', 1),
     "project includes private": ("projects/g/source/a.cpp", '#include "../../../engine/src/core/secret.hpp"\n', 1),
+    "public header includes vulkan": ("engine/include/stok/gpu/a.hpp", '#include <vulkan/vulkan.h>\n', 1),
+    "public header includes volk": ("engine/include/stok/gpu/a.hpp", '#include <volk.h>\n', 1),
+    "public header includes vma": ("engine/include/stok/gpu/a.hpp", '#include <vma/vk_mem_alloc.h>\n', 1),
+    "gpu source includes vulkan": ("engine/src/gpu/a.cpp", '#include <volk.h>\n#include <vulkan/vulkan.h>\n', 0),
+    "player includes vulkan": ("player/src/a.cpp", '#include <vulkan/vulkan.h>\n', 1),
+    "render uses gpuInternal": ("engine/src/render/a.cpp", '#include "gpu/gpu_device_impl.hpp"\nauto &x = gpuInternal(device);\n', 0),
+    "gpu uses gpuInternal": ("engine/src/gpu/a.cpp", 'auto &x = gpuInternal(device);\n', 0),
+    "core must not include the gpu impl": ("engine/src/core/a.cpp", '#include "gpu/gpu_device_impl.hpp"\n', 2),
+    "player calls gpuInternal": ("player/src/a.cpp", 'auto &x = gpuInternal(device);\n', 1),
+    "gpuInternal in a comment is fine": ("player/src/a.cpp", '// see gpuInternal(device)\n', 0),
     "samples are exempt": ("samples/s/a.cpp", '#include "../../engine/src/core/secret.hpp"\n', 0),
 }
 

@@ -31,6 +31,8 @@ struct WindowConfig {
     int height = 720;
     bool resizable = true;
     bool headless = false; // use the dummy video driver: no display needed
+    bool vulkan = false;   // the window can be presented to with Vulkan (SDL_WINDOW_VULKAN); not with `headless`
+    bool hidden = false;   // created without being shown (tests that need a real surface but must not pop up a window)
 };
 
 struct WindowState {
@@ -69,7 +71,7 @@ class STOK_API Window {
     void setTitle(const std::string &title);
     const std::string &videoDriver() const { return videoDriver_; } // "windows", "dummy", ...
     uint32_t id() const { return id_; }
-    SDL_Window *sdlWindow() const { return window_; } // for the renderer's surface (Task 2.5)
+    SDL_Window *sdlWindow() const { return window_; } // the GPU device creates its Vulkan surface from this (Task 2.5)
 
   private:
     Window() = default;

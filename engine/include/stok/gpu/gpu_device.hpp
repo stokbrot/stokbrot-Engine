@@ -13,6 +13,7 @@ namespace stok {
 
 class CVarRegistry;
 class FrameStats;
+class Window;
 
 // The Vulkan instance, the chosen physical device and the logical device with its graphics queue.
 // Vulkan stays private: no Vulkan type appears in this header (decision 013).
@@ -24,7 +25,10 @@ class FrameStats;
 struct GpuDeviceConfig {
     std::string appName = "Stokbrot";
     bool validation = true; // enable VK_LAYER_KHRONOS_validation if it is installed (a warning if not)
-    // Always headless for now (no surface or swapchain extensions); presentation is Task 2.5.
+    // With a window the device also creates a Vulkan surface and a swapchain for it (the window must have been created with
+    // WindowConfig::vulkan), picks a GPU that can present to it, and the Renderer presents into it. nullptr = no presentation.
+    // The window must outlive the device.
+    Window *window = nullptr;
     std::vector<std::string> requiredExtensions; // device extensions on top of the engine's own
     std::string simulateMissingFeature; // tests: treat this required feature as unsupported (cvar gpu.simulate_missing_feature)
 };
@@ -35,6 +39,35 @@ struct GpuDeviceInfo {
     std::string apiVersion; // "1.4.341": what the device supports (the engine uses 1.3)
     std::string driver;     // "NVIDIA 610.88"
     bool validation = false; // the validation layer is really active
+};
+
+enum class GpuPresentMode { Fifo, FifoRelaxed, Mailbox, Immediate }; // vsync, vsync unless late, triple buffer, no sync
+STOK_API const char *gpuPresentModeName(GpuPresentMode mode); // "fifo", "fifo_relaxed", "mailbox", "immediate"
+STOK_API bool gpuPresentModeFromName(std::string_view name, GpuPresentMode *out);
+
+struct GpuSwapchainInfo {
+    bool exists = false; // false while the window has no area
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t imageCount = 0;
+    GpuFormat format = GpuFormat::Bgra8Srgb;
+    GpuPresentMode mode = GpuPresentMode::Fifo; // in use, which may differ from the requested one
+    int64_t acquired = 0;    // images taken
+    int64_t presented = 0;   // images shown
+    int64_t recreations = 0; // swapchains built after the first
+    int64_t outOfDate = 0;   // Vulkan said out of date (acquire or present)
+    int64_t suboptimal = 0;  // Vulkan said suboptimal
+    int64_t skipped = 0;     // acquire calls refused because the window had no area
+};
+
+// Graphics pipelines made so far (Task 2.6). A pipeline counts as a cache hit when the driver says it took the pipeline from the
+// pipeline cache (VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT), which needs data loaded with loadPipelineCache.
+struct GpuPipelineStats {
+    int64_t created = 0;
+    int64_t cacheHits = 0;
+    int64_t shaderModules = 0;  // created so far
+    double createSeconds = 0.0; // time spent in vkCreateGraphicsPipelines
+    int64_t cacheBytes = 0;     // size of the cache right now
 };
 
 struct GpuRequiredFeature {
@@ -99,6 +132,23 @@ class STOK_API GpuDevice {
     // buffer is "in use" once endFrame has submitted it. False without an open frame or for a stale handle.
     bool debugFillBuffer(GpuBufferHandle handle, uint32_t value);
 
+    // Presentation (Task 2.5; only with GpuDeviceConfig::window). The swapchain follows the window: it is recreated when the
+    // window's pixel size changes, when Vulkan says it is out of date, and when the present mode changes; while the window has
+    // no area (minimized) nothing is acquired or presented and the frames still run.
+    bool hasSwapchain() const;
+    // Request a present mode; the one used is the nearest the GPU supports (fifo always exists), applied at the next acquire.
+    void setPresentMode(GpuPresentMode mode);
+    // Between beginFrame and endFrame: takes the next swapchain image (recreating the swapchain first if needed). False when
+    // there is nothing to draw to this frame (minimized window); then endFrame presents nothing. At most once per frame.
+    bool acquireSwapchainImage();
+    GpuSwapchainInfo swapchainInfo() const; // size, format, mode in use and counters; all zero without a swapchain
+
+    // Pipeline cache (Task 2.6). Load before creating pipelines; data from another driver or GPU is detected by the driver and
+    // ignored (the cache then starts empty), so that is not an error. pipelineCacheData() is what to save at shutdown.
+    bool loadPipelineCache(const void *data, size_t bytes, std::string *error = nullptr);
+    std::vector<uint8_t> pipelineCacheData() const;
+    GpuPipelineStats pipelineStats() const;
+
     struct MemoryStats {
         int64_t bytes[GPU_MEMORY_TAG_COUNT] = {}; // live resource bytes per GpuMemoryTag
         int64_t count[GPU_MEMORY_TAG_COUNT] = {}; // live resources per GpuMemoryTag
@@ -110,12 +160,14 @@ class STOK_API GpuDevice {
     };
     MemoryStats memoryStats() const;
     // Sets counters gpu.memory.<tag>.bytes / .count, gpu.memory.total.bytes, gpu.memory.vma.blockBytes, gpu.buffers, gpu.images,
-    // gpu.frames, gpu.deletions.pending, gpu.deletions.executed.
+    // gpu.frames, gpu.deletions.pending, gpu.deletions.executed,
+    // gpu.pipelines, gpu.pipelines.cacheHits, gpu.pipelines.createMs, gpu.shaderModules, gpu.pipelineCache.bytes.
     void reportStats(FrameStats &stats) const;
 
     struct Impl;
 
   private:
+    friend struct GpuInternalAccess; // defined in the private gpu/gpu_device_impl.hpp: the renderer's way to Vulkan (decision 016)
     explicit GpuDevice(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };
@@ -128,8 +180,8 @@ STOK_API int64_t gpuLeakedResources();
 STOK_API const std::vector<GpuRequiredFeature> &gpuRequiredFeatures();
 STOK_API GpuValidationCounts gpuValidationCounts();
 
-// gpu.validation (bool, read at startup; default on in debug and dev builds, off in release) and
-// gpu.simulate_missing_feature (string, tests only). Safe to call twice.
+// gpu.validation (bool, read at startup; default on in debug and dev builds, off in release),
+// gpu.simulate_missing_feature (string, tests only) and gpu.present_mode (string, see gpuPresentModeName). Safe to call twice.
 STOK_API void registerGpuCVars(CVarRegistry &registry);
 
 } // namespace stok

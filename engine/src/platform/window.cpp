@@ -36,6 +36,9 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
                     ": the size must be at least 1x1");
     }
 
+    if (config.vulkan && config.headless) { // refused before the dummy driver hint is set, which would stick for the process
+        return fail("cannot create a Vulkan window in headless mode: the dummy video driver has no surfaces");
+    }
     if (config.headless) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy"); // only takes effect when the video subsystem starts
     }
@@ -51,6 +54,12 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
     SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (config.resizable) {
         flags |= SDL_WINDOW_RESIZABLE;
+    }
+    if (config.vulkan) {
+        flags |= SDL_WINDOW_VULKAN;
+    }
+    if (config.hidden) {
+        flags |= SDL_WINDOW_HIDDEN;
     }
     SDL_Window *handle = SDL_CreateWindow(config.title.c_str(), config.width, config.height, flags);
     if (!handle) {

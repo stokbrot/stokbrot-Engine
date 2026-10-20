@@ -56,15 +56,15 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 /permissive-, /Zc:__cplusplus, /utf-8, optional ASan. Never apply it to third-party code.
 
 ## Verification tools you must use (built in Task 0.5)
-- `build\dev\bin\stok_player.exe --headless --frames N --stats out.json` (`--screenshot` exits 4 until Task 2.4)
+- `build\dev\bin\stok_player.exe --headless --frames N --stats out.json` (`--screenshot out.png` saves the last frame; set `--set render.width=64 --set render.height=48 --set "render.clear_color=0.5 0.25 0 1"`)
 - `--input-script file.json --input-trace out.json` plays scripted input and records every frame's input state (replaces real devices)
 - `--fixed-dt SECONDS` makes a run deterministic (N frames give exactly floor(N*dt*tickRate) ticks); `--headless` = SDL dummy video driver
 - `--project projects/sandbox` to open a project; exit codes and the stats schema are in docs/ARCHITECTURE.md
-- `ctest --preset dev` for unit tests; golden-image tests in tests/golden/ (from Task 2.4)
+- `ctest --preset dev` for unit tests; golden-image tests in tests/golden/ (`build\dev\bin\stok_golden_compare actual.png expected.png [--tolerance N] [--diff d.png]`)
 - Vulkan validation must report ZERO errors in every run
 
 ## Where the project stands (read this first in a new session)
-Phases 0 and 1 are done (core services, platform layer, input, tests); **Phase 2 (Vulkan) is in progress: 2.1 to 2.3 done, next is 2.4**. The phase report, deviations and open
+Phases 0 and 1 are done (core services, platform layer, input, tests); **Phase 2 (Vulkan) is in progress: 2.1 to 2.6 done, next is 2.7**. The phase report, deviations and open
 issues are at the end of Phase 1 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write

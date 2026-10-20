@@ -5,6 +5,7 @@
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_clock.hpp"
 #include "stok/core/frame_stats.hpp"
+#include "stok/core/image.hpp"
 #include "stok/core/jobs.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/memory.hpp"
@@ -17,6 +18,7 @@
 #include "stok/platform/input_script.hpp"
 #include "stok/platform/input_trace.hpp"
 #include "stok/platform/window.hpp"
+#include "stok/render/renderer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -129,7 +131,11 @@ int main(int argc, char **argv) {
     stok::Vfs vfs;
     std::optional<stok::FrameArena> frameArena; // created once the cvars are loaded; reset every frame
     std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
-    std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan until the renderer exists (Task 2.4)
+    std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
+    stok::RenderView renderView;
+    std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
+    const bool presenting = !options.headless; // a real window gets a swapchain; headless runs only render offscreen
+    const bool useGpu = presenting || options.headlessVulkan || options.screenshot.has_value();
 
     // A command-line path is either a real path or a virtual one (user://...).
     auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
@@ -142,9 +148,13 @@ int main(int argc, char **argv) {
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
-        if (options.headlessVulkan) {
+        if (useGpu) {
+            if (renderer) {
+                renderer->reportStats(stats);
+            }
             if (gpu) {
                 gpu->reportStats(stats); // before the device goes: the memory the run still held
+                renderer.reset();
                 gpu.reset(); // destroy first: leak reports from vkDestroyDevice must be counted too
             }
             stats.setCounter("gpu.leaks", stok::gpuLeakedResources());
@@ -208,6 +218,7 @@ int main(int argc, char **argv) {
     // --set should fail before any work is done.
     stok::registerCoreCVars(cvars);
     stok::registerGpuCVars(cvars);
+    stok::registerRenderCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -332,16 +343,36 @@ int main(int argc, char **argv) {
         inputTrace.emplace();
     }
 
-    if (options.screenshot) {
-        STOK_LOG_ERROR(Player, "--screenshot is not available until Task 2.4 (no renderer yet)");
-        return finish(EXIT_NOT_AVAILABLE);
+    // --- window and main loop ----------------------------------------------------------------
+    auto intCVar = [&](const char *name) { return std::get<int64_t>(cvars.info(name)->value); }; // validated ranges
+    std::unique_ptr<stok::Window> window;
+    {
+        std::string error;
+        window = stok::Window::create({.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
+                                       .width = 1280,
+                                       .height = 720,
+                                       .resizable = true,
+                                       .headless = options.headless,
+                                       .vulkan = presenting},
+                                      &error);
+        if (!window) {
+            STOK_LOG_ERROR(Player, "{}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        stats.setRunValue("videoDriver", window->videoDriver());
+    }
+    if (options.relativeMouse) {
+        const bool on = window->setRelativeMouseMode(true);
+        stats.setRunValue("relativeMouse", on);
+        STOK_LOG_INFO(Player, "relative mouse mode {}", on ? "on: the pointer is captured, motion is raw" : "refused by the video driver");
     }
 
-    if (options.headlessVulkan) {
+    if (useGpu) {
         std::string error;
         gpu = stok::GpuDevice::create(
             {.appName = project ? project->name() : "Stokbrot Player",
              .validation = std::get<bool>(cvars.info("gpu.validation")->value),
+             .window = presenting ? window.get() : nullptr,
              .simulateMissingFeature = std::get<std::string>(cvars.info("gpu.simulate_missing_feature")->value)},
             &error);
         if (!gpu) {
@@ -354,29 +385,28 @@ int main(int argc, char **argv) {
         stats.setRunValue("gpu.apiVersion", device.apiVersion);
         stats.setRunValue("gpu.driver", device.driver);
         stats.setRunValue("gpu.validation", device.validation);
-    }
 
-    // --- window and main loop ----------------------------------------------------------------
-    auto intCVar = [&](const char *name) { return std::get<int64_t>(cvars.info(name)->value); }; // validated ranges
-    std::unique_ptr<stok::Window> window;
-    {
-        std::string error;
-        window = stok::Window::create({.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
-                                       .width = 1280,
-                                       .height = 720,
-                                       .resizable = true,
-                                       .headless = options.headless},
-                                      &error);
-        if (!window) {
-            STOK_LOG_ERROR(Player, "{}", error);
+        renderer = stok::Renderer::create(*gpu,
+                                          {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
+                                           .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
+                                           .vfs = &vfs},
+                                          &error);
+        if (!renderer) {
+            STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        stats.setRunValue("videoDriver", window->videoDriver());
+        // validated by the cvar, so this cannot fail
+        stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value), renderView.clearColor, nullptr);
+        renderView.drawTestTriangle = std::get<bool>(cvars.info("render.test_triangle")->value);
     }
-    if (options.relativeMouse) {
-        const bool on = window->setRelativeMouseMode(true);
-        stats.setRunValue("relativeMouse", on);
-        STOK_LOG_INFO(Player, "relative mouse mode {}", on ? "on: the pointer is captured, motion is raw" : "refused by the video driver");
+    if (gpu && gpu->hasSwapchain()) { // the present mode follows its cvar, also while the game runs
+        auto applyPresentMode = [&] {
+            stok::GpuPresentMode mode = stok::GpuPresentMode::Fifo;
+            stok::gpuPresentModeFromName(std::get<std::string>(cvars.info("gpu.present_mode")->value), &mode); // validated
+            gpu->setPresentMode(mode);
+        };
+        applyPresentMode();
+        cvars.onChange("gpu.present_mode", [applyPresentMode](const stok::CVarValue &) { applyPresentMode(); });
     }
 
     stok::FrameClock clock({.tickRate = static_cast<int>(intCVar("sim.tick_rate")),
@@ -437,9 +467,8 @@ int main(int argc, char **argv) {
             }
             {
                 STOK_PROFILE_ZONE("present");
-                if (gpu) { // empty frames until the renderer exists (Task 2.4)
-                    gpu->beginFrame();
-                    gpu->endFrame();
+                if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
+                    renderer->renderFrame(renderView, options.screenshot.has_value());
                 }
                 // presentation goes here, drawing with step.alpha (Phase 2): animation, camera (reads the mouse
                 // motion once per frame, never inside a tick), render
@@ -453,8 +482,8 @@ int main(int argc, char **argv) {
         stats.addFrame(std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count());
         ++renderedFrames;
 
-        // No renderer to wait for vsync on yet, so do not spin a whole core; a fixed-dt run goes as fast as it can.
-        if (fixedDtNanoseconds == 0) {
+        // A run that does not present has no vsync to wait for, so do not spin a whole core; a fixed-dt run goes as fast as it can.
+        if (fixedDtNanoseconds == 0 && !presenting) { // a presenting run is paced by the present mode (vsync with fifo)
             if (const int64_t sleepMs = intCVar("app.frame_sleep_ms"); sleepMs > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
             }
@@ -491,6 +520,20 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Player, "cannot write the input trace: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
+    }
+    if (options.screenshot) {
+        std::string error;
+        stok::ImageRgba8 picture;
+        const std::optional<fs::path> shotPath = realPath(*options.screenshot, true, &error);
+        if (renderedFrames == 0) {
+            STOK_LOG_ERROR(Player, "cannot take a screenshot: no frame was rendered");
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        if (!shotPath || !renderer->readLastCapture(&picture, &error) || !stok::writePng(*shotPath, picture, &error)) {
+            STOK_LOG_ERROR(Player, "cannot save the screenshot: {}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        STOK_LOG_INFO(Player, "screenshot {}x{} saved to {}", picture.width, picture.height, shotPath->string());
     }
     std::printf("stok_player: ran %lld frame(s), %lld tick(s) at %d Hz\n", static_cast<long long>(renderedFrames),
                 static_cast<long long>(simulated.ticks), clock.tickRate());

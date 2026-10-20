@@ -10,6 +10,7 @@ add_executable(stok_tests
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
     core/handle_tests.cpp
+    core/image_tests.cpp
     core/input_script_tests.cpp
     core/input_tests.cpp
     core/input_trace_tests.cpp
@@ -22,10 +23,16 @@ add_executable(stok_tests
     core/window_tests.cpp
     gpu/gpu_device_tests.cpp
     gpu/gpu_frame_tests.cpp
-    gpu/gpu_resource_tests.cpp)
+    gpu/gpu_resource_tests.cpp
+    gpu/gpu_swapchain_tests.cpp
+    render/pipeline_tests.cpp
+    render/renderer_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
+# the engine shaders and assets the renderer tests load through engine://
+target_compile_definitions(stok_tests PRIVATE STOK_TEST_ENGINE_ASSETS="${CMAKE_BINARY_DIR}/bin/engine_assets")
+add_dependencies(stok_tests stok_shaders stok_engine_assets)
 
 # one ctest entry per doctest test case
 include(doctest)
@@ -57,3 +64,12 @@ add_test(NAME player_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_smoke.py
             $<TARGET_FILE:stok_player>)
 set_tests_properties(player_smoke PROPERTIES LABELS fast)
+
+# golden images: the compare tool, and an end-to-end check (player --screenshot -> compare tool -> committed golden)
+add_executable(stok_golden_compare golden/golden_compare.cpp)
+target_link_libraries(stok_golden_compare PRIVATE stok::engine)
+stok_target_defaults(stok_golden_compare)
+add_test(NAME golden_clear_color
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/golden_check.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(golden_clear_color PROPERTIES LABELS fast TIMEOUT 120)
