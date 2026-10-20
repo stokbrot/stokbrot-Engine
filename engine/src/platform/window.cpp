@@ -68,7 +68,10 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
     window->state_.focused = (actual & SDL_WINDOW_INPUT_FOCUS) != 0;
     window->refreshSize();
     // Gamepads are optional: a machine without a joystick subsystem still gets a window.
-    window->gamepadSubsystem_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    {
+        STOK_PROFILE_ZONE("SDL gamepad init"); // enumerates input devices: ~110 ms on Windows
+        window->gamepadSubsystem_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    }
     if (!window->gamepadSubsystem_) {
         STOK_LOG_WARN(Platform, "gamepads are unavailable: {}", SDL_GetError());
     }
