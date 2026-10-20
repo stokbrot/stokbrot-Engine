@@ -1,0 +1,103 @@
+# Conventions
+
+One page. If code and this page disagree, fix whichever is wrong in the same change.
+Structure and commands live in [ARCHITECTURE.md](ARCHITECTURE.md); the reasons behind choices live in
+[decisions/](decisions/000-template.md).
+
+## Space, units and math
+
+| Topic | Convention |
+|---|---|
+| Coordinate system | **Right-handed, Y up**. |
+| Units | 1 unit = 1 meter. Angles in radians in code, degrees only in editor UI and files meant for humans. |
+| Depth | **Reversed-Z**, depth range 0..1 (near plane maps to 1, far to 0; depth compare is `GREATER`). |
+| Matrices | Column-major (GLM). Vulkan's clip space has Y pointing down; the camera projection handles the flip, not individual shaders. |
+| Time | Gameplay runs on a fixed tick (default 60 Hz, project setting `fixedTickRate`); rendering interpolates. Durations in seconds as `double` or `float`, timings in stats in milliseconds. |
+
+The depth, handedness and Y-flip rules are pinned down by tests in Task 2.8 (projection unit tests and the
+convention test scene). Until then they are rules, not verified facts.
+
+## Color and textures
+
+Color textures (albedo, emissive) are sRGB formats; data textures (normal, roughness, metalness, masks) are linear.
+Lighting math happens in linear HDR; conversion to display happens once, at the end.
+
+## Paths
+
+Code never hard-codes file system paths. It uses virtual paths: `engine://` (engine-owned data), `project://`
+(the open project), `user://` (settings, saves), `cache://` (cooked data, never committed). The virtual file
+system arrives in Task 1.3. Until then `Project::resolve()` is the only resolver, and it stays inside the project folder.
+
+## Naming
+
+| Thing | Style | Example |
+|---|---|---|
+| Namespace | `stok` (sub-namespaces only when really needed) | `stok::Project` |
+| Types (classes, structs, enums) | PascalCase, **no `Vge`/`Stok` prefix** | `FrameStats`, `InputScript` |
+| Files | snake_case, matching the type | `frame_stats.hpp`, `input_script.cpp` |
+| Functions and methods | camelCase | `writeJson()`, `shouldClose()` |
+| Private members | camelCase with trailing underscore | `frameTimesMs_` |
+| Parameters, locals | camelCase, no suffix | `fileOrFolder` |
+| Compile-time constants, enumerators | UPPER_SNAKE | `PROJECT_EXTENSION`, `EXIT_USAGE` |
+| Vulkan handles and types | leave as-is | `VkPipeline`, `VkDevice` |
+| CMake targets | `stok_<name>` (alias `stok::<name>`) | `stok_engine` |
+| Public macros | `STOK_` prefix | `STOK_API` |
+
+Product names: engine **Stokbrot Engine**, repository folder and code prefix `stok`. Cooked assets `.stok`, packed
+archives `.stokpak`, project files `.stokproj`.
+Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around it.
+
+## Code layout
+
+- Public API: `engine/include/stok/<module>/`, included as `#include "stok/core/project.hpp"`. Everything the
+  editor, player, cooker, tests and game modules may use goes here, and every public class or function carries `STOK_API`.
+- Private code: `engine/src/<module>/`, mirroring the public layout. Never included from outside the engine.
+- Modules and their allowed dependencies (CLAUDE.md rule 6) are enforced by `tools/check_deps.py`; the table lives
+  in that script. Adding a module means adding it there.
+- Third-party types stay out of public headers unless the library is part of the API on purpose (for example GLM
+  math types). JSON, for example, is private to the engine.
+- Own targets call `stok_target_defaults()`: warnings are errors (`/W4 /WX`). Never apply it to third-party code.
+- Errors the caller can cause (bad file, bad input) are returned as values with a message that names the file;
+  exceptions are not used for expected failures. Programmer errors will use `ASSERT` once Task 1.1 lands.
+- No new base classes, interfaces or "future-proof" layers unless a task's acceptance needs them (CLAUDE.md rule 2).
+
+## Process output formats
+
+- Player exit codes and the stats JSON schema are public contracts for scripts and tests: see ARCHITECTURE.md.
+  Changing them means updating `tests/player_smoke.py` in the same change.
+- Every new system gets a log category, a stats entry and Tracy zones (CLAUDE.md rule 9). Logging arrives in
+  Task 1.1 and Tracy in Task 1.9; until then say so in the task report instead of skipping silently.
+
+## File formats
+
+| Extension | What | Status |
+|---|---|---|
+| `.stokproj` | Project file, JSON (see decision 006) | implemented (Task 0.6) |
+| `.scene` | Scene, JSON while editing | planned (Phase 4) |
+| `.stok` | Cooked asset | planned (Phase 3) |
+| `.stokpak` | Packed archive of cooked assets | planned (Phase 12) |
+| `.slang` / `.spv` | Shader source / compiled SPIR-V | implemented (Task 0.3) |
+
+A change to any file format bumps the engine's minor version (`project(VERSION)` in the root CMakeLists.txt) and
+updates the version in the repository's project files (decision 006).
+
+## Adding a library
+
+1. Ask first if it is a big or hard-to-replace dependency (CLAUDE.md rule 8); otherwise decide and write a
+   decision note.
+2. Add it to `vcpkg.json` (versions are pinned by the `builtin-baseline`), then re-run `cmake --preset dev`.
+3. **Read the installed headers and the vcpkg "usage" output** (`build/dev/vcpkg_installed/x64-windows/include`,
+   `share/<port>/`) before writing code against it. Do not write API calls from memory (rule 7).
+4. Link it **PRIVATE** to the target that needs it; make it PUBLIC only if its types appear in a public header.
+5. Add it to [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) with its license **in the same change**.
+6. Libraries only the cooker needs (importers, encoders) must not be linked into the player (roadmap, Phase 3).
+7. Run `python tools/check_deps.py` and the full `ctest --preset dev`.
+
+## Tests
+
+- Unit tests use doctest in `tests/<module>/*_tests.cpp`; each test case becomes one ctest entry.
+- Tests include public headers only (`check_deps.py` covers `tests/`).
+- Tests create their files under the system temp folder (`stok_tests/...`), never in the repository.
+- End-to-end tests drive the real player (`tests/player_smoke.py`). Rendering tests will compare against golden
+  images in `tests/golden/` (from Task 2.4 on).
+- A task is done when its acceptance commands have been run and their output pasted (CLAUDE.md rule 3).

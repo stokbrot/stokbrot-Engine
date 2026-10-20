@@ -1,0 +1,123 @@
+# Architecture
+
+What exists **today** (end of Phase 0). Planned structure lives in `docs/engine_roadmap_v2.pdf`; this page is
+updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVENTIONS.md](CONVENTIONS.md).
+
+## Repository layout
+
+```
+CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
+cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
+engine/
+  include/stok/    PUBLIC API: core/  (export, version, frame_stats, input_script, project)
+  src/             private implementation, mirrors include/ without the stok/ prefix
+editor/            stok_editor program (placeholder: prints the engine version)
+player/            stok_player program: the observability harness (see below)
+cooker/            stok_cooker program (placeholder: prints the engine version)
+shaders/           engine-owned Slang shaders (top-level *.slang are compiled by the build)
+projects/
+  sandbox/         sandbox.stokproj: test project for engine features
+  fps_game/        fps_game.stokproj: the game, treated as an external project
+samples/
+  hello_triangle/  pre-engine GLFW triangle; standalone, does not link the engine (decision 003)
+tests/             doctest unit tests (core/), player_smoke.py
+tools/             check_deps.py (dependency check)
+docs/              this page, CONVENTIONS, ENVIRONMENT, TASKS, agent_task_pack, decisions/
+```
+
+Not there yet (created by their tasks): `engine_assets/`, `templates/`, `tests/golden/`, `.cache/`, modules other than `core`.
+
+## Targets and what links what
+
+| Target | Kind | Links | Notes |
+|---|---|---|---|
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json (PRIVATE) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
+| `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
+| `stok_cooker` | executable | `stok::engine` | |
+| `stok_tests` | executable | `stok::engine`, doctest, nlohmann_json | one ctest entry per test case |
+| `stok_shaders` | custom target (ALL) | | compiles `shaders/*.slang` |
+| `check_deps` | custom target | | runs `tools/check_deps.py` |
+| `hello_triangle` | executable (sample) | GLFW, GLM, Vulkan | off in the `release` preset |
+
+All own targets get `stok_target_defaults()`: `/W4 /WX /permissive- /Zc:__cplusplus /utf-8`, plus ASan when
+`STOK_ASAN=ON`. The sample is exempt from `/WX`.
+
+## Module dependencies
+
+Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `anim`,
+`script` depend on `core` only; the renderer never includes scene/ECS headers; editor and player depend on
+everything and nothing depends on them. Only `core` exists so far.
+
+**The single source of truth is the `ALLOWED` table in `tools/check_deps.py`**, run by the `check_deps` target
+and by ctest. It also rejects public headers that include private ones, and editor/player/cooker/projects/tests
+that include anything but `stok/...` headers. A new module directory is an error until it is added to the table.
+
+## Build, presets and output
+
+| Preset | Build type | Purpose |
+|---|---|---|
+| `debug` | Debug + AddressSanitizer | bug hunting; copies the ASan runtime DLL next to each exe |
+| `dev` | RelWithDebInfo, `STOK_DEVELOPMENT=ON` | daily build; judge performance only here |
+| `release` | Release, samples off | what players get |
+
+Presets use Ninja + MSVC + the VS-bundled vcpkg (`$VCPKG_ROOT`), so run them from a VS 2022 developer shell
+(decision 004). Output goes to `build/<preset>/bin/` (executables and `shaders/*.spv`). Commands:
+
+```
+cmake --preset dev && cmake --build --preset dev
+ctest --preset dev                                    # all tests
+cmake --build --preset dev --target check_deps        # dependency check only
+```
+
+**Shader step:** every top-level `shaders/*.slang` is compiled by `slangc` (`-target spirv -profile spirv_1_6
+-warnings-as-errors all`) to `build/<preset>/bin/shaders/<name>.spv`. Entry points are declared in the shader with
+`[shader("...")]`. Imports are tracked through a depfile, so editing an imported module rebuilds its users. Put
+shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shaders themselves.
+
+## Tests (ctest entries)
+
+| Entry | What |
+|---|---|
+| `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
+| `FrameStats: ...` (6), `Project: ...` (11) | doctest unit tests, one entry per test case |
+| `player_smoke` | runs the real player: exit codes, stats file, `--project` on the repository's projects |
+
+## The player (observability harness)
+
+`stok_player [options]`: until Task 1.7 there is no window, so `--headless` is only recorded in the stats.
+
+| Flag | Meaning |
+|---|---|
+| `--headless` | no window (recorded) |
+| `--frames N` | run exactly N frames, then exit; without it, run until Ctrl+C |
+| `--stats PATH` | write the stats JSON (below) |
+| `--project PATH` | open a project: a `.stokproj` file or a folder with exactly one |
+| `--input-script PATH` | load and validate `{"events": [...]}`; events are counted, not executed until Task 1.8 |
+| `--seed N` | recorded in the stats (nothing random exists yet) |
+| `--screenshot PATH` | exits with code 4 until the renderer exists (Task 2.4) |
+| `-h`, `--help` | usage |
+
+**Exit codes** (`player/src/exit_codes.hpp`): `0` ok, `1` runtime failure (for example the stats file cannot be
+written), `2` usage error, `3` input file missing or invalid (project, input script), `4` not available yet.
+After argument parsing, every exit writes the stats file (if requested) with `run.exitCode` filled in.
+
+**Stats JSON, `schemaVersion` 1** (`engine/include/stok/core/frame_stats.hpp`):
+
+```json
+{ "schemaVersion": 1, "engineVersion": "0.1.0",
+  "run": { "headless": true, "seed": 0, "framesRequested": 10, "project": "Sandbox", "exitCode": 0 },
+  "frames": 10, "totalTimeMs": 0.0003,
+  "frameTimeMs": { "min": 0.0, "avg": 0.00003, "max": 0.0001, "p95": 0.0001 },
+  "counters": { "inputEvents": 3 } }
+```
+
+`p95` is the nearest-rank 95th percentile. `run` holds only what was set for that run.
+
+## Project model
+
+A project is a folder with one `<name>.stokproj` JSON file (`name`, `engineVersion`, `startScene`, optional flat
+`settings`). `stok::Project::load()` accepts the file or the folder, reports errors as values that name the file, and
+applies the version rule of decision 006. `Project::resolve()` maps project-relative paths to absolute ones and rejects
+absolute paths and `../` escapes. It does not follow symlinks and is replaced by `project://` in Task 1.3.
+The scene named by `startScene` does not have to exist yet.

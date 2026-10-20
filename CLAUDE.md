@@ -17,7 +17,7 @@
 9. Every new system gets: Tracy zones, a debug name/log category, and a stats entry.
 10. Keep docs/ARCHITECTURE.md and docs/CONVENTIONS.md current when you change structure.
 
-## Conventions (full text in docs/CONVENTIONS.md)
+## Conventions (full text in [docs/CONVENTIONS.md](docs/CONVENTIONS.md); structure in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); decision notes: [docs/decisions/000-template.md](docs/decisions/000-template.md))
 Right-Handed, Y up, 1 unit = 1 meter. Reversed-Z, depth 0..1. Column-major matrices (GLM).
 Color textures sRGB, data textures linear. Virtual paths only: engine:// project:// user:// cache://.
 
@@ -48,16 +48,17 @@ cmake --preset release && cmake --build --preset release
 build\dev\bin\stok_player.exe                           # all exes land in build/<preset>/bin
 ```
 
-Architecture guardrails: `cmake --build build/dev --target check_deps` (also `ctest --test-dir build/dev`) fails on
-forbidden #includes; run it after touching includes or adding a module (table in tools/check_deps.py).
+Tests: `ctest --preset dev` runs everything (unit tests, `player_smoke`, `check_deps`). Architecture guardrails alone:
+`cmake --build --preset dev --target check_deps` fails on forbidden #includes; run it after touching includes or adding a module (table in tools/check_deps.py).
 
 Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmake): /W4 /WX,
 /permissive-, /Zc:__cplusplus, /utf-8, optional ASan. Never apply it to third-party code.
 
 ## Verification tools you must use (built in Task 0.5)
-- `player --headless --frames N --screenshot out.png --stats out.json`
-- `player --input-script file.json` for scripted input
-- ctest for unit tests; golden-image tests in tests/golden/
+- `build\dev\bin\stok_player.exe --headless --frames N --stats out.json` (`--screenshot` exits 4 until Task 2.4)
+- `--input-script file.json` for scripted input (validated now, executed from Task 1.8)
+- `--project projects/sandbox` to open a project; exit codes and the stats schema are in docs/ARCHITECTURE.md
+- `ctest --preset dev` for unit tests; golden-image tests in tests/golden/ (from Task 2.4)
 - Vulkan validation must report ZERO errors in every run
 
 ## Report format at the end of each task

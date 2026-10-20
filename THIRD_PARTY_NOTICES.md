@@ -1,0 +1,19 @@
+# Third-party notices
+
+Every library is listed here the day it is added (see docs/CONVENTIONS.md, "Adding a library").
+Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`; license texts are in
+`build/<preset>/vcpkg_installed/x64-windows/share/<port>/copyright`.
+
+| Library | Version | License | Used by | Shipped in the player? |
+|---|---|---|---|---|
+| [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | engine (private): stats, input scripts, project files; tests | yes |
+| [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | tests only | no |
+| [GLFW](https://www.glfw.org/) | 3.5.1 | zlib/libpng-style license | `samples/hello_triangle` only | no |
+| [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | `samples/hello_triangle` only | no |
+
+## Tools (not redistributed)
+
+| Tool | Version | Use |
+|---|---|---|
+| LunarG Vulkan SDK (Vulkan headers and loader, validation layers, `glslc`, `slangc`, `spirv-val`) | 1.4.363.0 | build and development; `slangc` compiles `shaders/*.slang` |
+| Visual Studio 2022 (MSVC 19.44, CMake, Ninja, vcpkg) | see docs/ENVIRONMENT.md | build |

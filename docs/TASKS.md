@@ -26,7 +26,7 @@ Acceptance: `player --headless --frames 10 --stats s.json` exits 0 with valid JS
 Goal: `.stokproj ` JSON (name, engineVersion, startScene, settings), loader, path resolver; sandbox and fps_game projects exist.
 Acceptance: unit tests for parsing, invalid files, version mismatch; `player --project projects/sandbox` logs the name.
 
-**0.7 Conventions and decision-record docs**
+**0.7 Conventions and decision-record docs** ✅ done 2026-10-20 (🧑 human check pending: read CONVENTIONS.md and ARCHITECTURE.md)
 Goal: `docs/CONVENTIONS.md`, `docs/ARCHITECTURE.md`, `docs/decisions/000-template.md`.
 Acceptance: files exist; AGENTS.md links to them. Human check: read and adjust.
 
