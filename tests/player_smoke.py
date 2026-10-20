@@ -104,10 +104,28 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--frames", "1", "--project", str(tmp / "no_such_folder"))
     check("missing project exits 3", r.returncode == EXIT_INPUT_FILE, f"exit {r.returncode}")
 
+    # logging (Task 1.1): --log file, --log-level, and the counts in the stats
+    log_path = tmp / "logs" / "player.log"
+    r = run("--frames", "1", "--project", str(tmp / "no_such_folder"), "--log", str(log_path), "--stats", str(stats_path))
+    check("--log writes the error to the file with its category",
+          log_path.exists() and "[error] [player] cannot open project" in log_path.read_text(),
+          log_path.read_text() if log_path.exists() else "no log file")
+    check("errors go to stderr", "[error] [player]" in r.stderr, r.stderr)
+    counters = json.loads(stats_path.read_text())["counters"]
+    check("stats: log.errors == 1, log.warnings == 0", counters.get("log.errors") == 1 and counters.get("log.warnings") == 0,
+          counters)
+    r = run("--frames", "1", "--log-level", "off", "--project", str(tmp / "no_such_folder"))
+    check("--log-level off silences the log but keeps the exit code",
+          r.returncode == EXIT_INPUT_FILE and "[error]" not in r.stderr, r.stderr)
+    r = run("--frames", "1", "--log-level", "loud")
+    check("bad --log-level exits 2", r.returncode == EXIT_USAGE and "--log-level" in r.stderr, r.stderr)
+    r = run("--frames", "1", "--log", str(blocker / "x.log"))
+    check("unwritable --log exits 1", r.returncode == 1, f"exit {r.returncode}: {r.stderr}")
+
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
-        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project")))
+        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

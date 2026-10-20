@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -31,7 +31,7 @@ Not there yet (created by their tasks): `engine_assets/`, `templates/`, `tests/g
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json (PRIVATE) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog (both PRIVATE) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
@@ -80,8 +80,26 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11) | doctest unit tests, one entry per test case |
-| `player_smoke` | runs the real player: exit codes, stats file, `--project` on the repository's projects |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7) | doctest unit tests, one entry per test case |
+| `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level` |
+| `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
+
+## Logging, asserts and crashes (`stok/core/log.hpp`, `assert.hpp`, `crash.hpp`)
+
+- **Log lines:** `[HH:MM:SS.mmm] [level] [category] message`, plus `(file:line)` for error and critical. Warn and above
+  go to stderr, everything else to stdout, and to every log file added with `logAddFileSink()`. Warn and above are
+  flushed immediately. Level names are `trace debug info warn error critical off`.
+- **Categories:** declare once with `STOK_DEFINE_LOG_CATEGORY(Name, "name")` (and `STOK_DECLARE_LOG_CATEGORY(Name)` in
+  a header if other files log to it). Built in: `core`, `assert`; the player adds `player`. Each category has its own
+  minimum level (default info); change one by name or all with `"*"` (`player --log-level`). Disabled levels do not
+  format their arguments. The message uses `std::format` syntax and is required.
+- **Counts:** `logCounts()` feeds `counters.log.warnings`, `log.errors` and `log.critical` in the stats file.
+- **Asserts:** `STOK_ASSERT` exists in `debug` and `dev` builds (compiled out in `release`: the condition is not
+  evaluated); `STOK_VERIFY` is always on and always evaluates. A failure logs `file(line): (condition) message` at
+  critical level in the `assert` category, flushes, then breaks into an attached debugger or aborts (exit code 3).
+  Tests replace that with `setAssertHandler()`.
+- **Crashes:** `installCrashHandler()` logs the code and address of an unhandled exception and flushes. Minidumps are Task 12.3.
+- spdlog stays private: no public header includes it.
 
 ## The player (observability harness)
 
@@ -96,6 +114,8 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | `--input-script PATH` | load and validate `{"events": [...]}`; events are counted, not executed until Task 1.8 |
 | `--seed N` | recorded in the stats (nothing random exists yet) |
 | `--screenshot PATH` | exits with code 4 until the renderer exists (Task 2.4) |
+| `--log PATH` | also write the log to this file (exit code 1 if it cannot be created) |
+| `--log-level LEVEL` | minimum level for every category (default `info`) |
 | `-h`, `--help` | usage |
 
 **Exit codes** (`player/src/exit_codes.hpp`): `0` ok, `1` runtime failure (for example the stats file cannot be
@@ -109,7 +129,7 @@ After argument parsing, every exit writes the stats file (if requested) with `ru
   "run": { "headless": true, "seed": 0, "framesRequested": 10, "project": "Sandbox", "exitCode": 0 },
   "frames": 10, "totalTimeMs": 0.0003,
   "frameTimeMs": { "min": 0.0, "avg": 0.00003, "max": 0.0001, "p95": 0.0001 },
-  "counters": { "inputEvents": 3 } }
+  "counters": { "inputEvents": 3, "log.warnings": 0, "log.errors": 0, "log.critical": 0 } }
 ```
 
 `p95` is the nearest-rank 95th percentile. `run` holds only what was set for that run.

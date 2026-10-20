@@ -58,15 +58,20 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
   math types). JSON, for example, is private to the engine.
 - Own targets call `stok_target_defaults()`: warnings are errors (`/W4 /WX`). Never apply it to third-party code.
 - Errors the caller can cause (bad file, bad input) are returned as values with a message that names the file;
-  exceptions are not used for expected failures. Programmer errors will use `ASSERT` once Task 1.1 lands.
+  exceptions are not used for expected failures. Programmer errors use `STOK_ASSERT` (debug/dev builds only);
+  use `STOK_VERIFY` for checks that must survive release builds. The condition of an assert is not evaluated in
+  release, so it must have no side effects. Every message needs a format string, `""` if there is nothing to add.
+- Log with `STOK_LOG_<LEVEL>(Category, "format {}", args)` (see ARCHITECTURE.md). Never `printf` diagnostics from
+  engine code; a program's own one-line results on stdout (the player's `project:` line) are the exception.
+  Errors the user can fix are `error`, recoverable surprises are `warn`, progress is `info`, noise is `debug`/`trace`.
 - No new base classes, interfaces or "future-proof" layers unless a task's acceptance needs them (CLAUDE.md rule 2).
 
 ## Process output formats
 
 - Player exit codes and the stats JSON schema are public contracts for scripts and tests: see ARCHITECTURE.md.
   Changing them means updating `tests/player_smoke.py` in the same change.
-- Every new system gets a log category, a stats entry and Tracy zones (CLAUDE.md rule 9). Logging arrives in
-  Task 1.1 and Tracy in Task 1.9; until then say so in the task report instead of skipping silently.
+- Every new system gets a log category, a stats entry and Tracy zones (CLAUDE.md rule 9). Logging exists since
+  Task 1.1; Tracy arrives in Task 1.9 (done right after 1.1, decision 007), so until then say so in the task report.
 
 ## File formats
 

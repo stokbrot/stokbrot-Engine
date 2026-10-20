@@ -7,6 +7,7 @@
     "doctest",
     "glfw3",
     "glm",
-    "nlohmann-json"
+    "nlohmann-json",
+    "spdlog"
   ]
 }

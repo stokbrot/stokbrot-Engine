@@ -71,6 +71,22 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.project = std::filesystem::path(text);
+        } else if (flag == "--log") {
+            if (!value(text)) {
+                return result;
+            }
+            options.logFile = std::filesystem::path(text);
+        } else if (flag == "--log-level") {
+            if (!value(text)) {
+                return result;
+            }
+            stok::LogLevel level = stok::LogLevel::Info;
+            if (!stok::parseLogLevel(text, level)) {
+                result.error = "--log-level expects trace, debug, info, warn, error, critical or off, got '" +
+                               std::string(text) + "'";
+                return result;
+            }
+            options.logLevel = level;
         } else if (flag == "--input-script") {
             if (!value(text)) {
                 return result;
@@ -96,6 +112,8 @@ const char *usageText() {
            "  --input-script PATH   load a scripted input file {\"events\": [...]} (events are not\n"
            "                        executed until Task 1.8; the file is validated and counted)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
+           "  --log PATH            also write the log to this file\n"
+           "  --log-level LEVEL     minimum log level for every category (default info)\n"
            "  -h, --help            show this text\n"
            "\n"
            "exit codes:\n"

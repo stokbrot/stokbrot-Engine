@@ -1,8 +1,10 @@
 #include "command_line.hpp"
 #include "exit_codes.hpp"
 
+#include "stok/core/crash.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
+#include "stok/core/log.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 
@@ -10,6 +12,8 @@
 #include <csignal>
 #include <cstdio>
 #include <string>
+
+STOK_DEFINE_LOG_CATEGORY(Player, "player")
 
 namespace {
 
@@ -33,6 +37,18 @@ int main(int argc, char **argv) {
         return EXIT_OK;
     }
 
+    stok::installCrashHandler();
+    if (options.logLevel) {
+        stok::logSetCategoryLevel("*", *options.logLevel, nullptr);
+    }
+    if (options.logFile) {
+        std::string error;
+        if (!stok::logAddFileSink(*options.logFile, &error)) {
+            STOK_LOG_ERROR(Player, "{}", error);
+            return EXIT_RUNTIME_FAILURE;
+        }
+    }
+
     std::printf("stok_player: Stokbrot Engine %s\n", stok::engineVersion());
 
     stok::FrameStats stats;
@@ -45,10 +61,15 @@ int main(int argc, char **argv) {
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
+        const stok::LogCounts logged = stok::logCounts();
+        stats.setCounter("log.warnings", logged.warnings);
+        stats.setCounter("log.errors", logged.errors);
+        stats.setCounter("log.critical", logged.critical);
+        stok::logFlush();
         if (options.stats) {
             std::string error;
             if (!stats.writeJson(*options.stats, &error)) {
-                std::fprintf(stderr, "stok_player: cannot write stats: %s\n", error.c_str());
+                STOK_LOG_ERROR(Player, "cannot write stats: {}", error);
                 return exitCode == EXIT_OK ? static_cast<int>(EXIT_RUNTIME_FAILURE) : exitCode;
             }
         }
@@ -58,7 +79,7 @@ int main(int argc, char **argv) {
     if (options.project) {
         const stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
         if (!loaded.project) {
-            std::fprintf(stderr, "stok_player: cannot open project: %s\n", loaded.error.c_str());
+            STOK_LOG_ERROR(Player, "cannot open project: {}", loaded.error);
             return finish(EXIT_INPUT_FILE);
         }
         const stok::Project &project = *loaded.project;
@@ -71,14 +92,14 @@ int main(int argc, char **argv) {
         std::string error;
         const auto script = stok::InputScript::load(*options.inputScript, &error);
         if (!script) {
-            std::fprintf(stderr, "stok_player: %s\n", error.c_str());
+            STOK_LOG_ERROR(Player, "{}", error);
             return finish(EXIT_INPUT_FILE);
         }
         stats.setCounter("inputEvents", static_cast<int64_t>(script->eventCount()));
     }
 
     if (options.screenshot) {
-        std::fprintf(stderr, "stok_player: --screenshot is not available until Task 2.4 (no renderer yet)\n");
+        STOK_LOG_ERROR(Player, "--screenshot is not available until Task 2.4 (no renderer yet)");
         return finish(EXIT_NOT_AVAILABLE);
     }
 

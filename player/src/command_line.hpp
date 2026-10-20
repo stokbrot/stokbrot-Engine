@@ -1,5 +1,7 @@
 #pragma once
 
+#include "stok/core/log.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -16,6 +18,8 @@ struct CommandLine {
     std::optional<std::filesystem::path> stats;
     std::optional<std::filesystem::path> inputScript;
     std::optional<std::filesystem::path> project; // a .stokproj file or a folder containing one
+    std::optional<std::filesystem::path> logFile;
+    std::optional<stok::LogLevel> logLevel; // applies to every log category
 };
 
 struct ParseResult {
