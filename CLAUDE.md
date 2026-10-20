@@ -18,7 +18,7 @@
 10. Keep docs/ARCHITECTURE.md and docs/CONVENTIONS.md current when you change structure.
 
 ## Conventions (full text in docs/CONVENTIONS.md)
-LEFT-handed (like Unreal), Y up, 1 unit = 1 meter. Reversed-Z, depth 0..1. Column-major matrices (GLM).
+Right-Handed, Y up, 1 unit = 1 meter. Reversed-Z, depth 0..1. Column-major matrices (GLM).
 Color textures sRGB, data textures linear. Virtual paths only: engine:// project:// user:// cache://.
 
 ## Naming

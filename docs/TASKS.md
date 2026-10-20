@@ -10,7 +10,7 @@ Acceptance: file exists with real command output. Human check: read it; decide w
 Goal: layout from Roadmap v2 (engine/include, engine/src, editor, player, cooker, shaders, projects/sandbox, projects/fps_game), CMake presets (debug, development, release), vcpkg manifest, .clang-format, .gitignore.
 Acceptance: `cmake --preset dev && cmake --build --preset dev` succeeds; four targets print a line. Out of scope: any engine logic.
 
-**0.3 Shader build step**
+**0.3 Shader build step** ✅ done 2026-10-20
 Goal: custom CMake step compiles every top-level `.slang` to `.spv` with `slangc`; errors fail the build.
 Acceptance: a broken shader fails the build with the compiler message; a good one produces `.spv`.
 
@@ -23,7 +23,7 @@ Goal: player flags `--headless`, `--frames N`, `--screenshot path`, `--stats pat
 Acceptance: `player --headless --frames 10 --stats s.json` exits 0 with valid JSON; ctest runs it.
 
 **0.6 Project file and `Project` class**
-Goal: `.project` JSON (name, engineVersion, startScene, settings), loader, path resolver; sandbox and fps_game projects exist.
+Goal: `.stokproj ` JSON (name, engineVersion, startScene, settings), loader, path resolver; sandbox and fps_game projects exist.
 Acceptance: unit tests for parsing, invalid files, version mismatch; `player --project projects/sandbox` logs the name.
 
 **0.7 Conventions and decision-record docs**

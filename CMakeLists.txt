@@ -13,6 +13,7 @@ option(STOK_ASAN "Build own targets with AddressSanitizer" OFF)
 option(STOK_BUILD_SAMPLES "Build samples/ (hello_triangle)" ON)
 
 include(cmake/StokTargetDefaults.cmake)
+include(cmake/StokShaders.cmake)
 
 add_subdirectory(engine)
 add_subdirectory(editor)

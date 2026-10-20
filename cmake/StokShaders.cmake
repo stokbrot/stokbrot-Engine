@@ -1,0 +1,29 @@
+# Compiles every top-level shaders/*.slang to <build>/bin/shaders/<name>.spv with slangc.
+# A shader error makes slangc exit non-zero, so it fails the build like a C++ error.
+# Entry points are declared in the shader with [shader("...")], so no -entry/-stage flags.
+#
+# Defines the target stok_shaders (part of ALL; the programs depend on it).
+find_program(STOK_SLANGC slangc HINTS $ENV{VULKAN_SDK}/Bin REQUIRED)
+
+set(STOK_SHADER_SOURCE_DIR ${CMAKE_SOURCE_DIR}/shaders)
+set(STOK_SHADER_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin/shaders)
+
+file(GLOB STOK_SHADER_SOURCES CONFIGURE_DEPENDS ${STOK_SHADER_SOURCE_DIR}/*.slang)
+
+set(STOK_SHADER_BINARIES)
+foreach(shader ${STOK_SHADER_SOURCES})
+    get_filename_component(shader_name ${shader} NAME_WE)
+    set(shader_out ${STOK_SHADER_OUTPUT_DIR}/${shader_name}.spv)
+    add_custom_command(
+        OUTPUT ${shader_out}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${STOK_SHADER_OUTPUT_DIR}
+        COMMAND ${STOK_SLANGC} ${shader}
+                -target spirv -profile spirv_1_6 -warnings-as-errors all
+                -o ${shader_out}
+        DEPENDS ${shader}
+        COMMENT "slangc ${shader_name}.slang"
+        VERBATIM)
+    list(APPEND STOK_SHADER_BINARIES ${shader_out})
+endforeach()
+
+add_custom_target(stok_shaders ALL DEPENDS ${STOK_SHADER_BINARIES})
