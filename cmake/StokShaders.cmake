@@ -14,13 +14,18 @@ set(STOK_SHADER_BINARIES)
 foreach(shader ${STOK_SHADER_SOURCES})
     get_filename_component(shader_name ${shader} NAME_WE)
     set(shader_out ${STOK_SHADER_OUTPUT_DIR}/${shader_name}.spv)
+    # slangc lists the files the shader imports/includes in the depfile, so editing one rebuilds
+    set(shader_depfile ${CMAKE_BINARY_DIR}/shader_deps/${shader_name}.d)
     add_custom_command(
         OUTPUT ${shader_out}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${STOK_SHADER_OUTPUT_DIR}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shader_deps
         COMMAND ${STOK_SLANGC} ${shader}
                 -target spirv -profile spirv_1_6 -warnings-as-errors all
+                -depfile ${shader_depfile}
                 -o ${shader_out}
         DEPENDS ${shader}
+        DEPFILE ${shader_depfile}
         COMMENT "slangc ${shader_name}.slang"
         VERBATIM)
     list(APPEND STOK_SHADER_BINARIES ${shader_out})
