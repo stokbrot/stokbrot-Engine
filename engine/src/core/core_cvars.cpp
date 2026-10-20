@@ -54,6 +54,15 @@ void registerCoreCVars(CVarRegistry &registry) {
     ranged("app.frame_sleep_ms", 1,
            "Sleep after every frame in real-time runs, in ms; a stand-in until the renderer provides vsync (Phase 2)", CVAR_NONE, 0, 100);
 
+    auto deadzone = [&](const char *name, double defaultValue, const char *description) {
+        registry.add<double>(name, defaultValue, description, CVAR_SAVED, [](const CVarValue &value) -> std::string {
+            const double v = std::get<double>(value);
+            return (v >= 0.0 && v <= 0.95) ? std::string() : "must be between 0 and 0.95, got " + std::to_string(v);
+        });
+    };
+    deadzone("input.gamepad_deadzone", 0.15, "Radius of the gamepad stick dead zone, 0 to 0.95 (the stick reads zero inside it)");
+    deadzone("input.trigger_deadzone", 0.05, "Dead zone of the gamepad triggers, 0 to 0.95");
+
     registry.add<int64_t>("mem.frame_arena_kib", 1024, "Size of the per-frame arena in KiB (read at startup)",
                           CVAR_READ_ONLY, [](const CVarValue &value) -> std::string {
                               const int64_t kib = std::get<int64_t>(value);

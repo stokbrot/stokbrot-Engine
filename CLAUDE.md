@@ -56,10 +56,25 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 
 ## Verification tools you must use (built in Task 0.5)
 - `build\dev\bin\stok_player.exe --headless --frames N --stats out.json` (`--screenshot` exits 4 until Task 2.4)
-- `--input-script file.json` for scripted input (validated now, executed from Task 1.8)
+- `--input-script file.json --input-trace out.json` plays scripted input and records every frame's input state (replaces real devices)
+- `--fixed-dt SECONDS` makes a run deterministic (N frames give exactly floor(N*dt*tickRate) ticks); `--headless` = SDL dummy video driver
 - `--project projects/sandbox` to open a project; exit codes and the stats schema are in docs/ARCHITECTURE.md
 - `ctest --preset dev` for unit tests; golden-image tests in tests/golden/ (from Task 2.4)
 - Vulkan validation must report ZERO errors in every run
+
+## Where the project stands (read this first in a new session)
+Phases 0 and 1 are done (core services, platform layer, input, tests); **next is Phase 2 (Vulkan)**. The phase report, deviations and open
+issues are at the end of Phase 1 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
+Gotchas that cost time before:
+- Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write
+  the real `%APPDATA%\Stokbrot` in a test.
+- doctest case names must NOT contain `[ ]` or `;` (breaks ctest discovery for the whole suite). `STOK_ASSERT/VERIFY/LOG` need a format string.
+- Tracy is ON only in `dev` (OFF in `debug` and `release`); one `STOK_PROFILE_ZONE` per scope. No ThreadSanitizer/UBSan with MSVC (ASan only).
+- Do not edit docs with PowerShell `Get-Content`/`Set-Content` (it corrupts non-ASCII text); use the Edit tool. IDE IntelliSense errors are
+  often false (it ignores the CMake settings): trust the compiler.
+- A full `ctest` per preset takes minutes (one process per test case): run all three presets in the background, and repeat flaky-looking
+  tests many times before calling them fixed (several real bugs here showed up only 1 run in 5).
+- cvar names are lowercase dot-separated; new tunables are cvars; new systems need a log category, a stats entry and a Tracy zone (rule 9).
 
 ## Report format at the end of each task
 - What changed (files)

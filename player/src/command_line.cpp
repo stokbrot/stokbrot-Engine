@@ -38,6 +38,8 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.help = true;
         } else if (flag == "--headless") {
             options.headless = true;
+        } else if (flag == "--relative-mouse") {
+            options.relativeMouse = true;
         } else if (flag == "--frames") {
             int64_t frames = 0;
             if (!value(text)) {
@@ -115,6 +117,11 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.userDir = std::filesystem::path(text);
         } else if (flag == "--save-config") {
             options.saveConfig = true;
+        } else if (flag == "--input-trace") {
+            if (!value(text)) {
+                return result;
+            }
+            options.inputTrace = std::filesystem::path(text);
         } else if (flag == "--input-script") {
             if (!value(text)) {
                 return result;
@@ -133,14 +140,17 @@ const char *usageText() {
            "\n"
            "options:\n"
            "  --headless            no display: use SDL's dummy video driver (a window object still exists)\n"
+           "  --relative-mouse      hide and capture the pointer and read raw, unaccelerated motion (use with --input-trace\n"
+           "                        and --frames to check mouse input by hand; Alt+F4 closes the window)\n"
            "  --frames N            run exactly N rendered frames, then exit (default: until the window closes or Ctrl+C)\n"
            "  --fixed-dt SECONDS    advance the clock by this much every frame instead of real time (deterministic,\n"
            "                        no sleeping): N frames then give exactly floor(N*dt*tickRate) ticks\n"
            "  --project PATH        open a project: a .stokproj file or a folder containing one\n"
            "  --stats PATH          write run statistics (frame times, counters) as JSON (real or user:// path)\n"
            "  --screenshot PATH     save the last frame as PNG (not available until Task 2.4)\n"
-           "  --input-script PATH   load a scripted input file {\"events\": [...]} (events are not\n"
-           "                        executed until Task 1.8; the file is validated and counted)\n"
+           "  --input-script PATH   play a scripted input file (events at given frames, see\n"
+           "                        stok/platform/input_script.hpp); real devices are ignored while it runs\n"
+           "  --input-trace PATH    write the input state of every frame as JSON (for tests and debugging)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
            "  --set NAME=VALUE      set a console variable (cvar) for this run; repeatable\n"
            "  --user-dir PATH       the folder behind user:// (default %APPDATA%\\Stokbrot\\<project or player>)\n"

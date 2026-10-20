@@ -1,7 +1,9 @@
 #include "stok/platform/window.hpp"
 
+#include "sdl_input.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/platform/input.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -65,6 +67,11 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
     window->state_.minimized = (actual & SDL_WINDOW_MINIMIZED) != 0;
     window->state_.focused = (actual & SDL_WINDOW_INPUT_FOCUS) != 0;
     window->refreshSize();
+    // Gamepads are optional: a machine without a joystick subsystem still gets a window.
+    window->gamepadSubsystem_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!window->gamepadSubsystem_) {
+        STOK_LOG_WARN(Platform, "gamepads are unavailable: {}", SDL_GetError());
+    }
     liveWindows().push_back(window.get());
 
     STOK_LOG_INFO(Platform, "window '{}' created: {}x{} ({}x{} pixels), video driver '{}'", config.title,
@@ -76,11 +83,28 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
 Window::~Window() {
     auto &windows = liveWindows();
     windows.erase(std::remove(windows.begin(), windows.end(), this), windows.end());
+    if (windows.empty()) {
+        detail::closeAllGamepads(); // before SDL shuts the gamepad subsystem down
+    }
     if (window_) {
         SDL_DestroyWindow(window_);
+        if (gamepadSubsystem_) {
+            SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+        }
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
     }
 }
+
+bool Window::setRelativeMouseMode(bool enabled) {
+    if (!SDL_SetWindowRelativeMouseMode(window_, enabled)) {
+        STOK_LOG_WARN(Platform, "relative mouse mode {} failed on the '{}' video driver: {}", enabled ? "on" : "off",
+                      videoDriver_, SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
+bool Window::relativeMouseMode() const { return SDL_GetWindowRelativeMouseMode(window_); }
 
 void Window::setTitle(const std::string &title) { SDL_SetWindowTitle(window_, title.c_str()); }
 
@@ -123,7 +147,7 @@ void Window::handleWindowEvent(uint32_t eventType) {
     }
 }
 
-void Window::pollEvents() {
+void Window::pollEvents(InputState *input) {
     STOK_PROFILE_ZONE("Window::pollEvents");
     auto &windows = liveWindows();
     for (Window *window : windows) {
@@ -142,8 +166,21 @@ void Window::pollEvents() {
                     break;
                 }
             }
+            if (input && event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+                InputEvent lost;
+                lost.type = InputEventType::FocusLost; // a key released while another window had the focus would stay "down" forever
+                input->apply(lost);
+            }
+        } else if (input) {
+            InputEvent translated;
+            if (detail::translateSdlEvent(event, translated)) {
+                input->apply(translated);
+            }
+        } else {
+            // not interested in input, but a gamepad that is plugged in must still be opened and closed
+            InputEvent ignored;
+            detail::translateSdlEvent(event, ignored);
         }
-        // anything else (keyboard, mouse, gamepad) is dropped until the input layer exists
     }
 }
 

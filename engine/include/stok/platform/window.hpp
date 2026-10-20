@@ -23,6 +23,8 @@ struct SDL_Window;
 
 namespace stok {
 
+class InputState;
+
 struct WindowConfig {
     std::string title = "Stokbrot";
     int width = 1280;  // in window units; must be at least 1
@@ -50,9 +52,17 @@ class STOK_API Window {
     Window(const Window &) = delete;
     Window &operator=(const Window &) = delete;
 
-    // Pumps the operating system's event queue once and updates the state of every window.
-    // Events other than window events and quit are discarded until the input layer (Task 1.8) takes them.
-    static void pollEvents();
+    // Pumps the operating system's event queue once and updates the state of every window. Keyboard, mouse and
+    // gamepad events are applied to `input` (see stok/platform/input.hpp); pass nullptr to ignore them, as a
+    // scripted run does. Losing the focus of any window releases everything that is held in `input`.
+    static void pollEvents(InputState *input = nullptr);
+
+    // Relative mouse mode hides and captures the pointer and delivers raw motion (InputState::mouseDeltaX/Y),
+    // WITHOUT the operating system's pointer acceleration (SDL scales relative motion by the system curve only
+    // if SDL_MOUSE_RELATIVE_SYSTEM_SCALE is set; it is not). Returns false if the driver refuses (the dummy
+    // driver of a headless window may), and then relativeMouseMode() stays false.
+    bool setRelativeMouseMode(bool enabled);
+    bool relativeMouseMode() const;
 
     const WindowState &state() const { return state_; }
     void requestClose() { state_.closeRequested = true; }
@@ -70,6 +80,7 @@ class STOK_API Window {
     uint32_t id_ = 0;
     WindowState state_;
     std::string videoDriver_;
+    bool gamepadSubsystem_ = false; // this window holds a reference to SDL's gamepad subsystem
 };
 
 } // namespace stok

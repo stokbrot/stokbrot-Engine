@@ -10,7 +10,7 @@ CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
-                   frame_clock, frame_stats, input_script, project) and platform/ (window)
+                   frame_clock, frame_stats, project) and platform/ (window, input, input_script, input_trace)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -83,7 +83,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events) |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad) |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
@@ -170,15 +170,15 @@ several ticks, then draws with `alpha` in [0, 1), the fraction between the last 
 keeps its accumulator in integers (nanoseconds x ticks per second), so the tick count over any duration is *exactly*
 `floor(simulated seconds x rate)`: no floating-point drift (tested over a million frames and with random frame times). A frame longer than
 `sim.max_frame_time_ms` (default 250) is clamped, so a debugger break costs at most 15 ticks at 60 Hz, never thousands.
-Negative frame times count as zero. Mouse look will be applied once per rendered frame, never inside a tick (Task 1.8).
+Negative frame times count as zero. Mouse look is applied once per rendered frame, never inside a tick.
 
 **`Window`** wraps an SDL3 window; SDL stays out of the header. `Window::create(config, &error)`, then **one** static
 `Window::pollEvents()` per frame pumps SDL's single global event queue and updates every window (two windows each draining the
 queue would steal each other's events). The state (`size`, `pixel size`, `minimized`, `focused`, `closeRequested`, `resized`) is driven
 by events, never by polling flags: SDL's dummy driver ignores minimize requests, which the tests found by probing. `resized` means
 "the size really changed since the last poll" (creating a window also sends a size event, which is ignored). SDL video is reference
-counted: it starts with the first window and stops with the last. Events other than window and quit events are dropped until the
-input layer (Task 1.8) takes them.
+counted: it starts with the first window and stops with the last. Keyboard, mouse and gamepad events go to the `InputState` passed to
+`pollEvents(&input)` (below); with `nullptr` they are dropped.
 
 **Headless** = SDL's `dummy` video driver: the same code runs with no display (`stok_player --headless`, every test).
 A headless window cannot be created while SDL already runs another driver (reported). Other drivers present here: `windows`, `offscreen`.
@@ -189,7 +189,38 @@ A headless window cannot be created while SDL already runs another driver (repor
 stand-in for vsync until the renderer exists. `--frames N` counts *rendered* frames. `--fixed-dt SECONDS` replaces the real clock by a
 constant frame time (rounded to whole nanoseconds) and removes all sleeping, so N frames always give exactly
 `floor(N x dt_ns x rate / 10^9)` ticks. Note the rounding: 600 frames of 16,666,666 ns give 599 ticks, of 16,666,667 ns give 600.
-Stats: `sim.frames`, `sim.ticks`, `sim.clampedFrames`, `sim.skippedFrames`, `sim.tickRate`, `run.fps`, `run.videoDriver`, `run.fixedDtNanoseconds`.
+Stats: `sim.frames`, `sim.ticks`, `sim.clampedFrames`, `sim.skippedFrames`, `sim.tickRate`, `sim.wallNanoseconds` (loop duration) and
+`sim.simulatedNanoseconds` (so a real-time run can be checked: ticks == floor(simulated x rate) exactly, simulated trails wall by one frame),
+`run.fps`, `run.videoDriver`, `run.fixedDtNanoseconds`.
+
+## Input device layer (`stok/platform/input.hpp`)
+
+The device layer turns keyboard, mouse and gamepad activity into state. (The action layer, "Jump" instead of "Space", is Task 7.1.)
+
+- **One event type.** Everything that happens to a device is an `InputEvent`, from SDL (`Window::pollEvents(&input)`, translated in the private
+  `sdl_input.cpp`) or from a script. `InputState::apply()` is the only way the state changes, so a scripted run executes exactly the code a
+  real run does. Keys are **physical** keys (97 of them, named like `W`, `Space`, `LeftShift`, `Keypad0`; the SDL scancode table and the names
+  come from one list, so they cannot drift apart: a test pushes every key through SDL). Sticks are -1..1 with right and **up** positive (SDL
+  has up negative, flipped on the way in), triggers 0..1, mouse motion in raw counts.
+- **Two views of the same state.** *Per frame:* `down`, `pressed`, `released`, mouse motion and wheel since the last `endFrame()`; the player calls
+  `endFrame()` only after a frame was actually rendered, so a minimized window's skipped iterations lose nothing. *Per fixed tick:*
+  `consumeForTick()` returns every press/release edge since the previous call and clears them. **A key pressed and released between two
+  ticks is not lost:** the tick sees both edges and `down` is false. With three ticks in a frame only the first sees an edge; with no tick
+  in a frame the edge waits for the next frame's first tick (all three cases are checked end to end through the player).
+- **OS key repeat** (a held key sending key-down again) is ignored. **Focus loss** releases everything that is held, for the frame and for the
+  tick view, so a key released while another window had the focus cannot stay "down". Disconnecting a gamepad does the same for its buttons.
+- **Gamepads:** up to 4 slots, opened and closed as SDL announces them (a test attaches a real SDL *virtual* gamepad). Dead zones are cvars
+  (`input.gamepad_deadzone` 0.15, `input.trigger_deadzone` 0.05, both saved, live): a **radial** zone that looks at the whole stick vector,
+  reads exactly zero inside the circle and is rescaled outside so the rim maps to 0 and full deflection to 1, with the direction kept.
+- **Relative mouse mode** (`Window::setRelativeMouseMode`) hides and captures the pointer and delivers raw motion. SDL does **not** apply the
+  operating system's pointer acceleration to it unless `SDL_MOUSE_RELATIVE_SYSTEM_SCALE` is set (it is off by default, read from the SDL
+  headers). The player does not switch it on yet (no gameplay); feel is a 🧑 check once there is something to aim at.
+- **Scripts** (`stok/platform/input_script.hpp`, moved here from `core` because they need the key names): `{"frame": N, "type": "key_down", "key": "W"}`
+  and ten more event types; names are case-insensitive; a bad file is rejected as a whole with the index of the bad event. Events of
+  frame N are applied before that frame's ticks, in file order. While a script runs, real devices are ignored. Stats: `inputEvents` (script size),
+  `input.eventsApplied`, `input.gamepads`, `input.scriptEventsUnplayed` (events scheduled after the last frame are also warned about).
+- **Traces** (`--input-trace`, `stok/platform/input_trace.hpp`): per rendered frame the keys/mouse/gamepad state, the frame's edges, and one entry per
+  tick with the edges that tick consumed (cut off after 200,000 frames, and says so).
 
 ## Job system (`stok/core/jobs.hpp`)
 
@@ -213,7 +244,8 @@ destructor waits so a job can never outlive what it uses. Facts to know:
   results, a rendezvous test that only passes if ranges truly overlap on two threads, nested/stress tests (1000 random iterations),
   all repeated 30 times under ASan and in release without a failure.
 
-**Measured speed-up** (`stok_jobs_benchmark --items 1000000 --repeat 5`, `dev` build, Ryzen 5 3600: 6 cores / 12 threads; median ms):
+**Measured speed-up** (`stok_jobs_benchmark --items 1000000 --repeat 5`, `dev` build, Ryzen 5 3600: 6 cores / 12 threads; median ms;
+the `release` build gave 8.2x for the heavy and 5.2x for the light workload at 12 threads):
 
 | Workload | plain loop | jobs, 1 thread | 2 | 4 | 6 | 8 | 12 threads | best speed-up |
 |---|---|---|---|---|---|---|---|---|
@@ -257,7 +289,7 @@ Built in: `log.level` (string, saved) sets the minimum level of every log catego
 `STOK_PROFILE_FRAME()` marks a frame boundary. They are Tracy zones when the `STOK_TRACY` CMake option is ON (`dev`)
 and compile to nothing when OFF (`debug`, `release`; the Tracy DLL is not even linked). Tracy runs in on-demand
 mode: it records only while a profiler is connected. The Tracy viewer is not installed here (docs/ENVIRONMENT.md);
-vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`,
+vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`, `Window::pollEvents`,
 `FrameStats::writeJson` and the player's frame loop; every new system adds its own (CLAUDE.md rule 9).
 The stats file records `run.tracy` (true when the client is compiled in). `installCrashHandler()` chains to the
 handler that was installed before it (Tracy's), so both work.
@@ -271,10 +303,12 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 |---|---|
 | `--headless` | no display: SDL's dummy video driver |
 | `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
+| `--relative-mouse` | hide and capture the pointer, raw unaccelerated motion; a hand-check tool (docs/HUMAN_CHECKS.md), recorded as `run.relativeMouse` |
 | `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |
 | `--stats PATH` | write the stats JSON (below) |
 | `--project PATH` | open a project: a `.stokproj` file or a folder with exactly one |
-| `--input-script PATH` | load and validate `{"events": [...]}`; events are counted, not executed until Task 1.8 |
+| `--input-script PATH` | play a scripted input file (events at given rendered frames) instead of the real devices; format in `stok/platform/input_script.hpp`; an invalid file exits with code 3 and names the offending event |
+| `--input-trace PATH` | write the input state of every rendered frame as JSON (what a test compares against) |
 | `--seed N` | recorded in the stats (nothing random exists yet) |
 | `--screenshot PATH` | exits with code 4 until the renderer exists (Task 2.4) |
 | `--log PATH` | also write the log to this file (exit code 1 if it cannot be created) |

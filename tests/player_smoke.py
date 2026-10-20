@@ -69,7 +69,9 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # input script
     script = tmp / "input.json"
-    script.write_text(json.dumps({"events": [{"t": 0}, {"t": 1}, {"t": 2}]}))
+    script.write_text(json.dumps({"events": [{"frame": 0, "type": "key_down", "key": "W"},
+                                             {"frame": 0, "type": "mouse_move", "dx": 1, "dy": 2},
+                                             {"frame": 0, "type": "key_up", "key": "W"}]}))
     r = run("--frames", "1", "--input-script", str(script), "--stats", str(stats_path))
     check("--input-script with 3 events exits 0", r.returncode == EXIT_OK, r.stderr)
     check("stats: counters.inputEvents == 3",
@@ -234,7 +236,9 @@ with tempfile.TemporaryDirectory() as tmp:
               r.returncode == 1 and expected in r.stderr, f"exit {r.returncode}: {r.stderr}")
     check("a refused --stats path wrote nothing outside the user folder", not (tmp / "escape.json").exists())
 
-    (vdir / "in.json").write_text(json.dumps({"events": [{}, {}, {}]}))
+    (vdir / "in.json").write_text(json.dumps({"events": [{"frame": 0, "type": "key_down", "key": "A"},
+                                                         {"frame": 0, "type": "key_up", "key": "A"},
+                                                         {"frame": 0, "type": "focus_lost"}]}))
     r = run("--frames", "1", "--user-dir", str(vdir), "--input-script", "user://in.json", "--stats", str(stats_path))
     check("--input-script user://... reads through the VFS",
           r.returncode == EXIT_OK and json.loads(stats_path.read_text())["counters"].get("inputEvents") == 3,
@@ -360,6 +364,148 @@ with tempfile.TemporaryDirectory() as tmp:
           r.returncode == EXIT_OK and c.get("sim.frames") == 60 and 70 <= c.get("sim.ticks", 0) <= wall * 60 + 1,
           f"ticks={c.get('sim.ticks')} wall={wall:.2f}s {r.stderr}")
     check("a real-time headless run never counts frames as skipped", c.get("sim.skippedFrames") == 0, c)
+    # the exact check of the timing, free of process start-up time: the player reports its own loop duration
+    simulated_ns, wall_ns, ticks = c.get("sim.simulatedNanoseconds", 0), c.get("sim.wallNanoseconds", 0), c.get("sim.ticks", -1)
+    check("real time: ticks are exactly floor(simulated time x 60 Hz)", ticks == simulated_ns * 60 // 1_000_000_000,
+          f"ticks={ticks} simulated={simulated_ns} ns")
+    check("real time: the simulated time follows the loop's wall clock (it lags by at most the last frame and its sleep)",
+          0 <= wall_ns - simulated_ns < 150_000_000, f"wall={wall_ns} simulated={simulated_ns} diff={(wall_ns - simulated_ns) / 1e6:.1f} ms")
+
+    # input device layer (Task 1.8): scripted input played through the real player, checked against the trace
+    def play(events, frames, *extra, fixed_dt="0.016666667"):
+        """Runs a script and returns (result, per-frame trace entries, counters)."""
+        script_path = tmp / "play_script.json"
+        trace_path = tmp / "play_trace.json"
+        script_path.write_text(json.dumps({"events": events}))
+        trace_path.unlink(missing_ok=True)
+        result = run("--frames", str(frames), "--fixed-dt", fixed_dt, "--input-script", str(script_path),
+                     "--input-trace", str(trace_path), "--stats", str(stats_path), *extra)
+        trace = json.loads(trace_path.read_text())["frames"] if trace_path.exists() else []
+        counters = json.loads(stats_path.read_text()).get("counters", {}) if stats_path.exists() else {}
+        return result, trace, counters
+
+    def ev(frame, type_, **fields):
+        return {"frame": frame, "type": type_, **fields}
+
+    # one tick per frame (60 Hz, frames of 1/60 s)
+    events = [ev(0, "key_down", key="W"),
+              ev(1, "mouse_move", dx=5, dy=-2), ev(1, "mouse_down", button="Left"),
+              ev(2, "key_down", key="Space"), ev(2, "key_up", key="Space"),     # pressed AND released within one frame
+              ev(3, "key_up", key="W"), ev(3, "mouse_up", button="Left"), ev(3, "mouse_wheel", dy=1)]
+    r, t, c = play(events, 6)
+    check("a scripted run exits 0 and writes one trace entry per rendered frame", r.returncode == EXIT_OK and len(t) == 6 and
+          [f["frame"] for f in t] == [0, 1, 2, 3, 4, 5], f"{len(t)} {r.stderr}")
+    check("every one of those frames ran exactly one tick", all(len(f["ticks"]) == 1 for f in t), [len(f["ticks"]) for f in t])
+    if len(t) == 6:
+        check("frame 0: W is down and just pressed, and the tick saw the press",
+              t[0]["keysDown"] == ["W"] and t[0]["keysPressed"] == ["W"] and t[0]["ticks"][0]["keysPressed"] == ["W"], t[0])
+        check("frame 1: W is still down but no longer 'just pressed'; mouse moved (5, -2); Left went down",
+              t[1]["keysDown"] == ["W"] and t[1]["keysPressed"] == [] and t[1]["mouse"]["dx"] == 5 and t[1]["mouse"]["dy"] == -2 and
+              t[1]["mouse"]["down"] == ["Left"] and t[1]["mouse"]["pressed"] == ["Left"] and
+              t[1]["ticks"][0]["mousePressed"] == ["Left"] and t[1]["ticks"][0]["keysPressed"] == [], t[1])
+        check("frame 2: Space was pressed and released inside the frame: not down, but both edges are seen",
+              t[2]["keysDown"] == ["W"] and t[2]["keysPressed"] == ["Space"] and t[2]["keysReleased"] == ["Space"] and
+              t[2]["ticks"][0]["keysPressed"] == ["Space"] and t[2]["ticks"][0]["keysReleased"] == ["Space"], t[2])
+        check("frame 3: W and Left released, wheel scrolled up, mouse motion reset",
+              t[3]["keysDown"] == [] and t[3]["keysReleased"] == ["W"] and t[3]["mouse"]["released"] == ["Left"] and
+              t[3]["mouse"]["wheelY"] == 1 and t[3]["mouse"]["dx"] == 0 and t[3]["mouse"]["down"] == [] and
+              t[3]["ticks"][0]["keysReleased"] == ["W"] and t[3]["ticks"][0]["mouseReleased"] == ["Left"], t[3])
+        check("frames 4 and 5: nothing happens, nothing lingers",
+              all(f["keysDown"] == [] and f["keysPressed"] == [] and f["keysReleased"] == [] and f["mouse"]["wheelY"] == 0 and
+                  f["mouse"]["pressed"] == [] and f["ticks"][0]["keysPressed"] == [] for f in (t[4], t[5])), (t[4], t[5]))
+    check("stats: the script's size and the number of events applied", c.get("inputEvents") == 8 and c.get("input.eventsApplied") == 8, c)
+    check("stats: nothing was left unplayed", c.get("input.scriptEventsUnplayed") == 0, c)
+
+    # frames that run NO tick: a press and a release before the next tick are not lost (200 Hz frames at 60 Hz ticks)
+    events = [ev(1, "key_down", key="E"), ev(2, "key_up", key="E"),   # both before the first tick
+              ev(4, "key_down", key="Q")]                              # pressed in a frame without a tick, held after it
+    r, t, c = play(events, 8, fixed_dt="0.005")
+    tick_frames = [f["frame"] for f in t if f["ticks"]]
+    check("with 5 ms frames a tick runs about every third frame (frames 3 and 6)", tick_frames[:2] == [3, 6], tick_frames)
+    if len(t) == 8:
+        check("frames 1 and 2 saw E's edges themselves; no tick had run yet",
+              t[1]["keysPressed"] == ["E"] and t[2]["keysReleased"] == ["E"] and t[1]["ticks"] == [] and t[2]["ticks"] == [], (t[1], t[2]))
+        check("frame 3: E is long gone, yet the first tick still sees it pressed AND released",
+              t[3]["keysDown"] == [] and t[3]["keysPressed"] == [] and
+              t[3]["ticks"][0]["keysPressed"] == ["E"] and t[3]["ticks"][0]["keysReleased"] == ["E"], t[3])
+        check("Q pressed in frame 4 (no tick): frame 4 sees the edge, the tick of frame 6 sees it exactly once",
+              t[4]["keysPressed"] == ["Q"] and t[4]["ticks"] == [] and t[5]["keysPressed"] == [] and
+              t[6]["ticks"][0]["keysPressed"] == ["Q"] and t[6]["keysDown"] == ["Q"], (t[4], t[5], t[6]))
+
+    # several ticks in one frame: only the first tick sees an edge (20 Hz frames at 60 Hz ticks = 3 ticks per frame)
+    events = [ev(0, "key_down", key="K"), ev(1, "key_up", key="K")]
+    r, t, c = play(events, 3, fixed_dt="0.05")
+    if len(t) == 3:
+        check("three ticks per frame, and only the first one sees K pressed",
+              [len(f["ticks"]) for f in t] == [3, 3, 3] and t[0]["ticks"][0]["keysPressed"] == ["K"] and
+              t[0]["ticks"][1]["keysPressed"] == [] and t[0]["ticks"][2]["keysPressed"] == [], t[0]["ticks"])
+        check("and only the first tick of frame 1 sees K released",
+              t[1]["ticks"][0]["keysReleased"] == ["K"] and t[1]["ticks"][1]["keysReleased"] == [] and
+              t[1]["ticks"][2]["keysReleased"] == [], t[1]["ticks"])
+
+    # focus loss releases whatever is held, and the simulation is told
+    r, t, c = play([ev(0, "key_down", key="LeftShift"), ev(0, "mouse_down", button="Right"), ev(1, "focus_lost")], 3)
+    if len(t) == 3:
+        check("focus_lost releases held keys and buttons (frame 1) so nothing stays stuck",
+              t[0]["keysDown"] == ["LeftShift"] and t[1]["keysDown"] == [] and t[1]["keysReleased"] == ["LeftShift"] and
+              t[1]["mouse"]["down"] == [] and t[1]["mouse"]["released"] == ["Right"] and
+              t[1]["ticks"][0]["keysReleased"] == ["LeftShift"] and t[1]["ticks"][0]["mouseReleased"] == ["Right"], t[1])
+
+    # gamepad through the same path, with the dead zone from a cvar
+    pad_events = [ev(0, "gamepad_connected", pad=0), ev(1, "gamepad_axis", pad=0, axis="LeftX", value=0.6),
+                  ev(1, "gamepad_axis", pad=0, axis="LeftY", value=0.1), ev(1, "gamepad_axis", pad=0, axis="RightTrigger", value=1.0),
+                  ev(1, "gamepad_down", pad=0, button="South"), ev(2, "gamepad_up", pad=0, button="South"),
+                  ev(3, "gamepad_disconnected", pad=0)]
+    def radial(x, y, deadzone):
+        """The specified radial dead zone: zero inside the circle, rescaled outside, direction kept."""
+        magnitude = (x * x + y * y) ** 0.5
+        if magnitude <= deadzone:
+            return 0.0, 0.0
+        scale = (min(magnitude, 1.0) - deadzone) / (1.0 - deadzone) / magnitude
+        return x * scale, y * scale
+
+    r, t, c = play(pad_events, 5)
+    if len(t) == 5:
+        pad1 = t[1]["gamepads"][0] if t[1]["gamepads"] else {}
+        want = radial(0.6, 0.1, 0.15)  # the whole stick vector counts, so the small y of (0.6, 0.1) survives
+        got = pad1.get("leftStick", [9, 9])
+        check("a connected gamepad shows up in the trace; its stick has the default 0.15 radial dead zone applied",
+              len(t[0]["gamepads"]) == 1 and abs(got[0] - want[0]) < 1e-4 and abs(got[1] - want[1]) < 1e-4 and
+              abs(pad1.get("rightTrigger", 0) - 1.0) < 1e-6, (pad1, want))
+        check("the gamepad button edges reach the frame and the tick; a disconnected pad leaves the trace",
+              pad1.get("down") == ["South"] and pad1.get("pressed") == ["South"] and
+              t[1]["ticks"][0]["gamepads"][0]["pressed"] == ["South"] and t[2]["gamepads"][0]["released"] == ["South"] and
+              t[3]["gamepads"] == [] and c.get("input.gamepads") == 0, (pad1, t[3]))
+    r, t, c = play(pad_events, 5, "--set", "input.gamepad_deadzone=0.5")
+    if len(t) == 5 and t[1]["gamepads"]:
+        want = radial(0.6, 0.1, 0.5)
+        got = t[1]["gamepads"][0]["leftStick"]
+        check("--set input.gamepad_deadzone=0.5 changes the stick reading (a bigger dead zone shrinks it)",
+              abs(got[0] - want[0]) < 1e-4 and abs(got[1] - want[1]) < 1e-4 and got[0] < 0.25, (got, want))
+        r2, t2, c2 = play([ev(0, "gamepad_connected", pad=0), ev(1, "gamepad_axis", pad=0, axis="LeftX", value=0.3)], 3,
+                          "--set", "input.gamepad_deadzone=0.5")
+        check("a stick inside the dead zone reads exactly zero", t2[1]["gamepads"][0]["leftStick"] == [0.0, 0.0], t2[1]["gamepads"][0])
+
+    # scripts that do not fit the run, and bad scripts
+    r, t, c = play([ev(0, "key_down", key="A"), ev(100, "key_up", key="A")], 5)
+    check("events after the last frame are reported, not silently dropped",
+          r.returncode == EXIT_OK and c.get("input.scriptEventsUnplayed") == 1 and "never played" in r.stderr and
+          c.get("input.eventsApplied") == 1, f"{c} {r.stderr}")
+    for bad_events, expected in (([ev(0, "key_down", key="NoSuchKey")], "unknown key"),
+                                 ([ev(0, "teleport")], "unknown type"),
+                                 ([{"type": "key_down", "key": "A"}], "missing field \"frame\"")):
+        r, t, c = play(bad_events, 1)
+        check(f"a script with {expected} exits 3 and names the problem",
+              r.returncode == EXIT_INPUT_FILE and expected in r.stderr and "events[0]" in r.stderr, f"exit {r.returncode}: {r.stderr}")
+    r = run("--frames", "2", "--fixed-dt", "0.01", "--input-trace", str(blocker / "t.json"))
+    check("an unwritable --input-trace path exits 1", r.returncode == 1 and "input trace" in r.stderr, f"exit {r.returncode}: {r.stderr}")
+    r = run("--frames", "2", "--fixed-dt", "0.01", "--input-trace", "user://traces/t.json", "--user-dir", str(tmp / "trace_user"))
+    check("--input-trace accepts a user:// path", r.returncode == EXIT_OK and (tmp / "trace_user" / "traces" / "t.json").is_file(),
+          r.stderr)
+
+    r = run("--frames", "2", "--fixed-dt", "0.01", "--relative-mouse", "--stats", str(stats_path))
+    check("--relative-mouse is accepted and its result is recorded in the stats",
+          r.returncode == EXIT_OK and isinstance(json.loads(stats_path.read_text())["run"].get("relativeMouse"), bool), r.stderr)
 
     # default user folder: %APPDATA%\Stokbrot\<project name or "player">, with an unsafe name made safe
     appdata = tmp / "appdata"
@@ -379,7 +525,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
         flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
-        "--set", "--user-dir", "--save-config", "--fixed-dt")))
+        "--set", "--user-dir", "--save-config", "--fixed-dt", "--input-trace", "--relative-mouse")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

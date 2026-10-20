@@ -5,7 +5,6 @@
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_clock.hpp"
 #include "stok/core/frame_stats.hpp"
-#include "stok/core/input_script.hpp"
 #include "stok/core/jobs.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/memory.hpp"
@@ -13,8 +12,12 @@
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/platform/input.hpp"
+#include "stok/platform/input_script.hpp"
+#include "stok/platform/input_trace.hpp"
 #include "stok/platform/window.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -288,15 +291,32 @@ int main(int argc, char **argv) {
     jobs.emplace(static_cast<uint32_t>(std::get<int64_t>(cvars.info("jobs.threads")->value)));
     stok::bindJobSystemToCVars(*jobs, cvars);
 
+    std::optional<stok::InputScript> script;
     if (options.inputScript) {
         std::string error;
         const std::optional<fs::path> scriptPath = realPath(*options.inputScript, false, &error);
-        const auto script = scriptPath ? stok::InputScript::load(*scriptPath, &error) : std::nullopt;
+        script = scriptPath ? stok::InputScript::load(*scriptPath, &error) : std::nullopt;
         if (!script) {
             STOK_LOG_ERROR(Player, "{}", error);
             return finish(EXIT_INPUT_FILE);
         }
         stats.setCounter("inputEvents", static_cast<int64_t>(script->eventCount()));
+    }
+
+    // the input state, with its gamepad dead zones following the cvars (also while the game runs)
+    stok::InputState input;
+    {
+        auto applyDeadzones = [&] {
+            input.setGamepadDeadzones(static_cast<float>(std::get<double>(cvars.info("input.gamepad_deadzone")->value)),
+                                      static_cast<float>(std::get<double>(cvars.info("input.trigger_deadzone")->value)));
+        };
+        applyDeadzones();
+        cvars.onChange("input.gamepad_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
+        cvars.onChange("input.trigger_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
+    }
+    std::optional<stok::InputTrace> inputTrace;
+    if (options.inputTrace) {
+        inputTrace.emplace();
     }
 
     if (options.screenshot) {
@@ -321,6 +341,11 @@ int main(int argc, char **argv) {
         }
         stats.setRunValue("videoDriver", window->videoDriver());
     }
+    if (options.relativeMouse) {
+        const bool on = window->setRelativeMouseMode(true);
+        stats.setRunValue("relativeMouse", on);
+        STOK_LOG_INFO(Player, "relative mouse mode {}", on ? "on: the pointer is captured, motion is raw" : "refused by the video driver");
+    }
 
     stok::FrameClock clock({.tickRate = static_cast<int>(intCVar("sim.tick_rate")),
                             .maxFrameNanoseconds = intCVar("sim.max_frame_time_ms") * 1'000'000});
@@ -335,8 +360,10 @@ int main(int argc, char **argv) {
     int64_t renderedFrames = 0; // frames that simulated and drew; --frames counts these
     int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
     auto lastFrameTime = Clock::now();
+    const auto loopStart = lastFrameTime;
     while (!g_interrupted && (!options.frames || renderedFrames < *options.frames)) {
-        stok::Window::pollEvents();
+        // A scripted run ignores the real devices (the script is the only input), a normal run feeds them in.
+        stok::Window::pollEvents(script ? nullptr : &input);
         const stok::WindowState &windowState = window->state();
         if (windowState.closeRequested) {
             STOK_LOG_INFO(Player, "the window was closed");
@@ -358,18 +385,34 @@ int main(int argc, char **argv) {
         lastFrameTime = frameStart;
 
         frameArena->reset(); // everything allocated from the arena last frame is gone now
+        if (script) { // the scripted events of this frame happen before its ticks, in file order
+            for (const stok::ScriptedEvent &scripted : script->eventsFor(renderedFrames)) {
+                input.apply(scripted.event);
+            }
+        }
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
         {
             STOK_PROFILE_ZONE("frame");
             for (int tick = 0; tick < step.ticks; ++tick) {
                 STOK_PROFILE_ZONE("tick");
+                // Only the first tick after an edge sees it (later ticks of the frame see none), and an edge
+                // that happens in a frame without a tick waits for the next frame's first tick.
+                const stok::TickInput edges = input.consumeForTick();
+                if (inputTrace) {
+                    inputTrace->recordTick(edges);
+                }
                 // fixed-step simulation goes here: physics, gameplay, scripts (Phases 4 and 7)
             }
             {
                 STOK_PROFILE_ZONE("present");
-                // presentation goes here, drawing with step.alpha (Phase 2): animation, camera, render
+                // presentation goes here, drawing with step.alpha (Phase 2): animation, camera (reads the mouse
+                // motion once per frame, never inside a tick), render
             }
         }
+        if (inputTrace) {
+            inputTrace->recordFrame(renderedFrames, input);
+        }
+        input.endFrame(); // pressed/released and the mouse motion belong to this frame only
         STOK_PROFILE_FRAME();
         stats.addFrame(std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count());
         ++renderedFrames;
@@ -382,13 +425,37 @@ int main(int argc, char **argv) {
         }
     }
 
+    // For checking the timing by hand: in a real-time run the simulated time must follow the wall clock of the loop
+    // (it lags by the last frame's sleep), and ticks must be exactly floor(simulated seconds x tick rate).
+    const int64_t loopWallNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - loopStart).count();
     const stok::FrameClock::Totals &simulated = clock.totals();
+    stats.setCounter("sim.wallNanoseconds", loopWallNanoseconds);
+    stats.setCounter("sim.simulatedNanoseconds", simulated.simulatedNanoseconds);
     stats.setCounter("sim.frames", renderedFrames);
     stats.setCounter("sim.ticks", simulated.ticks);
     stats.setCounter("sim.clampedFrames", simulated.clampedFrames);
     stats.setCounter("sim.skippedFrames", skippedFrames);
     stats.setCounter("sim.tickRate", clock.tickRate());
     stats.setRunValue("fps", clock.framesPerSecond());
+    stats.setCounter("input.eventsApplied", input.eventsApplied());
+    stats.setCounter("input.gamepads", input.connectedGamepads());
+    if (script) {
+        const int64_t unplayed = std::count_if(script->events().begin(), script->events().end(),
+                                               [&](const stok::ScriptedEvent &e) { return e.frame >= renderedFrames; });
+        stats.setCounter("input.scriptEventsUnplayed", unplayed);
+        if (unplayed > 0) {
+            STOK_LOG_WARN(Player, "{} scripted input event(s) were never played: the run ended after {} frame(s)", unplayed,
+                          renderedFrames);
+        }
+    }
+    if (inputTrace) {
+        std::string error;
+        const std::optional<fs::path> tracePath = realPath(*options.inputTrace, true, &error);
+        if (!tracePath || !inputTrace->writeJson(*tracePath, &error)) {
+            STOK_LOG_ERROR(Player, "cannot write the input trace: {}", error);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+    }
     std::printf("stok_player: ran %lld frame(s), %lld tick(s) at %d Hz\n", static_cast<long long>(renderedFrames),
                 static_cast<long long>(simulated.ticks), clock.tickRate());
 

@@ -10,6 +10,7 @@ rules or the task list; those each live in one place:
 | What each phase is and why | `docs/engine_roadmap_v2.pdf` (read the matching chapter before each phase) |
 | The machine the agent works on | [`docs/ENVIRONMENT.md`](ENVIRONMENT.md) |
 | Decisions made along the way | `docs/decisions/NNN-title.md` |
+| Checks only a human can do (Tracy viewer, timing, raw mouse, ...) | [`docs/HUMAN_CHECKS.md`](HUMAN_CHECKS.md) |
 
 ## Contents
 1. [Workflow](#1-workflow)

@@ -10,11 +10,15 @@ add_executable(stok_tests
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
     core/handle_tests.cpp
+    core/input_script_tests.cpp
+    core/input_tests.cpp
+    core/input_trace_tests.cpp
     core/jobs_tests.cpp
     core/log_tests.cpp
     core/memory_tests.cpp
     core/project_tests.cpp
     core/vfs_tests.cpp
+    core/window_input_tests.cpp
     core/window_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)

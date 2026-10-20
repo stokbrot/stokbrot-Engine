@@ -1,0 +1,5 @@
+# 012 — Input: one event type, per-frame and per-tick views, physical keys, scripts replace devices
+
+Decision: every device change is an `InputEvent` applied by `InputState::apply()` (SDL and scripts share it); the state has a per-frame view and a separate latched per-tick edge view; keys are physical (scancode) keys named by one list shared with the SDL table; a scripted run ignores the real devices; `InputScript` moved from `core` to `platform`.
+Why: a script that goes through the same `apply()` proves the code a real run uses; a tick must see a press that began and ended between two ticks, which per-frame flags cannot express; the script needs key names, so keeping it in `core` would make `core` depend on `platform`.
+Consequence: gameplay decides "was pressed" only from the tick view; a headless test can describe input as JSON and read the result from the trace; relative mouse mode and real mouse feel are not switched on or judged until there is gameplay (a 🧑 check); the first gamepad test uses SDL's virtual joystick, real hardware is also a 🧑 check.

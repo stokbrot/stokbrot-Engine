@@ -13,12 +13,14 @@ namespace stok::player {
 struct CommandLine {
     bool help = false;
     bool headless = false;
+    bool relativeMouse = false; // capture the pointer and read raw motion (for checking mouse input by hand)
     std::optional<int64_t> frames; // run exactly this many frames; unset = until Ctrl+C
     uint64_t seed = 0;
     std::optional<double> fixedDt; // seconds per frame instead of the real clock: deterministic, no sleeping
     std::optional<std::filesystem::path> screenshot;
     std::optional<std::filesystem::path> stats;
     std::optional<std::filesystem::path> inputScript;
+    std::optional<std::filesystem::path> inputTrace; // per-frame input state as JSON (for tests and debugging)
     std::optional<std::filesystem::path> project; // a .stokproj file or a folder containing one
     std::optional<std::filesystem::path> logFile;
     std::optional<stok::LogLevel> logLevel; // applies to every log category

@@ -39,8 +39,46 @@ Acceptance: files exist; AGENTS.md links to them. Human check: read and adjust.
 **1.5 Handle pool template.** ✅ done 2026-10-20 Generational handles. Acceptance: stale-handle tests, reuse tests, thread-safety documented.
 **1.6 Job system.** ✅ done 2026-10-20 (TSan part: 🧑/CI, see decision 007) Thread pool, `parallel_for`, counters, single-thread fallback cvar. Acceptance: 1M-item sum correct; TSan clean; speedup measured and reported honestly. Struggle: races, deadlock on wait inside jobs.
 **1.7 SDL3 platform layer and main loop.** ✅ done 2026-10-20 (🧑 pending: resize/minimize on a real display) Window, events, fixed-step loop with interpolation factor, clamped frame time, minimize handling. Acceptance: headless-compatible mode (dummy video driver) runs; test that N frames at fixed dt produce exactly the expected tick count.
-**1.8 Input device layer.** Keyboard/mouse/gamepad state, relative mouse mode, per-frame mouse delta, pressed/released edges kept until consumed by a fixed step. Acceptance: input-script playback test produces expected state sequence. 🧑 later: real mouse feel.
+**1.8 Input device layer.** ✅ done 2026-10-20 (🧑 pending: real mouse feel, a real gamepad) Keyboard/mouse/gamepad state, relative mouse mode, per-frame mouse delta, pressed/released edges kept until consumed by a fixed step. Acceptance: input-script playback test produces expected state sequence. 🧑 later: real mouse feel.
 **1.9 Tracy integration.** ✅ done 2026-10-20 Zones, frame marks, optional build flag. Acceptance: builds with and without Tracy; stats JSON still produced.
+
+#### Phase 1 report (finished 2026-10-20)
+
+All of 1.1–1.9 pass their acceptance commands, run again on the final tree. Full suite: `ctest --preset dev` 195 tests, `debug` (ASan) 195,
+`release` 193 (two assert-only cases are compiled out); `python tools/check_deps.py` clean. Order was 1.1, **1.9**, 1.2 ... 1.8 (Tracy early so
+every later system has zones, decision 007). Acceptance evidence: 1.1 a failing `STOK_ASSERT`/`STOK_VERIFY` logs `file(line)` and exits 3;
+1.2 layering project.cfg < user.cfg < `--set` seen end to end; 1.3 `..`, `nul`, `a.`, backslashes, unwritable mounts all refused;
+1.4 a 1000-frame arena/pool simulation makes 0 heap allocations (per-thread counter, with negative controls); 1.5 randomized 200,000-step model
+test; 1.6 17 job tests + benchmark 8.2x (release) / 9.0x (dev) on 12 hardware threads for the heavy workload, 5.2x for the light one; 1.7 600 frames of
+1/60 s = exactly 600 ticks, and in real time 205 ticks = floor(3.418 s x 60); 1.8 scripted playback gives the exact expected per-frame and per-tick
+sequence (press and release between two ticks is seen by the next tick); 1.9 `run.tracy` true in `dev`, false in `release`, no DLL there.
+
+**Deviations from the plan (and why)**
+- **Tracy is OFF in the `debug` (ASan) preset** (plan: on in debug and dev). With the Tracy client loaded, text still buffered in stdout was
+  occasionally lost at process exit (about 2% of runs in `dev`, 30% under ASan). Workaround: the player flushes stdout itself before exiting;
+  ASan builds do not link Tracy. Root cause not found (decision 008).
+- **`--user-config PATH` became `--user-dir PATH`** (the folder behind `user://`; the user config is always `user://user.cfg`), once the VFS existed (decision 010).
+- **cvar name `jobs.single_threaded`** (plan: `jobs.singleThreaded`): cvar names are lowercase with dots and underscores.
+- **`InputScript` moved from `core` to `platform`** and grew from "count the events" to a validated schema v1 (decision 012): it needs the key names, and `core` must not depend on `platform`.
+- **`Project::resolve()` was not unified with the VFS** (plan: one shared path check). It stays for the project loader; `project://` through the VFS is the stricter way for everything else.
+- **No default log file** (plan: `user://logs`): logs go to the console unless `--log PATH` (a real path or `user://...`) is given.
+- **`batchSize` of `parallelFor` is a hint**, not a minimum (enkiTS may split ranges smaller); only "disjoint and covering" is promised.
+- **Added beyond the plan, for verification by hand:** `--fixed-dt`, `--input-trace`, `--relative-mouse`, the counters `sim.wallNanoseconds` and `sim.simulatedNanoseconds`, `docs/HUMAN_CHECKS.md`.
+- **`app.frame_sleep_ms` (1 ms)** is a stand-in for vsync in real-time runs; remove it when the renderer paces the loop (Phase 2).
+
+**Decisions** (docs/decisions/): 007 phase order + logging design + TSan deferral, 008 Tracy (public dependency, on-demand, off in release/debug), 009 cvar layers,
+010 VFS strict paths and `--user-dir`, 011 integer fixed-step clock and event-driven window state, 012 input layer. Smaller ones, in the docs: test case names must
+not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a message; one `STOK_PROFILE_ZONE` per scope.
+
+**Known issues / open items**
+- **ThreadSanitizer was never run** (MSVC has none): the 1.6 "TSan clean" criterion is open. Needs a Linux CI job or a clang build on Linux/WSL.
+- **🧑 Not verified on real hardware:** a real display (resize, minimize, focus), raw mouse feel and absence of acceleration, a real gamepad, the Tracy viewer. Steps: `docs/HUMAN_CHECKS.md`.
+- The `hello_triangle` sample still compiles with 8 `/W4` warnings (it is exempt from `/WX`) and is not part of the engine.
+- IDE IntelliSense reports false errors (`std::format` missing, unknown macros): it does not use the CMake build settings. The compiler is the authority; pointing the IDE at `build/<preset>/compile_commands.json` fixes it.
+- Frame-time stats are near zero because the frame body is empty until real systems exist; `run.fps` then only reflects the sleep.
+- Running the player with `--project` creates `<project>/.cache/` (ignored by git).
+- No minidumps yet (`installCrashHandler` only logs); that is Task 12.3.
+- The test suite is slow to start: every doctest case is its own process (about 0.25 s each); the `release`/`debug`/`dev` full runs take several minutes each, so run them in the background.
 
 ### Phase 2: Vulkan bring-up and first renderer
 

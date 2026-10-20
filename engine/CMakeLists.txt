@@ -10,13 +10,16 @@ add_library(stok_engine STATIC
     src/core/cvar.cpp
     src/core/frame_clock.cpp
     src/core/frame_stats.cpp
-    src/core/input_script.cpp
     src/core/jobs.cpp
     src/core/log.cpp
     src/core/memory.cpp
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp
+    src/platform/input.cpp
+    src/platform/input_script.cpp
+    src/platform/input_trace.cpp
+    src/platform/sdl_input.cpp
     src/platform/window.cpp)
 add_library(stok::engine ALIAS stok_engine)
 

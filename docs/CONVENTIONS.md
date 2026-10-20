@@ -91,6 +91,14 @@ that must look smooth at any frame rate (camera, animation blending, rendered po
 the last two simulation states. Mouse look is applied once per rendered frame, not in a tick, or aiming feels laggy at high frame rates. A
 test of time-dependent code uses `FrameClock` with integer nanoseconds, or `player --fixed-dt`, never the wall clock.
 
+## Input
+
+Read devices through `InputState`, never from SDL or the OS. Camera and UI use the **per-frame** view (`down`, `pressed`, mouse motion);
+anything that changes the simulation uses the **tick** view (`consumeForTick()`), because a press that began and ended between two ticks must
+still happen once. Treat the tick view as the only place a gameplay "button was pressed" is decided, and never poll `down()` alone to detect
+a press inside a tick. Bind to physical keys (`Key::W`), not characters. Test input handling by playing a script and reading the trace
+(`player --input-script ... --input-trace ...`), not by pushing keys by hand.
+
 ## Jobs and threads
 
 Parallel work goes through `stok::JobSystem` (`parallelFor`, `JobGroup`), never through ad-hoc `std::thread`s. Write the loop body so

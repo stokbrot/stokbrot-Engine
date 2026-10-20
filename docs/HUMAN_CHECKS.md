@@ -1,0 +1,98 @@
+# Checks only a human can do
+
+The 🧑 items of the task list, with exact steps. Run them from the repository folder in a VS 2022 developer shell. Everything
+here uses the `dev` build (`cmake --preset dev && cmake --build --preset dev`); the `release` and `debug` builds have no Tracy.
+
+## 1. Look at the Tracy trace (Task 1.9)
+
+The Tracy *client* is built into the `dev` programs; the *viewer* is a separate program that is not installed here.
+
+1. Download `windows-0.14.1.zip` from https://github.com/wolfpld/tracy/releases/tag/v0.14.1 (the viewer version must match the
+   client: 0.14.1) and unzip it anywhere, for example `C:\Tools\tracy`. The zip holds the profiler GUI and some command-line
+   tools (not unpacked or run for this document: open the zip to see the exact names). `tracy.pdf` in the same release is the manual.
+   (Alternative: `tracy[gui-tools]` in vcpkg builds the viewer from source; it pulls in about a dozen more libraries.)
+2. Start the viewer first. The client runs in *on-demand* mode: it only records while a viewer is connected, so the program must be
+   running when you connect (starting the viewer first and then the program also works: pick `stok_player.exe` in the list, or type
+   `127.0.0.1` and press Connect).
+3. Start something that runs long enough:
+   - the player, which draws nothing yet but has a frame loop: `build\dev\bin\stok_player.exe --project projects\sandbox`
+     (close its window when done). You should see a `frame` zone per frame with `tick` and `present` inside, `Window::pollEvents`,
+     and a frame marker every iteration.
+   - the job system on all cores: `build\dev\bin\stok_jobs_benchmark.exe --items 1000000 --repeat 200`. The timeline shows one row per
+     thread with many `job batch` zones side by side while a `benchmark run` zone is open on the main thread: that is "parallelFor over a
+     million items uses all cores, and Tracy shows it".
+4. In the viewer: the frame-time graph at the top shows the frame marks, the timeline below has one row per thread with the zones, and
+   there is a statistics view with the time spent per zone (menu names vary a little between versions; see the manual).
+
+## 2. Verify the timing (Task 1.7)
+
+*Exactness* is proven by tests (the integer clock gives exactly `floor(simulated seconds x rate)` ticks, checked over a million frames
+and with random frame times). To see it with your own eyes in a real run, let the player report its own loop time:
+
+```
+build\dev\bin\stok_player.exe --headless --frames 300 --set app.frame_sleep_ms=10 --stats timing.json
+```
+Open `timing.json`; in `counters`:
+
+- `sim.wallNanoseconds`: how long the loop really took (without start-up and shutdown, which cost about 0.8 s on this machine and are NOT part of it).
+- `sim.simulatedNanoseconds`: the time the simulation advanced. It must be at most the wall time and trail it by about one frame
+  (the last frame's sleep). Measured here: wall 3434.5 ms, simulated 3418.4 ms.
+- `sim.ticks`: must equal `floor(sim.simulatedNanoseconds x sim.tickRate / 1e9)` exactly (measured: 205 = floor(3.4184 s x 60)).
+
+Drop `--headless` to run the same loop with a real window (leave it focused: a window that is minimized or unfocused sleeps and
+does not count frames, `sim.skippedFrames` shows how often). In Tracy the `tick` zones should sit at a steady 16.67 ms spacing.
+Dragging the window (a long stall) must NOT make a burst of ticks: a frame longer than `sim.max_frame_time_ms` (250) is clamped, so at
+most 15 ticks follow; `sim.clampedFrames` counts them.
+
+Deterministic variant (no sleeping, no real time): `--fixed-dt 0.016666667 --frames 600` gives exactly 600 ticks.
+
+## 3. Verify raw mouse input (Task 1.8)
+
+The device layer reads raw motion in relative mouse mode; nothing in the engine uses it yet, so check it with the input trace:
+
+```
+build\dev\bin\stok_player.exe --relative-mouse --set app.frame_sleep_ms=10 --frames 1500 --input-trace mouse.json --stats mouse_stats.json
+```
+This opens a real window (about 15-25 s), hides and captures the pointer, and writes the motion of every frame. Keep the window focused
+(unfocused frames are skipped and do not count). Alt+F4 closes it early. `mouse_stats.json` has `run.relativeMouse: true` if the video driver accepted
+relative mode. Then summarize (PowerShell):
+
+```
+$t = Get-Content mouse.json -Raw | ConvertFrom-Json
+"frames {0}, frames with motion {1}, total dx {2}, total dy {3}, largest single-frame dx {4}" -f $t.frames.Count,
+  @($t.frames | Where-Object { $_.mouse.dx -ne 0 -or $_.mouse.dy -ne 0 }).Count,
+  ($t.frames.mouse.dx | Measure-Object -Sum).Sum, ($t.frames.mouse.dy | Measure-Object -Sum).Sum,
+  ($t.frames.mouse.dx | Measure-Object -Maximum).Maximum
+```
+**The test that proves "no OS acceleration":** move the mouse exactly one inch (2.54 cm, use a ruler) to the right and stop, once *slowly* (about
+2 s) and once *fast* (a flick). Repeat with `--relative-mouse` and look at the total `dx`:
+
+- Raw input: both runs should give nearly the same total, however fast you moved, and the total should be close to your mouse's DPI
+  (about 800 counts per inch for an 800 DPI mouse, 1600 for a 1600 DPI one). This is what to expect from raw motion and what the
+  SDL headers promise (relative motion is unscaled unless `SDL_MOUSE_RELATIVE_SYSTEM_SCALE` is set); it has NOT been measured on a real
+  mouse yet (that is this check), so if the two totals differ a lot, that is a finding to report.
+- With OS pointer acceleration the fast move would give a much larger total than the slow one. You can see that effect by running the
+  same experiment WITHOUT `--relative-mouse` (the trace then holds ordinary, accelerated pointer deltas), with "Enhance pointer
+  precision" switched on in Windows mouse settings.
+
+Also check: horizontal motion to the right is positive `dx`, down is positive `dy`; the wheel gives `wheelY` positive when scrolled away from you;
+buttons appear in `down`/`pressed`/`released`.
+
+## 4. Window behaviour on your display (Task 1.7)
+
+`build\dev\bin\stok_player.exe --project projects\sandbox`: the window opens (1280x720, title with the project name); resize it (nothing visible
+changes yet, there is no renderer; the window state is covered by tests); minimize it and wait: the loop sleeps
+(`app.background_sleep_ms`) and the CPU use drops to near zero; restore it: no burst of ticks; close it with the X button: the player prints
+its summary and exits with code 0.
+
+## 5. Gamepad (Task 1.8)
+
+Plug in a gamepad and run `build\dev\bin\stok_player.exe --frames 1500 --set app.frame_sleep_ms=10 --input-trace pad.json`; move the
+sticks and press buttons. In `pad.json` look at `gamepads[0]`: sticks go from -1 to 1 with right and **up** positive, the dead zone
+(`input.gamepad_deadzone`, default 0.15) makes small deflections read exactly 0, triggers go from 0 to 1. The log shows
+`gamepad 0 connected: <name>` when you plug it in. (Tested without hardware through an SDL virtual gamepad only.)
+
+## 6. Things that need other machines or tools
+
+- **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.
+- **Other GPUs and drivers**, RenderDoc: Phase 2.
