@@ -15,6 +15,17 @@ option(STOK_BUILD_SAMPLES "Build samples/ (hello_triangle)" ON)
 include(cmake/StokTargetDefaults.cmake)
 include(cmake/StokShaders.cmake)
 
+# architecture guardrails (tools/check_deps.py): `cmake --build <dir> --target check_deps` or ctest
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+enable_testing()
+set(STOK_CHECK_DEPS ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/check_deps.py)
+add_custom_target(check_deps
+    COMMAND ${STOK_CHECK_DEPS} --root ${CMAKE_SOURCE_DIR}
+    COMMENT "Checking dependency direction and public/private headers"
+    VERBATIM)
+add_test(NAME check_deps COMMAND ${STOK_CHECK_DEPS} --root ${CMAKE_SOURCE_DIR})
+add_test(NAME check_deps_self_test COMMAND ${STOK_CHECK_DEPS} --self-test)
+
 add_subdirectory(engine)
 add_subdirectory(editor)
 add_subdirectory(player)

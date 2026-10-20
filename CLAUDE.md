@@ -48,6 +48,9 @@ cmake --preset release && cmake --build --preset release
 build\dev\bin\stok_player.exe                           # all exes land in build/<preset>/bin
 ```
 
+Architecture guardrails: `cmake --build build/dev --target check_deps` (also `ctest --test-dir build/dev`) fails on
+forbidden #includes; run it after touching includes or adding a module (table in tools/check_deps.py).
+
 Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmake): /W4 /WX,
 /permissive-, /Zc:__cplusplus, /utf-8, optional ASan. Never apply it to third-party code.
 

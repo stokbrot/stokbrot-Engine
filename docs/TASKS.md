@@ -14,7 +14,7 @@ Acceptance: `cmake --preset dev && cmake --build --preset dev` succeeds; four ta
 Goal: custom CMake step compiles every top-level `.slang` to `.spv` with `slangc`; errors fail the build.
 Acceptance: a broken shader fails the build with the compiler message; a good one produces `.spv`.
 
-**0.4 Architecture guardrails**
+**0.4 Architecture guardrails** ✅ done 2026-10-20
 Goal: CMake only exposes `engine/include` publicly; a script (`tools/check_deps.py`) fails if a header violates the dependency direction or if projects include private headers. Add `-Werror` for own code.
 Acceptance: introducing a forbidden include makes the check fail (demonstrate and revert).
 
