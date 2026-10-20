@@ -9,6 +9,7 @@ Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`
 | [nlohmann/json](https://github.com/nlohmann/json) | 3.12.0 | MIT | engine (private): stats, input scripts, project files; tests | yes |
 | [spdlog](https://github.com/gabime/spdlog) | 1.17.0 | MIT | engine (private): logging backend | yes |
 | [{fmt}](https://github.com/fmtlib/fmt) | 12.2.0 | MIT (fmt license) | spdlog dependency | yes |
+| [Tracy](https://github.com/wolfpld/tracy) (client) | 0.14.1 | BSD 3-clause | engine (public, optional `STOK_TRACY`): profiling zones | development builds only (off in `release`) |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | tests only | no |
 | [GLFW](https://www.glfw.org/) | 3.5.1 | zlib/libpng-style license | `samples/hello_triangle` only | no |
 | [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | `samples/hello_triangle` only | no |

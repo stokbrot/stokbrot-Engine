@@ -1,5 +1,6 @@
 #include "stok/core/project.hpp"
 
+#include "stok/core/profile.hpp"
 #include "stok/core/version.hpp"
 
 #include <nlohmann/json.hpp>
@@ -73,6 +74,7 @@ ProjectLoadResult failure(const std::filesystem::path &file, const std::string &
 } // namespace
 
 ProjectLoadResult Project::load(const std::filesystem::path &fileOrFolder) {
+    STOK_PROFILE_ZONE("Project::load");
     std::error_code ec;
     std::filesystem::path file = fileOrFolder;
 

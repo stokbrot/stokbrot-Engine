@@ -42,6 +42,9 @@ with tempfile.TemporaryDirectory() as tmp:
           stats.get("run", {}).get("headless") is True and stats["run"].get("exitCode") == 0
           and stats["run"].get("framesRequested") == 10, stats.get("run"))
 
+    check("stats: run.tracy is a boolean (profiler compiled in or not)",
+          isinstance(stats.get("run", {}).get("tracy"), bool), stats.get("run"))
+
     # seed
     r = run("--frames", "1", "--seed", "42", "--stats", str(stats_path))
     check("--seed 42 is recorded", r.returncode == EXIT_OK and

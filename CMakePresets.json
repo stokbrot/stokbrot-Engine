@@ -40,7 +40,8 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "STOK_BUILD_SAMPLES": "OFF"
+        "STOK_BUILD_SAMPLES": "OFF",
+        "STOK_TRACY": "OFF"
       }
     }
   ],

@@ -40,7 +40,7 @@ Acceptance: files exist; AGENTS.md links to them. Human check: read and adjust.
 **1.6 Job system.** Thread pool, `parallel_for`, counters, single-thread fallback cvar. Acceptance: 1M-item sum correct; TSan clean; speedup measured and reported honestly. Struggle: races, deadlock on wait inside jobs.
 **1.7 SDL3 platform layer and main loop.** Window, events, fixed-step loop with interpolation factor, clamped frame time, minimize handling. Acceptance: headless-compatible mode (dummy video driver) runs; test that N frames at fixed dt produce exactly the expected tick count.
 **1.8 Input device layer.** Keyboard/mouse/gamepad state, relative mouse mode, per-frame mouse delta, pressed/released edges kept until consumed by a fixed step. Acceptance: input-script playback test produces expected state sequence. 🧑 later: real mouse feel.
-**1.9 Tracy integration.** Zones, frame marks, optional build flag. Acceptance: builds with and without Tracy; stats JSON still produced.
+**1.9 Tracy integration.** ✅ done 2026-10-20 Zones, frame marks, optional build flag. Acceptance: builds with and without Tracy; stats JSON still produced.
 
 ### Phase 2: Vulkan bring-up and first renderer
 

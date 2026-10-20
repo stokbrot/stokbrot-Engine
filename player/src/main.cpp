@@ -5,6 +5,7 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
 #include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 
@@ -54,6 +55,7 @@ int main(int argc, char **argv) {
     stok::FrameStats stats;
     stats.setRunValue("headless", options.headless);
     stats.setRunValue("seed", static_cast<int64_t>(options.seed));
+    stats.setRunValue("tracy", stok::PROFILER_ENABLED);
     if (options.frames) {
         stats.setRunValue("framesRequested", *options.frames);
     }
@@ -109,7 +111,11 @@ int main(int argc, char **argv) {
     using Clock = std::chrono::steady_clock;
     for (int64_t frame = 0; (!options.frames || frame < *options.frames) && !g_interrupted; ++frame) {
         const auto start = Clock::now();
-        // (frame work goes here)
+        {
+            STOK_PROFILE_ZONE("frame");
+            // (frame work goes here)
+        }
+        STOK_PROFILE_FRAME();
         const std::chrono::duration<double, std::milli> elapsed = Clock::now() - start;
         stats.addFrame(elapsed.count());
     }

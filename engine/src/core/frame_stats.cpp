@@ -1,5 +1,6 @@
 #include "stok/core/frame_stats.hpp"
 
+#include "stok/core/profile.hpp"
 #include "stok/core/version.hpp"
 
 #include <nlohmann/json.hpp>
@@ -42,6 +43,7 @@ FrameStats::Summary FrameStats::summary() const {
 }
 
 bool FrameStats::writeJson(const std::filesystem::path &path, std::string *error) const {
+    STOK_PROFILE_ZONE("FrameStats::writeJson");
     auto fail = [&](const std::string &message) {
         if (error) {
             *error = message;

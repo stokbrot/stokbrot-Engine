@@ -70,8 +70,9 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
 
 - Player exit codes and the stats JSON schema are public contracts for scripts and tests: see ARCHITECTURE.md.
   Changing them means updating `tests/player_smoke.py` in the same change.
-- Every new system gets a log category, a stats entry and Tracy zones (CLAUDE.md rule 9). Logging exists since
-  Task 1.1; Tracy arrives in Task 1.9 (done right after 1.1, decision 007), so until then say so in the task report.
+- Every new system gets a log category, a stats entry and Tracy zones (CLAUDE.md rule 9): `STOK_DEFINE_LOG_CATEGORY`,
+  a counter or value in the stats file, and `STOK_PROFILE_ZONE("Class::function")` at the top of each hot or
+  I/O-heavy entry point (never include Tracy directly; use `stok/core/profile.hpp`).
 
 ## File formats
 

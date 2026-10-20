@@ -1,5 +1,7 @@
 #include "stok/core/input_script.hpp"
 
+#include "stok/core/profile.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <fstream>
@@ -8,6 +10,7 @@ namespace stok {
 
 std::optional<InputScript> InputScript::load(const std::filesystem::path &path,
                                              std::string *error) {
+    STOK_PROFILE_ZONE("InputScript::load");
     auto fail = [&](const std::string &message) -> std::optional<InputScript> {
         if (error) {
             *error = path.string() + ": " + message;

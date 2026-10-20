@@ -19,6 +19,14 @@ target_include_directories(stok_engine
 # JSON and the logging backend are implementation details: no public header includes them
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog)
 
+# Tracy is PUBLIC on purpose: STOK_PROFILE_ZONE expands in the caller's code (stok/core/profile.hpp).
+# Linking Tracy::TracyClient is what enables it (the target defines TRACY_ENABLE); OFF = not linked.
+if(STOK_TRACY)
+    find_package(Tracy CONFIG REQUIRED GLOBAL) # GLOBAL: player, editor, tests use the target through us
+    target_link_libraries(stok_engine PUBLIC Tracy::TracyClient)
+    target_compile_definitions(stok_engine PUBLIC STOK_TRACY=1)
+endif()
+
 target_compile_definitions(stok_engine PRIVATE
     STOK_VERSION_STRING="${PROJECT_VERSION}")
 

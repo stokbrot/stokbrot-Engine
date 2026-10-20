@@ -10,6 +10,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(STOK_ASAN "Build own targets with AddressSanitizer" OFF)
+option(STOK_TRACY "Link the Tracy profiler client (STOK_PROFILE_ZONE becomes real)" ON)
 option(STOK_BUILD_SAMPLES "Build samples/ (hello_triangle)" ON)
 
 include(cmake/StokTargetDefaults.cmake)

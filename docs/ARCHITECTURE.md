@@ -31,7 +31,7 @@ Not there yet (created by their tasks): `engine_assets/`, `templates/`, `tests/g
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog (both PRIVATE) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog (PRIVATE); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_cooker` | executable | `stok::engine` | |
@@ -57,9 +57,9 @@ that include anything but `stok/...` headers. A new module directory is an error
 
 | Preset | Build type | Purpose |
 |---|---|---|
-| `debug` | Debug + AddressSanitizer | bug hunting; copies the ASan runtime DLL next to each exe |
-| `dev` | RelWithDebInfo, `STOK_DEVELOPMENT=ON` | daily build; judge performance only here |
-| `release` | Release, samples off | what players get |
+| `debug` | Debug + AddressSanitizer, Tracy on | bug hunting; copies the ASan runtime DLL next to each exe |
+| `dev` | RelWithDebInfo, `STOK_DEVELOPMENT=ON`, Tracy on | daily build; judge performance only here |
+| `release` | Release, samples off, `STOK_TRACY=OFF` | what players get: no Tracy DLL, zones compile to nothing |
 
 Presets use Ninja + MSVC + the VS-bundled vcpkg (`$VCPKG_ROOT`), so run them from a VS 2022 developer shell
 (decision 004). Output goes to `build/<preset>/bin/` (executables and `shaders/*.spv`). Commands:
@@ -100,6 +100,17 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
   Tests replace that with `setAssertHandler()`.
 - **Crashes:** `installCrashHandler()` logs the code and address of an unhandled exception and flushes. Minidumps are Task 12.3.
 - spdlog stays private: no public header includes it.
+
+## Profiling (`stok/core/profile.hpp`)
+
+`STOK_PROFILE_ZONE("name")` times the rest of the enclosing scope (one per scope, name must be a literal) and
+`STOK_PROFILE_FRAME()` marks a frame boundary. They are Tracy zones when the `STOK_TRACY` CMake option is ON (`debug`,
+`dev`) and compile to nothing when OFF (`release`, where the Tracy DLL is not even linked). Tracy runs in on-demand
+mode: it records only while a profiler is connected. The Tracy viewer is not installed here (docs/ENVIRONMENT.md);
+vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`,
+`FrameStats::writeJson` and the player's frame loop; every new system adds its own (CLAUDE.md rule 9).
+The stats file records `run.tracy` (true when the client is compiled in). `installCrashHandler()` chains to the
+handler that was installed before it (Tracy's), so both work.
 
 ## The player (observability harness)
 
