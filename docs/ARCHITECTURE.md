@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -25,7 +25,8 @@ tools/             check_deps.py (dependency check)
 docs/              this page, CONVENTIONS, ENVIRONMENT, TASKS, agent_task_pack, decisions/
 ```
 
-Not there yet (created by their tasks): `engine_assets/`, `templates/`, `tests/golden/`, `.cache/`, modules other than `core`.
+`engine_assets/` (engine-owned data: `config/engine.cfg`) is copied next to the executables by the build.
+Not there yet (created by their tasks): `templates/`, `tests/golden/`, `.cache/`, modules other than `core`.
 
 ## Targets and what links what
 
@@ -37,6 +38,7 @@ Not there yet (created by their tasks): `engine_assets/`, `templates/`, `tests/g
 | `stok_cooker` | executable | `stok::engine` | |
 | `stok_tests` | executable | `stok::engine`, doctest, nlohmann_json | one ctest entry per test case |
 | `stok_shaders` | custom target (ALL) | | compiles `shaders/*.slang` |
+| `stok_engine_assets` | custom target (ALL) | | copies `engine_assets/` to `build/<preset>/bin/engine_assets` |
 | `check_deps` | custom target | | runs `tools/check_deps.py` |
 | `hello_triangle` | executable (sample) | GLFW, GLM, Vulkan | off in the `release` preset |
 
@@ -57,7 +59,7 @@ that include anything but `stok/...` headers. A new module directory is an error
 
 | Preset | Build type | Purpose |
 |---|---|---|
-| `debug` | Debug + AddressSanitizer, Tracy on | bug hunting; copies the ASan runtime DLL next to each exe |
+| `debug` | Debug + AddressSanitizer, Tracy off | bug hunting; copies the ASan runtime DLL next to each exe |
 | `dev` | RelWithDebInfo, `STOK_DEVELOPMENT=ON`, Tracy on | daily build; judge performance only here |
 | `release` | Release, samples off, `STOK_TRACY=OFF` | what players get: no Tracy DLL, zones compile to nothing |
 
@@ -80,8 +82,8 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7) | doctest unit tests, one entry per test case |
-| `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level` |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25) | doctest unit tests, one entry per test case |
+| `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `--user-config`, `--save-config`) |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
 ## Logging, asserts and crashes (`stok/core/log.hpp`, `assert.hpp`, `crash.hpp`)
@@ -101,11 +103,37 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 - **Crashes:** `installCrashHandler()` logs the code and address of an unhandled exception and flushes. Minidumps are Task 12.3.
 - spdlog stays private: no public header includes it.
 
+## Console variables and config files (`stok/core/cvar.hpp`)
+
+A cvar is a named, typed setting (`bool`, `int64_t`, `double`, `std::string`) registered once and readable from any
+thread: `static auto vsync = CVarRegistry::global().add("r.vsync", true, "description", CVAR_SAVED);`, then `vsync.get()`.
+Names are lowercase and dot-separated (`r.vsync`, `input.mouse_sensitivity`); an invalid or duplicate name is a
+`STOK_VERIFY` failure. `CVAR_SAVED` cvars are written to the user config, `CVAR_READ_ONLY` ones reject runtime changes
+(config files may still set them), and an optional validator can reject values.
+
+**Layers**, lowest to highest priority; the effective value is the highest layer that has one:
+
+| Layer | Source |
+|---|---|
+| code default | the value passed to `add()` |
+| `Engine` | `engine_assets/config/engine.cfg` |
+| `Project` | `<project>/config/project.cfg` |
+| `User` | the file given with `player --user-config PATH` (the user:// folder arrives with the VFS, Task 1.3) |
+| `Runtime` | `--set name=value`, `--log-level`, `CVar::set()` |
+
+**Config file format:** one `name = value` per line; `#` starts a comment (not inside quotes); strings may be quoted with
+`\\ \" \n \t` escapes; bools accept `true/false/1/0/on/off/yes/no`; a UTF-8 BOM and CRLF are fine. Unknown names, wrong types and
+malformed lines are collected as `file:line: message` errors; loading continues, and the player logs each as a warning
+(a bad config never stops the game). `saveFile()` writes only `CVAR_SAVED` cvars whose value differs from what the
+engine and project layers give, so the user file contains only what the user changed; it is written via a temp file and rename.
+Change callbacks (`CVar::onChange`) fire only when the effective value changes and run without the registry lock.
+Built in: `log.level` (string, saved) sets the minimum level of every log category.
+
 ## Profiling (`stok/core/profile.hpp`)
 
 `STOK_PROFILE_ZONE("name")` times the rest of the enclosing scope (one per scope, name must be a literal) and
-`STOK_PROFILE_FRAME()` marks a frame boundary. They are Tracy zones when the `STOK_TRACY` CMake option is ON (`debug`,
-`dev`) and compile to nothing when OFF (`release`, where the Tracy DLL is not even linked). Tracy runs in on-demand
+`STOK_PROFILE_FRAME()` marks a frame boundary. They are Tracy zones when the `STOK_TRACY` CMake option is ON (`dev`)
+and compile to nothing when OFF (`debug`, `release`; the Tracy DLL is not even linked). Tracy runs in on-demand
 mode: it records only while a profiler is connected. The Tracy viewer is not installed here (docs/ENVIRONMENT.md);
 vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`, `InputScript::load`,
 `FrameStats::writeJson` and the player's frame loop; every new system adds its own (CLAUDE.md rule 9).
@@ -126,7 +154,10 @@ handler that was installed before it (Tracy's), so both work.
 | `--seed N` | recorded in the stats (nothing random exists yet) |
 | `--screenshot PATH` | exits with code 4 until the renderer exists (Task 2.4) |
 | `--log PATH` | also write the log to this file (exit code 1 if it cannot be created) |
-| `--log-level LEVEL` | minimum level for every category (default `info`) |
+| `--log-level LEVEL` | same as `--set log.level=LEVEL` |
+| `--set NAME=VALUE` | set a cvar for this run (Runtime layer); repeatable; a wrong name, type or value exits with code 2 |
+| `--user-config PATH` | load the User layer from this file (a missing file is fine) |
+| `--save-config` | after a successful run, write the changed saved cvars to `--user-config` (required with it) |
 | `-h`, `--help` | usage |
 
 **Exit codes** (`player/src/exit_codes.hpp`): `0` ok, `1` runtime failure (for example the stats file cannot be
@@ -143,7 +174,8 @@ After argument parsing, every exit writes the stats file (if requested) with `ru
   "counters": { "inputEvents": 3, "log.warnings": 0, "log.errors": 0, "log.critical": 0 } }
 ```
 
-`p95` is the nearest-rank 95th percentile. `run` holds only what was set for that run.
+`p95` is the nearest-rank 95th percentile. `run` holds only what was set for that run, including one `cvar.<name>` entry
+for every cvar whose value differs from its default (for example `"cvar.log.level": "debug"`).
 
 ## Project model
 

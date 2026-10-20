@@ -125,10 +125,75 @@ with tempfile.TemporaryDirectory() as tmp:
     r = run("--frames", "1", "--log", str(blocker / "x.log"))
     check("unwritable --log exits 1", r.returncode == 1, f"exit {r.returncode}: {r.stderr}")
 
+    # cvars and config layers (Task 1.2)
+    check("engine_assets/config/engine.cfg is copied next to the player",
+          (Path(PLAYER).parent / "engine_assets" / "config" / "engine.cfg").is_file())
+
+    def cvar_level(*args):
+        """Runs the player and returns (result, effective log.level as recorded in the stats)."""
+        result = run("--frames", "1", "--stats", str(stats_path), *args)
+        recorded = json.loads(stats_path.read_text()).get("run", {}).get("cvar.log.level") if stats_path.exists() else None
+        return result, recorded
+
+    r, level = cvar_level()
+    check("a cvar at its default is not listed in the stats", r.returncode == EXIT_OK and level is None, level)
+    r, level = cvar_level("--set", "log.level=debug")
+    check("--set changes a cvar and the stats list it", r.returncode == EXIT_OK and level == "debug", f"{r.stderr} / {level}")
+    r, level = cvar_level("--log-level", "error")
+    check("--log-level is the same as --set log.level=...", r.returncode == EXIT_OK and level == "error", level)
+
+    # layers: project.cfg < user config < --set
+    layered = tmp / "layered"
+    (layered / "config").mkdir(parents=True)
+    (layered / "layered.stokproj").write_text('{"name": "Layered", "engineVersion": "0.1.0", "startScene": "s.scene"}')
+    (layered / "config" / "project.cfg").write_text("# project defaults\nlog.level = warn\n")
+    user_cfg = tmp / "user.cfg"
+    r, level = cvar_level("--project", str(layered))
+    check("project.cfg sets a cvar", r.returncode == EXIT_OK and level == "warn", f"{r.stderr} / {level}")
+    user_cfg.write_text('log.level = "error"\n')
+    r, level = cvar_level("--project", str(layered), "--user-config", str(user_cfg))
+    check("the user config beats project.cfg", level == "error", level)
+    r, level = cvar_level("--project", str(layered), "--user-config", str(user_cfg), "--set", "log.level=debug")
+    check("--set beats the user config", level == "debug", level)
+
+    # bad --set values are usage errors, and say why
+    for args, expected in ((["--set", "no.such=1"], "unknown cvar 'no.such'"),
+                           (["--set", "log.level=loud"], "expects trace, debug, info"),
+                           (["--set", "log.level"], "name=value"),
+                           (["--set", "=5"], "name=value"),
+                           (["--save-config"], "--user-config")):
+        r = run("--frames", "1", *args)
+        check(f"usage error exits 2: {' '.join(args)}", r.returncode == EXIT_USAGE and expected in r.stderr,
+              f"exit {r.returncode}: {r.stderr}")
+
+    # a malformed config file is a warning with file:line, never fatal
+    user_cfg.write_text("log.level = warn\nthis is not a setting\nno.such = 1\n")
+    r = run("--frames", "1", "--user-config", str(user_cfg), "--stats", str(stats_path))
+    check("a malformed user config does not stop the run", r.returncode == EXIT_OK, f"exit {r.returncode}")
+    check("the malformed lines are warned about with file:line",
+          "user.cfg:2: expected 'name = value'" in r.stderr and "user.cfg:3: unknown cvar 'no.such'" in r.stderr, r.stderr)
+    check("stats: log.warnings counts them", json.loads(stats_path.read_text())["counters"]["log.warnings"] == 2)
+    check("the valid line of a partly bad config still applies",
+          json.loads(stats_path.read_text())["run"].get("cvar.log.level") == "warn")
+
+    # --save-config writes what changed, and the next run loads it
+    saved = tmp / "saved" / "user.cfg"
+    r = run("--frames", "1", "--set", "log.level=debug", "--user-config", str(saved), "--save-config")
+    check("--save-config exits 0 and creates the file (and its folder)", r.returncode == EXIT_OK and saved.is_file(), r.stderr)
+    check("the saved file lists the changed saved cvar", 'log.level = "debug"' in saved.read_text(), saved.read_text())
+    r, level = cvar_level("--user-config", str(saved))
+    check("the next run loads the saved value", level == "debug", level)
+    r = run("--frames", "1", "--user-config", str(tmp / "saved" / "empty.cfg"), "--save-config")
+    check("saving with nothing changed writes a file without settings",
+          "log.level" not in (tmp / "saved" / "empty.cfg").read_text())
+    r = run("--frames", "1", "--user-config", str(blocker / "user.cfg"), "--save-config")
+    check("an unwritable user config path exits 1", r.returncode == 1, f"exit {r.returncode}: {r.stderr}")
+
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(
-        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level")))
+        flag in r.stdout for flag in ("--headless", "--frames", "--stats", "--screenshot", "--input-script", "--seed", "--project", "--log", "--log-level",
+        "--set", "--user-config", "--save-config")))
 
 print(f"{'FAILED: ' + str(len(failures)) if failures else 'ALL PASSED'}")
 sys.exit(1 if failures else 0)

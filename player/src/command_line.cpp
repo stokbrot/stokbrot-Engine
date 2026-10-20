@@ -87,6 +87,22 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.logLevel = level;
+        } else if (flag == "--set") {
+            if (!value(text)) {
+                return result;
+            }
+            if (text.find('=') == std::string_view::npos || text.front() == '=') {
+                result.error = "--set expects name=value, got '" + std::string(text) + "'";
+                return result;
+            }
+            options.set.emplace_back(text);
+        } else if (flag == "--user-config") {
+            if (!value(text)) {
+                return result;
+            }
+            options.userConfig = std::filesystem::path(text);
+        } else if (flag == "--save-config") {
+            options.saveConfig = true;
         } else if (flag == "--input-script") {
             if (!value(text)) {
                 return result;
@@ -96,6 +112,9 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             result.error = "unknown argument '" + std::string(flag) + "'";
             return result;
         }
+    }
+    if (options.saveConfig && !options.userConfig) {
+        result.error = "--save-config needs --user-config PATH (the file to write)";
     }
     return result;
 }
@@ -112,12 +131,15 @@ const char *usageText() {
            "  --input-script PATH   load a scripted input file {\"events\": [...]} (events are not\n"
            "                        executed until Task 1.8; the file is validated and counted)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
+           "  --set NAME=VALUE      set a console variable (cvar) for this run; repeatable\n"
+           "  --user-config PATH    load the user cvar layer from this file (missing is fine)\n"
+           "  --save-config         write the changed saved cvars to --user-config after a successful run\n"
            "  --log PATH            also write the log to this file\n"
            "  --log-level LEVEL     minimum log level for every category (default info)\n"
            "  -h, --help            show this text\n"
            "\n"
            "exit codes:\n"
-           "  0 ok   1 runtime failure   2 usage error   3 input file missing or invalid\n"
+           "  0 ok   1 runtime failure   2 usage error (also: a bad --set)   3 input file missing or invalid\n"
            "  4 feature not available yet\n";
 }
 

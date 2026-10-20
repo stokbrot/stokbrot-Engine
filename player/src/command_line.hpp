@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace stok::player {
 
@@ -20,6 +21,9 @@ struct CommandLine {
     std::optional<std::filesystem::path> project; // a .stokproj file or a folder containing one
     std::optional<std::filesystem::path> logFile;
     std::optional<stok::LogLevel> logLevel; // applies to every log category
+    std::vector<std::string> set;           // "name=value" strings from --set, in order
+    std::optional<std::filesystem::path> userConfig;
+    bool saveConfig = false;                // write the user config at the end of a successful run
 };
 
 struct ParseResult {

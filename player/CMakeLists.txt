@@ -2,5 +2,5 @@ add_executable(stok_player
     src/command_line.cpp
     src/main.cpp)
 target_link_libraries(stok_player PRIVATE stok::engine)
-add_dependencies(stok_player stok_shaders)
+add_dependencies(stok_player stok_shaders stok_engine_assets)
 stok_target_defaults(stok_player)

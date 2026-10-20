@@ -33,7 +33,7 @@ Acceptance: files exist; AGENTS.md links to them. Human check: read and adjust.
 ### Phase 1: Core and platform
 
 **1.1 Logging, asserts, crash helpers.** ✅ done 2026-10-20 Categories, levels, file output, `ASSERT`/`VERIFY`. Acceptance: tests; failed assert breaks in debug and logs file:line.
-**1.2 CVars and config files.** Typed registry, engine→project→user config layers, save/load. Acceptance: unit tests incl. type errors and layering order.
+**1.2 CVars and config files.** ✅ done 2026-10-20 Typed registry, engine→project→user config layers, save/load. Acceptance: unit tests incl. type errors and layering order.
 **1.3 Virtual file system.** Mount points (folder and later archive), `engine://project://user://cache://`. Acceptance: tests for mounting, precedence, missing files, path escape attempts (`../`).
 **1.4 Memory tools.** Frame arena, pool allocator, memory tags with stats. Acceptance: tests; zero allocations in a simulated frame (counter).
 **1.5 Handle pool template.** Generational handles. Acceptance: stale-handle tests, reuse tests, thread-safety documented.

@@ -74,6 +74,15 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
   a counter or value in the stats file, and `STOK_PROFILE_ZONE("Class::function")` at the top of each hot or
   I/O-heavy entry point (never include Tracy directly; use `stok/core/profile.hpp`).
 
+## Console variables
+
+Every tunable value is a cvar, not a constant buried in code: `CVarRegistry::global().add("system.name", default,
+"description", flags)`, registered once (a `static` in the system's .cpp, or in a registration function the program
+calls). Names are `system.setting_name`: lowercase words, dots between system and setting, underscores inside a setting.
+Use `CVAR_SAVED` for things a player changes in a settings menu, `CVAR_READ_ONLY` for startup-only values, a validator for
+values with a valid range. Never read a config file yourself; the layers (engine < project < user < runtime) do that
+(ARCHITECTURE.md). The default in code must work with no config file at all.
+
 ## File formats
 
 | Extension | What | Status |
@@ -83,6 +92,7 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
 | `.stok` | Cooked asset | planned (Phase 3) |
 | `.stokpak` | Packed archive of cooked assets | planned (Phase 12) |
 | `.slang` / `.spv` | Shader source / compiled SPIR-V | implemented (Task 0.3) |
+| `.cfg` | cvar values, `name = value` per line (engine.cfg, project.cfg, user config) | implemented (Task 1.2) |
 
 A change to any file format bumps the engine's minor version (`project(VERSION)` in the root CMakeLists.txt) and
 updates the version in the repository's project files (decision 006).

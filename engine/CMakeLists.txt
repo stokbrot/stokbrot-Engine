@@ -3,7 +3,9 @@ find_package(spdlog CONFIG REQUIRED)
 
 add_library(stok_engine STATIC
     src/core/assert.cpp
+    src/core/core_cvars.cpp
     src/core/crash.cpp
+    src/core/cvar.cpp
     src/core/frame_stats.cpp
     src/core/input_script.cpp
     src/core/log.cpp

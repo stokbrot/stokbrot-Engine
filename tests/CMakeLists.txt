@@ -4,6 +4,7 @@ find_package(nlohmann_json CONFIG REQUIRED) # tests parse the JSON files the eng
 add_executable(stok_tests
     main.cpp
     core/assert_tests.cpp
+    core/cvar_tests.cpp
     core/frame_stats_tests.cpp
     core/log_tests.cpp
     core/project_tests.cpp)

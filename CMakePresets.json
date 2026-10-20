@@ -20,7 +20,8 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "STOK_ASAN": "ON"
+        "STOK_ASAN": "ON",
+        "STOK_TRACY": "OFF"
       }
     },
     {
