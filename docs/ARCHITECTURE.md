@@ -9,7 +9,7 @@ updated whenever structure changes (CLAUDE.md rule 10). Naming and style: [CONVE
 CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
-  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, frame_stats, input_script, project)
+  include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, frame_stats, input_script, project)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -82,7 +82,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15) | doctest unit tests, one entry per test case |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
@@ -123,6 +123,24 @@ inside a mount that leads outside it is refused (verified by a test that creates
 Windows behaviour (see the test names under `Vfs:`), not from assumption.
 Statistics in the stats file: `vfs.reads`, `vfs.writes`, `vfs.bytesRead`, `vfs.bytesWritten`, `vfs.misses` (lookups that found
 nothing, normal for optional files) and `vfs.failures` (invalid paths, refused writes, I/O errors, nothing mounted).
+
+## Memory tools (`stok/core/memory.hpp`)
+
+- **Tags:** `MemoryTag` (`core platform render physics audio assets script scene temp`) with thread-safe counters per tag:
+  current bytes, peak bytes, allocations ever, live allocations (`memoryStats(tag)`). Everything in this header reports to a
+  tag; for your own containers use `std::vector<T, TrackedAllocator<T, MemoryTag::Assets>>`. The player puts every tag that was
+  used into the stats file as `memory.<tag>.currentBytes / peakBytes / allocations`.
+- **`FrameArena`:** one block, pointer-bump `allocate`/`create<T>`/`allocateArray<T>`, `reset()` once per frame, no frees, trivially
+  destructible types only. Overflow (also from huge sizes that would wrap) is a `STOK_VERIFY` failure returning `nullptr`; there is
+  no hidden heap fallback. Debug and dev builds overwrite the used part with `0xDD` on reset. The player owns one, sized by the
+  read-only cvar `mem.frame_arena_kib` (default 1024), and records `frameArena.capacityBytes` and `frameArena.peakBytes`.
+- **`PoolAllocator` / `ObjectPool<T>`:** fixed-size blocks with an O(1) free list (last freed is reused first). `allocate()` returns
+  `nullptr` when full (counted in `exhaustedCount()`); `free()` reports foreign pointers, interior pointers and double frees and
+  leaves the pool intact. Destroying an `ObjectPool` that still has live objects is an assertion failure.
+- None of these three classes is thread-safe: one per thread, or lock around them.
+- **Zero-allocation check:** the test executable replaces global `operator new/delete` with a **per-thread** counter
+  (`tests/support/alloc_counter.hpp`, `AllocationScope`), so the profiler thread cannot disturb a measurement. The test
+  "a simulated frame using arena and pools makes zero heap allocations" runs 1000 frames under it.
 
 ## Console variables and config files (`stok/core/cvar.hpp`)
 

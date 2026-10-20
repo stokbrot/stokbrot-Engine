@@ -3,12 +3,15 @@ find_package(nlohmann_json CONFIG REQUIRED) # tests parse the JSON files the eng
 
 add_executable(stok_tests
     main.cpp
+    support/alloc_counter.cpp
     core/assert_tests.cpp
     core/cvar_tests.cpp
     core/frame_stats_tests.cpp
     core/log_tests.cpp
+    core/memory_tests.cpp
     core/project_tests.cpp
     core/vfs_tests.cpp)
+target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json)
 stok_target_defaults(stok_tests)
 

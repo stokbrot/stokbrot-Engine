@@ -240,6 +240,28 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check("a project gets its .cache/ folder (cache://) created", (layered / ".cache").is_dir())
 
+    # memory tools (Task 1.4): the per-frame arena and the per-tag statistics
+    r = run("--frames", "5", "--stats", str(stats_path))
+    counters = json.loads(stats_path.read_text())["counters"]
+    check("stats: the frame arena defaults to 1024 KiB", counters.get("frameArena.capacityBytes") == 1024 * 1024, counters)
+    check("stats: the arena block is reported under the temp memory tag",
+          counters.get("memory.temp.currentBytes") == 1024 * 1024 and counters.get("memory.temp.allocations") == 1, counters)
+    check("stats: tags nobody used are left out", "memory.render.currentBytes" not in counters)
+    arena_dir = tmp / "arena_user_dir"
+    arena_dir.mkdir()
+    (arena_dir / "user.cfg").write_text("mem.frame_arena_kib = 64\n")
+    r = run("--frames", "1", "--user-dir", str(arena_dir), "--stats", str(stats_path))
+    check("a config layer can set the read-only frame arena size",
+          json.loads(stats_path.read_text())["counters"].get("frameArena.capacityBytes") == 64 * 1024, r.stderr)
+    r = run("--frames", "1", "--set", "mem.frame_arena_kib=64")
+    check("the read-only arena size cannot be changed with --set", r.returncode == EXIT_USAGE and "read-only" in r.stderr,
+          f"exit {r.returncode}: {r.stderr}")
+    (arena_dir / "user.cfg").write_text("mem.frame_arena_kib = 0\n")
+    r = run("--frames", "1", "--user-dir", str(arena_dir), "--stats", str(stats_path))
+    check("an invalid arena size is warned about and the default stays",
+          r.returncode == EXIT_OK and "must be between 1 and 1048576 KiB" in r.stderr and
+          json.loads(stats_path.read_text())["counters"].get("frameArena.capacityBytes") == 1024 * 1024, r.stderr)
+
     # default user folder: %APPDATA%\Stokbrot\<project name or "player">, with an unsafe name made safe
     appdata = tmp / "appdata"
     env = {**os.environ, "APPDATA": str(appdata)}

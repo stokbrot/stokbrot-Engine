@@ -9,6 +9,7 @@ add_library(stok_engine STATIC
     src/core/frame_stats.cpp
     src/core/input_script.cpp
     src/core/log.cpp
+    src/core/memory.cpp
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp)

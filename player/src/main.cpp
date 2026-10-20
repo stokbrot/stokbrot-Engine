@@ -6,6 +6,7 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/input_script.hpp"
 #include "stok/core/log.hpp"
+#include "stok/core/memory.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -115,6 +117,7 @@ int main(int argc, char **argv) {
 
     stok::CVarRegistry &cvars = stok::CVarRegistry::global();
     stok::Vfs vfs;
+    std::optional<stok::FrameArena> frameArena; // created once the cvars are loaded; reset every frame
 
     // A command-line path is either a real path or a virtual one (user://...).
     auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
@@ -143,6 +146,20 @@ int main(int argc, char **argv) {
         stats.setCounter("vfs.bytesWritten", files.bytesWritten);
         stats.setCounter("vfs.misses", files.misses);
         stats.setCounter("vfs.failures", files.failures);
+        for (int i = 0; i < stok::MEMORY_TAG_COUNT; ++i) { // memory per system; tags nobody used are left out
+            const auto tag = static_cast<stok::MemoryTag>(i);
+            const stok::MemoryTagStats memory = stok::memoryStats(tag);
+            if (memory.allocations > 0) {
+                const std::string prefix = std::string("memory.") + stok::memoryTagName(tag);
+                stats.setCounter(prefix + ".currentBytes", memory.currentBytes);
+                stats.setCounter(prefix + ".peakBytes", memory.peakBytes);
+                stats.setCounter(prefix + ".allocations", memory.allocations);
+            }
+        }
+        if (frameArena) {
+            stats.setCounter("frameArena.capacityBytes", static_cast<int64_t>(frameArena->capacity()));
+            stats.setCounter("frameArena.peakBytes", static_cast<int64_t>(frameArena->peak()));
+        }
         stok::logFlush();
         // Flush stdout ourselves: with the Tracy client loaded, text still buffered at process exit
         // was occasionally lost (decision 008).
@@ -241,6 +258,10 @@ int main(int argc, char **argv) {
     }
     loadLayer("user://user.cfg", stok::CVarLayer::User, false);
 
+    // the cvar is validated (1 KiB .. 1 GiB), so this cannot fail
+    frameArena.emplace(static_cast<size_t>(std::get<int64_t>(cvars.info("mem.frame_arena_kib")->value)) * 1024,
+                       stok::MemoryTag::Temp);
+
     if (options.inputScript) {
         std::string error;
         const std::optional<fs::path> scriptPath = realPath(*options.inputScript, false, &error);
@@ -263,6 +284,7 @@ int main(int argc, char **argv) {
     using Clock = std::chrono::steady_clock;
     for (int64_t frame = 0; (!options.frames || frame < *options.frames) && !g_interrupted; ++frame) {
         const auto start = Clock::now();
+        frameArena->reset(); // everything allocated from the arena last frame is gone now
         {
             STOK_PROFILE_ZONE("frame");
             // (frame work goes here)

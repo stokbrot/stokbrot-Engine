@@ -226,6 +226,7 @@ void CVar<T>::onChange(std::function<void(const T &)> callback) const {
 
 // Registers the engine's own cvars in `registry` (safe to call more than once):
 //   log.level (string, saved): minimum level of every log category; see stok/core/log.hpp
+//   mem.frame_arena_kib (int, read-only): size of the per-frame arena; see stok/core/memory.hpp
 STOK_API void registerCoreCVars(CVarRegistry &registry);
 
 } // namespace stok

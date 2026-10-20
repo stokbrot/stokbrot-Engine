@@ -77,6 +77,13 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
   a counter or value in the stats file, and `STOK_PROFILE_ZONE("Class::function")` at the top of each hot or
   I/O-heavy entry point (never include Tracy directly; use `stok/core/profile.hpp`).
 
+## Memory
+
+Temporary data that lives for one frame comes from the `FrameArena` (no `new`, no `std::vector` in per-frame code). Many objects
+of one type that come and go use an `ObjectPool<T>`. Containers that stay around are tagged with `TrackedAllocator<T, Tag>` so
+memory shows up per system. Reserve before a hot loop (`vector::reserve`) so the loop itself never allocates; a test that wraps
+it in `AllocationScope` and checks `count() == 0` is the proof. Never keep a pointer into the arena across `reset()`.
+
 ## Console variables
 
 Every tunable value is a cvar, not a constant buried in code: `CVarRegistry::global().add("system.name", default,
