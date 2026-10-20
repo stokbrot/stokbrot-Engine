@@ -208,7 +208,9 @@ GpuDevice::Impl::~Impl() {
     STOK_PROFILE_ZONE("GpuDevice destroy");
     if (device.device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(device.device);
+        runAllDeletions(); // retired resources are not leaks
         releaseLeakedResources();
+        destroyFrames();
         if (allocator != nullptr) {
             vmaDestroyAllocator(allocator);
         }
@@ -351,6 +353,12 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         const VkResult result = vmaCreateAllocator(&allocatorInfo, &impl->allocator);
         if (result != VK_SUCCESS) {
             return fail(std::format("cannot create the GPU memory allocator (VkResult {})", static_cast<int>(result)));
+        }
+    }
+    {
+        std::string frameError;
+        if (!impl->createFrames(frameError)) {
+            return fail(frameError);
         }
     }
     impl->debugUtils = impl->instance.debug_messenger != VK_NULL_HANDLE; // the messenger needs VK_EXT_debug_utils

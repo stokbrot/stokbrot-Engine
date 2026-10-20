@@ -1,0 +1,224 @@
+// Frames in flight and the deletion queue (Task 2.3). One timeline semaphore counts submitted frames; frame N (counting
+// from 0) uses slot N % FRAMES_IN_FLIGHT and signals value N + 1. beginFrame(N) therefore waits for the value the slot's
+// previous frame signaled, and that wait is also what makes the slot's deletion queue safe to run.
+#include "stok/gpu/gpu_device.hpp"
+#include "gpu/gpu_device_impl.hpp"
+
+#include "stok/core/assert.hpp"
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+
+#include <format>
+
+STOK_DECLARE_LOG_CATEGORY(Gpu)
+
+namespace stok {
+
+bool GpuDevice::Impl::createFrames(std::string &error) {
+    VkSemaphoreTypeCreateInfo typeInfo{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    typeInfo.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    typeInfo.initialValue = 0;
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    semaphoreInfo.pNext = &typeInfo;
+    if (VkResult result = vkCreateSemaphore(device.device, &semaphoreInfo, nullptr, &timeline); result != VK_SUCCESS) {
+        error = std::format("cannot create the frame semaphore (VkResult {})", static_cast<int>(result));
+        return false;
+    }
+    for (GpuFrameSlot &slot : frames) {
+        VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT; // re-recorded every frame
+        poolInfo.queueFamilyIndex = graphicsQueueFamily;
+        if (VkResult result = vkCreateCommandPool(device.device, &poolInfo, nullptr, &slot.pool); result != VK_SUCCESS) {
+            error = std::format("cannot create a frame command pool (VkResult {})", static_cast<int>(result));
+            return false;
+        }
+        VkCommandBufferAllocateInfo allocInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocInfo.commandPool = slot.pool;
+        allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocInfo.commandBufferCount = 1;
+        if (VkResult result = vkAllocateCommandBuffers(device.device, &allocInfo, &slot.commands); result != VK_SUCCESS) {
+            error = std::format("cannot allocate a frame command buffer (VkResult {})", static_cast<int>(result));
+            return false;
+        }
+    }
+    return true;
+}
+
+void GpuDevice::Impl::destroyFrames() {
+    for (GpuFrameSlot &slot : frames) {
+        if (slot.pool != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(device.device, slot.pool, nullptr); // frees its command buffer too
+            slot = {};
+        }
+    }
+    if (timeline != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device.device, timeline, nullptr);
+        timeline = VK_NULL_HANDLE;
+    }
+}
+
+void GpuDevice::Impl::runAllDeletions() {
+    for (GpuFrameSlot &slot : frames) {
+        std::vector<std::function<void()>> work;
+        {
+            std::lock_guard lock(deletionMutex);
+            work.swap(slot.deletions);
+            pendingDeletions -= static_cast<int64_t>(work.size());
+            executedDeletions += static_cast<int64_t>(work.size());
+        }
+        for (auto &function : work) {
+            function();
+        }
+    }
+}
+
+void GpuDevice::beginFrame() {
+    STOK_PROFILE_ZONE("GpuDevice beginFrame");
+    STOK_ASSERT(!impl_->frameOpen, "beginFrame called twice without endFrame");
+    const uint32_t slotIndex = static_cast<uint32_t>(impl_->framesBegun % FRAMES_IN_FLIGHT);
+    GpuFrameSlot &slot = impl_->frames[slotIndex];
+
+    if (slot.submittedValue != 0) {
+        STOK_PROFILE_ZONE("wait for frame slot");
+        VkSemaphoreWaitInfo waitInfo{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        waitInfo.semaphoreCount = 1;
+        waitInfo.pSemaphores = &impl_->timeline;
+        waitInfo.pValues = &slot.submittedValue;
+        const VkResult result = vkWaitSemaphores(impl_->device.device, &waitInfo, UINT64_MAX);
+        STOK_ASSERT(result == VK_SUCCESS, "waiting for the frame semaphore failed (VkResult {})", static_cast<int>(result));
+    }
+
+    // The GPU finished every frame up to the slot's previous one, so what was retired during it can go.
+    std::vector<std::function<void()>> work;
+    {
+        std::lock_guard lock(impl_->deletionMutex);
+        work.swap(slot.deletions);
+        impl_->currentSlot = slotIndex;
+        impl_->pendingDeletions -= static_cast<int64_t>(work.size());
+        impl_->executedDeletions += static_cast<int64_t>(work.size());
+    }
+    {
+        STOK_PROFILE_ZONE("run deletion queue");
+        for (auto &function : work) {
+            function();
+        }
+    }
+
+    vkResetCommandPool(impl_->device.device, slot.pool, 0);
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(slot.commands, &beginInfo);
+    impl_->frameOpen = true;
+    ++impl_->framesBegun;
+}
+
+void GpuDevice::endFrame() {
+    STOK_PROFILE_ZONE("GpuDevice endFrame");
+    STOK_ASSERT(impl_->frameOpen, "endFrame called without beginFrame");
+    GpuFrameSlot &slot = impl_->frames[impl_->currentSlot];
+    vkEndCommandBuffer(slot.commands);
+
+    const uint64_t value = impl_->framesBegun; // frame N signals N + 1; framesBegun is N + 1 here
+    VkCommandBufferSubmitInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    commandInfo.commandBuffer = slot.commands;
+    VkSemaphoreSubmitInfo signalInfo{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    signalInfo.semaphore = impl_->timeline;
+    signalInfo.value = value;
+    signalInfo.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 submitInfo{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    submitInfo.commandBufferInfoCount = 1;
+    submitInfo.pCommandBufferInfos = &commandInfo;
+    submitInfo.signalSemaphoreInfoCount = 1;
+    submitInfo.pSignalSemaphoreInfos = &signalInfo;
+    const VkResult result = vkQueueSubmit2(impl_->graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
+    STOK_ASSERT(result == VK_SUCCESS, "vkQueueSubmit2 failed (VkResult {})", static_cast<int>(result));
+    slot.submittedValue = value;
+    impl_->frameOpen = false;
+    ++impl_->framesSubmitted;
+}
+
+uint32_t GpuDevice::frameSlot() const {
+    std::lock_guard lock(impl_->deletionMutex);
+    return impl_->currentSlot;
+}
+
+int64_t GpuDevice::framesSubmitted() const { return impl_->framesSubmitted; }
+
+void GpuDevice::waitIdle() { vkDeviceWaitIdle(impl_->device.device); }
+
+bool GpuDevice::retireBuffer(GpuBufferHandle handle) {
+    STOK_PROFILE_ZONE("GpuDevice retireBuffer");
+    GpuBufferData data;
+    {
+        std::lock_guard lock(impl_->resourceMutex);
+        const GpuBufferData *found = impl_->buffers.get(handle);
+        if (found == nullptr) {
+            return false;
+        }
+        data = *found;
+        const int tag = static_cast<int>(data.desc.tag);
+        impl_->live.bytes[tag] -= static_cast<int64_t>(data.bytes);
+        impl_->live.count[tag] -= 1;
+        impl_->live.liveBuffers -= 1;
+        impl_->buffers.destroy(handle);
+    }
+    VmaAllocator allocator = impl_->allocator;
+    std::lock_guard lock(impl_->deletionMutex);
+    impl_->frames[impl_->currentSlot].deletions.push_back(
+        [allocator, data] { vmaDestroyBuffer(allocator, data.buffer, data.allocation); });
+    ++impl_->pendingDeletions;
+    return true;
+}
+
+bool GpuDevice::retireImage(GpuImageHandle handle) {
+    STOK_PROFILE_ZONE("GpuDevice retireImage");
+    GpuImageData data;
+    {
+        std::lock_guard lock(impl_->resourceMutex);
+        const GpuImageData *found = impl_->images.get(handle);
+        if (found == nullptr) {
+            return false;
+        }
+        data = *found;
+        const int tag = static_cast<int>(data.desc.tag);
+        impl_->live.bytes[tag] -= static_cast<int64_t>(data.bytes);
+        impl_->live.count[tag] -= 1;
+        impl_->live.liveImages -= 1;
+        impl_->images.destroy(handle);
+    }
+    VmaAllocator allocator = impl_->allocator;
+    std::lock_guard lock(impl_->deletionMutex);
+    impl_->frames[impl_->currentSlot].deletions.push_back(
+        [allocator, data] { vmaDestroyImage(allocator, data.image, data.allocation); });
+    ++impl_->pendingDeletions;
+    return true;
+}
+
+int64_t GpuDevice::pendingDeletions() const {
+    std::lock_guard lock(impl_->deletionMutex);
+    return impl_->pendingDeletions;
+}
+
+int64_t GpuDevice::executedDeletions() const {
+    std::lock_guard lock(impl_->deletionMutex);
+    return impl_->executedDeletions;
+}
+
+bool GpuDevice::debugFillBuffer(GpuBufferHandle handle, uint32_t value) {
+    if (!impl_->frameOpen) {
+        return false;
+    }
+    VkBuffer buffer = VK_NULL_HANDLE;
+    {
+        std::lock_guard lock(impl_->resourceMutex);
+        const GpuBufferData *data = impl_->buffers.get(handle);
+        if (data == nullptr) {
+            return false;
+        }
+        buffer = data->buffer;
+    }
+    vkCmdFillBuffer(impl_->frames[impl_->currentSlot].commands, buffer, 0, VK_WHOLE_SIZE, value);
+    return true;
+}
+
+} // namespace stok

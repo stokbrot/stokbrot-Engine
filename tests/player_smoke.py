@@ -536,6 +536,8 @@ with tempfile.TemporaryDirectory() as tmp:
           g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.memory.total.bytes") == 0
           and all(f"gpu.memory.{tag}.bytes" in g["counters"]
                   for tag in ("staging", "geometry", "texture", "rendertarget", "readback", "misc")), g.get("counters"))
+    check("--headless-vulkan: one empty GPU frame per player frame, nothing left to delete (Task 2.3)",
+          g.get("counters", {}).get("gpu.frames") == 10 and g["counters"].get("gpu.deletions.pending") == 0, g.get("counters"))
     r = run("--headless-vulkan", "--frames", "1", "--set", "gpu.simulate_missing_feature=dynamicRendering",
             "--stats", str(gpu_stats))
     check("a missing GPU feature exits 1 and names the feature and its Vulkan version",

@@ -86,7 +86,7 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 
 **2.1 Instance, device, validation.** ✅ done 2026-10-20 (decision 013; `--headless-vulkan` is a stand-in until 2.4) vk-bootstrap, required features list, debug messenger → log. Acceptance: `player --headless-vulkan` creates/destroys device with zero validation messages; missing feature gives a clear error.
 **2.2 VMA and resource module.** ✅ done 2026-10-20 (decision 014) Buffers/images with debug names and memory tags. Acceptance: create/destroy 1000 resources; leak report clean; stats show GPU memory per tag.
-**2.3 Frame system and deletion queue.** 2 frames in flight, per-frame command pools, fences, deletion queues. Acceptance: runs 10,000 empty frames, validation clean; deliberately deleted-in-use resource is caught in a test (or by validation).
+**2.3 Frame system and deletion queue.** ✅ done 2026-10-20 (decision 015) 2 frames in flight, per-frame command pools, fences, deletion queues. Acceptance: runs 10,000 empty frames, validation clean; deliberately deleted-in-use resource is caught in a test (or by validation).
 **2.4 Offscreen render and screenshot readback.** Render to an image, read back to PNG (works headless, no swapchain). Acceptance: clear color PNG matches expected pixel values. (This is how the agent "sees".)
 **2.5 Swapchain and presentation.** Recreate on resize, minimize, present modes. Acceptance: scripted resize/minimize stress with validation on. 🧑 on a real display.
 **2.6 Pipeline builder and shader loading.** Dynamic rendering, pipeline cache to disk. Acceptance: hard-coded triangle golden image.

@@ -373,6 +373,9 @@ void GpuDevice::reportStats(FrameStats &stats) const {
     stats.setCounter("gpu.memory.vma.blockBytes", memory.vmaBlockBytes);
     stats.setCounter("gpu.buffers", memory.liveBuffers);
     stats.setCounter("gpu.images", memory.liveImages);
+    stats.setCounter("gpu.frames", framesSubmitted());
+    stats.setCounter("gpu.deletions.pending", pendingDeletions());
+    stats.setCounter("gpu.deletions.executed", executedDeletions());
 }
 
 } // namespace stok

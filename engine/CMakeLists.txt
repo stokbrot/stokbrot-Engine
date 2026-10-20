@@ -20,6 +20,7 @@ add_library(stok_engine STATIC
     src/core/version.cpp
     src/core/vfs.cpp
     src/gpu/gpu_device.cpp
+    src/gpu/gpu_frames.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/vma_impl.cpp
     src/platform/input.cpp

@@ -437,6 +437,10 @@ int main(int argc, char **argv) {
             }
             {
                 STOK_PROFILE_ZONE("present");
+                if (gpu) { // empty frames until the renderer exists (Task 2.4)
+                    gpu->beginFrame();
+                    gpu->endFrame();
+                }
                 // presentation goes here, drawing with step.alpha (Phase 2): animation, camera (reads the mouse
                 // motion once per frame, never inside a tick), render
             }

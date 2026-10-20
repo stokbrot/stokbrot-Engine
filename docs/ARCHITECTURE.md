@@ -10,7 +10,7 @@ CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
-                   frame_clock, frame_stats, project), platform/ (window, input, input_script, input_trace) and gpu/ (gpu_device, gpu_resources)
+                   frame_clock, frame_stats, project), platform/ (window, input, input_script, input_trace) and gpu/ (gpu_device, gpu_resources, gpu_frames)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
@@ -83,7 +83,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | Entry | What |
 |---|---|
 | `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 17 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9) and `GpuResources: ...` (10), both on the real GPU |
+| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9), `GpuResources: ...` (10) and `GpuFrames: ...` (8, one more is `(slow)`: 10,000 frames), all on the real GPU |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
@@ -266,7 +266,7 @@ use engine enums (`GpuBufferUsage`, `GpuImageUsage`, `GpuFormat`, `GpuMemoryLoca
   from the CPU `MemoryTag`: it counts video/upload memory.
 - **Invalid descriptions** (no name, size 0, no usage, extent 0, more mip levels than the size has, bad tag) return the null handle and
   a message in `error`; nothing reaches Vulkan.
-- **Destroying** is immediate: the caller guarantees the GPU is done with the resource (Task 2.3's deletion queue will do that for frames in flight).
+- **Destroying** with `destroyBuffer/destroyImage` is immediate: only for resources the GPU never used. Anything a frame may have used goes through `retireBuffer/retireImage` (see Frames below).
   The pools are behind one mutex, so any thread may create and destroy.
 - **Leak report:** a resource still alive when the `GpuDevice` is destroyed is logged at error level (`leaked buffer 'x' (128 bytes, tag misc)`),
   freed, and counted: `gpuLeakedResources()` / `counters.gpu.leaks`. After that VMA's own statistics must show 0 allocations; anything
@@ -275,6 +275,20 @@ use engine enums (`GpuBufferUsage`, `GpuImageUsage`, `GpuFormat`, `GpuMemoryLoca
   `gpu.memory.total.bytes`, `gpu.memory.vma.blockBytes` (what VMA holds from the driver), `gpu.buffers`, `gpu.images`.
 - **Not there yet** (added by the first task that needs them): image views, host flush/invalidate, copies, upload path.
 - Internals: `engine/src/gpu/gpu_device_impl.hpp` defines `GpuDevice::Impl` (private; `engine/src/render/` may include it).
+
+### Frames and the deletion queue (`gpu_frames.cpp`, Task 2.3, decision 015)
+
+`beginFrame()` / `endFrame()` (main thread, strictly alternating) run `FRAMES_IN_FLIGHT` = 2 frames: each slot has a transient command pool
+and one primary command buffer; one timeline semaphore counts submitted frames (frame N signals N + 1). `beginFrame` waits for the value the slot's
+previous frame signaled, runs that slot's deletion queue, resets the pool and opens the command buffer; `endFrame` closes and submits it
+(`vkQueueSubmit2`). `frameSlot()`, `framesSubmitted()`, `waitIdle()`.
+
+- **`retireBuffer/retireImage`** (any thread): the handle is stale at once and the memory stats drop, the Vulkan destruction waits in the queue of the
+  slot current at that moment and runs once the GPU has finished every frame that could have used the resource. `pendingDeletions()` / `executedDeletions()`.
+- **Immediate destroy of an in-use resource** is a bug the validation layer reports (VUID-vkDestroyBuffer-buffer-00922); a test provokes it on purpose
+  with `debugFillBuffer` (records a fill into the open frame) and checks `gpu.validation.errors` rose.
+- **Shutdown:** the destructor waits idle, runs all queues, reports leaks, then destroys pools and the semaphore, so pending retirements are not leaks.
+- **Stats:** `gpu.frames`, `gpu.deletions.pending`, `gpu.deletions.executed`. The player runs one empty GPU frame per player frame until the renderer exists (2.4).
 
 ## Job system (`stok/core/jobs.hpp`)
 

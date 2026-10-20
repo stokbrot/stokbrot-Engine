@@ -76,6 +76,29 @@ class STOK_API GpuDevice {
     uint64_t bufferBytes(GpuBufferHandle handle) const;
     uint64_t imageBytes(GpuImageHandle handle) const;
 
+    // Frames. FRAMES_IN_FLIGHT slots, each with its own command pool, share one timeline semaphore; the CPU runs at most
+    // that many frames ahead of the GPU. Main thread only, strictly beginFrame, (record), endFrame, beginFrame, ...
+    static constexpr uint32_t FRAMES_IN_FLIGHT = 2;
+    // Waits until the GPU finished the frame that used this slot FRAMES_IN_FLIGHT frames ago, runs the deletions that
+    // were queued for it, resets its command pool and opens its command buffer.
+    void beginFrame();
+    // Closes the command buffer and submits it; the semaphore value it signals tells beginFrame when it is done.
+    void endFrame();
+    uint32_t frameSlot() const;     // slot of the frame begun last (0 .. FRAMES_IN_FLIGHT-1)
+    int64_t framesSubmitted() const; // endFrame calls so far
+    void waitIdle();                // blocks until the GPU has finished everything (shutdown, tests)
+
+    // Like destroyBuffer/destroyImage for a resource the GPU may still be using: the handle goes stale now (and leaves
+    // the memory stats), the Vulkan object is destroyed once the frames that could have used it are finished.
+    bool retireBuffer(GpuBufferHandle handle);
+    bool retireImage(GpuImageHandle handle);
+    int64_t pendingDeletions() const; // retired, not yet destroyed
+    int64_t executedDeletions() const;
+
+    // Tests: records a fill of the whole buffer (needs the TransferDst usage) into the open frame's command buffer, so the
+    // buffer is "in use" once endFrame has submitted it. False without an open frame or for a stale handle.
+    bool debugFillBuffer(GpuBufferHandle handle, uint32_t value);
+
     struct MemoryStats {
         int64_t bytes[GPU_MEMORY_TAG_COUNT] = {}; // live resource bytes per GpuMemoryTag
         int64_t count[GPU_MEMORY_TAG_COUNT] = {}; // live resources per GpuMemoryTag
@@ -86,7 +109,8 @@ class STOK_API GpuDevice {
         int64_t vmaAllocations = 0;
     };
     MemoryStats memoryStats() const;
-    // Sets counters gpu.memory.<tag>.bytes / .count, gpu.memory.total.bytes, gpu.memory.vma.blockBytes, gpu.buffers, gpu.images.
+    // Sets counters gpu.memory.<tag>.bytes / .count, gpu.memory.total.bytes, gpu.memory.vma.blockBytes, gpu.buffers, gpu.images,
+    // gpu.frames, gpu.deletions.pending, gpu.deletions.executed.
     void reportStats(FrameStats &stats) const;
 
     struct Impl;
