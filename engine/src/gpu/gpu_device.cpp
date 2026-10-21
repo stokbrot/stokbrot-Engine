@@ -416,6 +416,16 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
         }
     }
     impl->debugUtils = impl->instance.debug_messenger != VK_NULL_HANDLE; // the messenger needs VK_EXT_debug_utils
+    impl->setObjectName(VK_OBJECT_TYPE_QUEUE, reinterpret_cast<uint64_t>(impl->graphicsQueue), "gpu.graphics_queue");
+    impl->setObjectName(VK_OBJECT_TYPE_SEMAPHORE, reinterpret_cast<uint64_t>(impl->timeline), "gpu.frame_timeline");
+    for (uint32_t i = 0; i < GpuDevice::FRAMES_IN_FLIGHT; ++i) {
+        const std::string prefix = std::format("gpu.frame{}", i);
+        impl->setObjectName(VK_OBJECT_TYPE_COMMAND_POOL, reinterpret_cast<uint64_t>(impl->frames[i].pool), prefix + ".pool");
+        impl->setObjectName(VK_OBJECT_TYPE_COMMAND_BUFFER, reinterpret_cast<uint64_t>(impl->frames[i].commands), prefix + ".commands");
+        if (impl->frames[i].queries != VK_NULL_HANDLE) {
+            impl->setObjectName(VK_OBJECT_TYPE_QUERY_POOL, reinterpret_cast<uint64_t>(impl->frames[i].queries), prefix + ".timestamps");
+        }
+    }
 
     impl->info = {.name = chosen->name,
                   .type = deviceTypeName(chosen->type),

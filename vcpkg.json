@@ -8,6 +8,7 @@
     "enkits",
     "glfw3",
     "glm",
+    "imgui",
     "nlohmann-json",
     { "name": "sdl3", "features": [ "vulkan" ] },
     "spdlog",

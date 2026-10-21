@@ -77,6 +77,8 @@ struct GpuImageDesc {
     GpuImageUsage usage = GpuImageUsage::None;
     GpuMemoryTag tag = GpuMemoryTag::Misc;
     std::string name;
+    // Views of other formats of the same size class are allowed (an sRGB image seen as UNORM, Task 2.12b).
+    bool mutableFormat = false;
 };
 
 struct GpuBufferTag;

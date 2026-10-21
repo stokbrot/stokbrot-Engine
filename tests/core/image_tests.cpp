@@ -25,7 +25,9 @@ ImageRgba8 gradient(uint32_t width, uint32_t height) {
 }
 
 struct TempDir {
-    fs::path path = fs::temp_directory_path() / "stok_image_tests";
+    // one folder per test process: ctest runs the cases in parallel and a shared folder made remove_all fail with "Access is denied"
+    fs::path path = fs::temp_directory_path() /
+                    ("stok_image_tests_" + std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
     TempDir() {
         fs::remove_all(path);
         fs::create_directories(path);

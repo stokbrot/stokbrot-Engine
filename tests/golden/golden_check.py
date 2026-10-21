@@ -141,21 +141,22 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task 2.6: the hard-coded triangle (shaders/triangle.slang) against its golden image, on a cold and then a warm pipeline cache
     tri = tmp / "tri"
     tri.mkdir()
-    for run, expect_hit in (("cold", 0), ("warm", 2)):
+    for run, expect_hit in (("cold", 0), ("warm", 3)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
              "--stats", str(stats_tri), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
              "--set", "render.test_triangle=true"], capture_output=True, text=True, timeout=60)
         check(f"triangle ({run} pipeline cache): player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
-        r = compare(shot_tri, GOLDEN_DIR / "triangle_128x96.png")
+        # tolerance 2: since Task 2.11 the triangle is drawn in an RGBA16F target, whose rounding moves interpolated colours by 1
+        r = compare(shot_tri, GOLDEN_DIR / "triangle_128x96.png", "--tolerance", "2")
         check(f"triangle ({run} pipeline cache): matches the golden image", r.returncode == 0, r.stdout + r.stderr)
         c = json.loads(stats_tri.read_text()) if stats_tri.exists() else {}
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 2 pipelines (triangle, mesh), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 2 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 3 pipelines (triangle, mesh, textured), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 3 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -176,6 +177,61 @@ with tempfile.TemporaryDirectory() as tmp:
           c.get("gpu.uploads") == 2 and c.get("gpu.upload.bytes") == 720 and c.get("render.meshes") == 1
           and c.get("render.drawCalls") == 3 and c.get("render.triangles") == 36 and c.get("gpu.memory.staging.count") == 0,
           {k: v for k, v in c.items() if "upload" in k or k.startswith("render.") or "staging" in k})
+
+# Task 2.8: depth buffer, reversed-Z and the camera. Two overlapping cubes from two cameras (drawn in opposite orders) and the axes of the
+# coordinate system. Perspective edges may round differently on other GPUs, so a few pixels may differ by a little.
+for scene in ("overlap_a", "overlap_b", "convention"):
+    shot_scene, stats_scene = tmp / f"{scene}.png", tmp / f"{scene}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_scene),
+         "--stats", str(stats_scene), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
+         "--set", f"render.test_scene={scene}"], capture_output=True, text=True, timeout=60)
+    check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_scene, GOLDEN_DIR / f"{scene}_128x96.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_scene.read_text()) if stats_scene.exists() else {}
+    c = c.get("counters", c)
+    check(f"{scene}: zero validation errors and warnings, nothing leaked, depth buffer present",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.depthBytes", 0) >= 128 * 96 * 4, c)
+    check(f"{scene}: the scene was drawn (meshes and triangles counted)",
+          c.get("render.meshes") in (1, 3) and c.get("render.triangles", 0) >= 3 * 24, {k: v for k, v in c.items() if k.startswith("render.")})
+
+# Task 2.9: a repeating checker texture on a ground plane, mipmapped and sampled with the mip-nearest sampler.
+# Task 2.10: 8 textures in the bindless array, picked by index (3 frames: 8 quads each).
+for scene, textures, quads in (("textured_mips", 1, 3), ("bindless_8", 8, 24)):
+    shot_tex, stats_tex = tmp / f"{scene}.png", tmp / f"{scene}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_tex),
+         "--stats", str(stats_tex), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
+         "--set", f"render.test_scene={scene}"], capture_output=True, text=True, timeout=60)
+    check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_tex, GOLDEN_DIR / f"{scene}_128x96.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_tex.read_text()) if stats_tex.exists() else {}
+    c = c.get("counters", c)
+    check(f"{scene}: zero validation errors and warnings, nothing leaked, {textures} texture(s) and {quads} quads drawn",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.textures") == textures and c.get("render.quads") == quads, {k: v for k, v in c.items() if k.startswith("render.")})
+
+# Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
+shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "ui_user"), "--frames", "3", "--screenshot", str(shot_ui), "--stats", str(stats_ui),
+     "--set", "gpu.validation=true", "--set", "render.width=320", "--set", "render.height=200", "--set", "render.test_triangle=false",
+     "--set", "render.ui=true", "--set", "render.ui_test_window=true"], capture_output=True, text=True, timeout=60)
+check("ui: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_ui, GOLDEN_DIR / "ui_320x200.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("ui: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+c = json.loads(stats_ui.read_text()) if stats_ui.exists() else {}
+c = c.get("counters", c)
+check("ui: zero validation errors and warnings, nothing leaked, the overlay drew", c.get("gpu.validation.errors") == 0
+      and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.ui") == 1 and c.get("render.uiDraws", 0) > 0
+      and c.get("render.uiVertices", 0) > 100, {k: v for k, v in c.items() if k.startswith("render.")})
+
+r = subprocess.run([PLAYER, "--headless", "--user-dir", str(tmp / "bad_scene_user"), "--frames", "1", "--set", "render.test_scene=nope"],
+                   capture_output=True, text=True, timeout=60)
+check("an unknown render.test_scene is a usage error (exit 2)", r.returncode == 2 and "nope" in r.stderr, f"exit {r.returncode}: {r.stderr}")
 
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

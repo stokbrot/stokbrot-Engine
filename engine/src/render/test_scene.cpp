@@ -1,7 +1,13 @@
 // Hand-made test geometry and camera (see stok/render/test_scene.hpp).
 #include "stok/render/test_scene.hpp"
 
+#include <glm/gtc/matrix_transform.hpp>
+#include <imgui.h>
+
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <format>
 
 namespace stok {
 
@@ -46,11 +52,11 @@ void makeTestCubeViewProjection(float aspect, float out[16]) {
     // rows of R = Rx(pitch) * Ry(yaw); a point p goes to R * p (x right, y up, z towards the viewer)
     const float r[3][3] = {{cy, 0, sy}, {sp * sy, cp, -sp * cy}, {-cp * sy, sp, cp * cy}};
     const float scale = 1.0f;
-    // orthographic: x / aspect, y flipped for Vulkan, depth 0.5 - z * 0.25 (nearer is smaller; it stays inside 0..1)
+    // orthographic: x / aspect, y flipped for Vulkan, reversed-Z depth 0.5 + z * 0.25 (nearer is larger; it stays inside 0..1)
     const float rows[4][3] = {
         {scale * r[0][0] / aspect, scale * r[0][1] / aspect, scale * r[0][2] / aspect},
         {-scale * r[1][0], -scale * r[1][1], -scale * r[1][2]},
-        {-0.25f * r[2][0], -0.25f * r[2][1], -0.25f * r[2][2]},
+        {0.25f * r[2][0], 0.25f * r[2][1], 0.25f * r[2][2]},
         {0, 0, 0},
     };
     for (int column = 0; column < 4; ++column) {
@@ -66,6 +72,154 @@ void makeTestCubeViewProjection(float aspect, float out[16]) {
             out[column * 4 + row] = value;
         }
     }
+}
+
+namespace {
+
+MeshDraw drawOf(MeshHandle mesh, const glm::vec3 &position, const glm::vec3 &scale) {
+    const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), scale);
+    MeshDraw draw;
+    draw.mesh = mesh;
+    std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+    return draw;
+}
+
+MeshData solidBox(const float color[3]) {
+    MeshData box = makeColorCube();
+    for (MeshVertex &vertex : box.vertices) {
+        std::copy(color, color + 3, vertex.color);
+    }
+    return box;
+}
+
+} // namespace
+
+TextureData makeCheckerTexture(uint32_t cells, uint32_t cellPixels, GpuFormat format) {
+    TextureData data;
+    data.width = data.height = cells * cellPixels;
+    data.format = format;
+    data.pixels.resize(static_cast<size_t>(data.width) * data.height * 4);
+    for (uint32_t y = 0; y < data.height; ++y) {
+        for (uint32_t x = 0; x < data.width; ++x) {
+            const uint8_t value = ((x / cellPixels + y / cellPixels) % 2 == 0) ? 255 : 0;
+            uint8_t *p = &data.pixels[(static_cast<size_t>(y) * data.width + x) * 4];
+            p[0] = p[1] = p[2] = value;
+            p[3] = 255;
+        }
+    }
+    return data;
+}
+
+void drawUiTestWindow() {
+    static bool checked = true;
+    static float slider = 0.35f;
+    static const float PLOT[] = {0.2f, 0.5f, 0.35f, 0.8f, 0.6f, 0.9f, 0.45f, 0.7f};
+    ImGui::SetNextWindowPos(ImVec2(8.0f, 8.0f));
+    ImGui::SetNextWindowSize(ImVec2(236.0f, 184.0f));
+    ImGui::Begin("Stokbrot Engine", nullptr,
+                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+    ImGui::Text("UI overlay test window");
+    ImGui::TextDisabled("disabled text");
+    ImGui::Separator();
+    ImGui::Button("Button");
+    ImGui::SameLine();
+    ImGui::Checkbox("Checkbox", &checked);
+    ImGui::SliderFloat("Slider", &slider, 0.0f, 1.0f);
+    ImGui::ProgressBar(0.6f, ImVec2(-1.0f, 0.0f));
+    ImGui::PlotLines("##plot", PLOT, 8, 0, nullptr, 0.0f, 1.0f, ImVec2(-1.0f, 36.0f));
+    ImGui::End();
+}
+
+const std::vector<std::string> &testSceneNames() {
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8"};
+    return NAMES;
+}
+
+bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out, std::string *error) {
+    TestScene scene;
+    scene.camera.fovY = glm::radians(50.0f);
+    scene.camera.nearPlane = 0.1f;
+    scene.camera.farPlane = 50.0f;
+    if (name == "overlap_a" || name == "overlap_b") {
+        const MeshHandle cube = renderer.createMesh(makeColorCube(), "overlap_cube", error);
+        if (cube.isNull()) {
+            return false;
+        }
+        const MeshDraw nearCube = drawOf(cube, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
+        const MeshDraw farCube = drawOf(cube, {0.1f, 0.05f, -1.5f}, {1.6f, 1.6f, 1.6f});
+        if (name == "overlap_a") {
+            scene.draws = {nearCube, farCube}; // the far cube is drawn last: without a depth test it would cover the near one
+            scene.camera.position = {3.0f, 2.5f, 5.0f};
+        } else {
+            scene.draws = {farCube, nearCube};
+            scene.camera.position = {-3.0f, 2.5f, 4.0f};
+        }
+        scene.camera.target = {0.3f, 0.2f, -0.5f};
+    } else if (name == "convention") {
+        static const float RED[3] = {1, 0, 0}, GREEN[3] = {0, 1, 0}, BLUE[3] = {0, 0, 1};
+        const MeshHandle red = renderer.createMesh(solidBox(RED), "axis_x", error);
+        const MeshHandle green = renderer.createMesh(solidBox(GREEN), "axis_y", error);
+        const MeshHandle blue = renderer.createMesh(solidBox(BLUE), "axis_z", error);
+        if (red.isNull() || green.isNull() || blue.isNull()) {
+            return false;
+        }
+        // unit cubes stretched to bars 2 long and 0.2 thick, from the origin along each axis
+        scene.draws = {drawOf(red, {1.0f, 0.0f, 0.0f}, {2.0f, 0.2f, 0.2f}), drawOf(green, {0.0f, 1.0f, 0.0f}, {0.2f, 2.0f, 0.2f}),
+                       drawOf(blue, {0.0f, 0.0f, 1.0f}, {0.2f, 0.2f, 2.0f})};
+        scene.camera.position = {3.0f, 2.5f, 4.5f};
+        scene.camera.target = {0.5f, 0.6f, 0.5f};
+    } else if (name == "textured_mips") {
+        const TextureHandle checker = renderer.createTexture(makeCheckerTexture(8, 8), "checker", error);
+        if (checker.isNull()) {
+            return false;
+        }
+        // a 60 x 60 m ground plane (the quad faces +Z, so turn it to face +Y) repeating the checker 30 x 30 times
+        const glm::mat4 model = glm::scale(glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(1, 0, 0)), glm::vec3(60.0f));
+        QuadDraw ground;
+        ground.texture = checker;
+        ground.sampler = SamplerKind::LinearMipNearest;
+        std::memcpy(ground.model, &model[0][0], sizeof(ground.model));
+        ground.uvScale[0] = ground.uvScale[1] = 30.0f;
+        scene.quads = {ground};
+        scene.camera.position = {0.0f, 1.2f, 4.0f};
+        scene.camera.target = {0.0f, 0.0f, -10.0f};
+    } else if (name == "bindless_8") {
+        static const float COLORS[8][3] = {{1, 0, 0}, {0, 1, 0}, {0.2f, 0.3f, 1}, {1, 1, 0}, {0, 1, 1}, {1, 0, 1}, {1, 0.5f, 0}, {1, 1, 1}};
+        TextureHandle textures[8];
+        for (int i = 0; i < 8; ++i) {
+            TextureData data = makeCheckerTexture(static_cast<uint32_t>(i) + 1, 32 / (static_cast<uint32_t>(i) + 1), GpuFormat::Rgba8Srgb);
+            for (size_t p = 0; p + 3 < data.pixels.size(); p += 4) { // white -> the colour of the texture, black stays black
+                for (int c = 0; c < 3; ++c) {
+                    data.pixels[p + static_cast<size_t>(c)] = static_cast<uint8_t>(data.pixels[p + static_cast<size_t>(c)] * COLORS[i][c]);
+                }
+            }
+            data.generateMips = false;
+            textures[i] = renderer.createTexture(data, std::format("bindless_{}", i), error);
+            if (textures[i].isNull()) {
+                return false;
+            }
+        }
+        static constexpr int ORDER[8] = {5, 2, 7, 0, 3, 6, 1, 4}; // not the creation order
+        for (const int i : ORDER) {
+            const float x = (static_cast<float>(i % 4) - 1.5f) * 1.2f;
+            const float y = (0.5f - static_cast<float>(i / 4)) * 1.2f;
+            const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(x, y, 0.0f));
+            QuadDraw quad;
+            quad.texture = textures[i];
+            quad.sampler = SamplerKind::Nearest;
+            std::memcpy(quad.model, &model[0][0], sizeof(quad.model));
+            scene.quads.push_back(quad);
+        }
+        scene.camera.position = {0.0f, 0.0f, 5.0f};
+        scene.camera.target = {0.0f, 0.0f, 0.0f};
+    } else {
+        if (error != nullptr) {
+            *error = std::format("unknown test scene '{}'", name);
+        }
+        return false;
+    }
+    *out = std::move(scene);
+    return true;
 }
 
 } // namespace stok

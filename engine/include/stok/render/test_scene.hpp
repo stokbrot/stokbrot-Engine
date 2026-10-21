@@ -1,7 +1,11 @@
 #pragma once
 
 #include "stok/core/export.hpp"
+#include "stok/render/camera.hpp"
 #include "stok/render/renderer.hpp"
+
+#include <string>
+#include <vector>
 
 // Hand-made geometry and a fixed camera for the golden images of Tasks 2.7 and 2.8, until real scenes exist. Nothing here
 // is part of the renderer's job; it only gives tests and the player something to draw.
@@ -15,5 +19,30 @@ STOK_API MeshData makeColorCube(float halfSize = 0.5f);
 // A fixed orthographic "isometric" view for the test cube: looks at the origin from above, in front and to the right, so
 // the +Y, +Z and +X faces are visible. Column-major, maps to Vulkan clip space (y down, depth 0..1); `aspect` = width / height.
 STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
+
+// Named scenes for the golden images of Task 2.8 (player: --set render.test_scene=NAME). The meshes are created in the renderer
+// (they live until it is destroyed); the camera is a fixed perspective camera, turned into a matrix per frame so a resize keeps the
+// picture right.
+//   overlap_a    two cubes, the far one (bigger, behind) partly hidden by the near one, drawn near first: only the depth test
+//                keeps the far cube from painting over the near one. Seen from +x, +y, +z.
+//   overlap_b    the same cubes from the -x side, drawn far first.
+//   convention   the axes of the coordinate system as bars from the origin: +X red, +Y green, +Z blue, in a right-handed Y-up world.
+//   textured_mips  (Task 2.9) a big ground plane with a repeating checker texture seen at a grazing angle, sampled with
+//                LinearMipNearest so every mip level is a visible band of its own grey.
+//   bindless_8     (Task 2.10) 8 quads in a 4 x 2 grid, each with its own texture (a different colour and a different number of
+//                checker cells), drawn in scrambled order: the fragment shader picks the texture by the index in the push constants.
+// A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,
+// a progress bar and a plot, at fixed places with fixed values. No input reaches it, so every frame looks the same.
+STOK_API void drawUiTestWindow();
+// A black-and-white checker: `cells` x `cells` squares of `cellPixels` texels, white first. Tests and scenes use it.
+STOK_API TextureData makeCheckerTexture(uint32_t cells, uint32_t cellPixels, GpuFormat format = GpuFormat::Rgba8Unorm);
+struct TestScene {
+    std::vector<MeshDraw> draws;
+    std::vector<QuadDraw> quads; // Task 2.9
+    Camera camera;
+};
+STOK_API const std::vector<std::string> &testSceneNames();
+// false and a message in `error` for an unknown name or a mesh that cannot be created
+STOK_API bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out, std::string *error);
 
 } // namespace stok

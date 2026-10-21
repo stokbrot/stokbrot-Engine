@@ -99,6 +99,15 @@ the colour must never flicker black, stretch or tear, the log must show `swapcha
 `--set gpu.present_mode=mailbox` (and `immediate`, `fifo_relaxed`): the log says which mode you actually got. Exit code stays 0.
 Note: while presenting, `app.frame_sleep_ms` no longer applies (vsync paces the loop).
 
+## 6c. Phase 2 gate (Tasks 2.9 to 2.13)
+
+1. `build\dev\bin\stok_player.exe --project projects\sandbox --set render.ui=true --set render.ui_test_window=true --set render.test_scene=textured_mips`:
+   a window with a checker plane (blurry in the distance, no shimmering) and the dark/orange test window top left. Nothing flickers, log has no `[error]`.
+2. Open the run in **RenderDoc**: passes `scene`, `blit`, `ui`, `present` appear as labelled groups; resources have names (`renderer.hdr`, `ui.atlas1`, ...).
+   The HDR image has values above 1.0 only if a scene writes them (the test scenes do not; the unit test does).
+3. Run with Vulkan **synchronization validation** (Vulkan Configurator: enable "Synchronization"), look at the log for any `SYNC-HAZARD`.
+4. Different GPU / driver (if you have one): run `ctest --preset dev` and note differences in the goldens.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

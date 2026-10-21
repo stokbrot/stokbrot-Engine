@@ -48,6 +48,9 @@ struct GpuFrameSlot {
     VkCommandBuffer commands = VK_NULL_HANDLE;
     uint64_t submittedValue = 0; // timeline value this slot's last submit signals (0 = never used)
     std::vector<std::function<void()>> deletions;
+    VkQueryPool queries = VK_NULL_HANDLE;  // 2 timestamps per pass (Task 2.12a); null when the GPU has no timestamps
+    std::vector<std::string> passNames;     // the passes recorded into the slot's command buffer, in order
+    bool timingsPending = false;            // passNames holds passes whose timestamps nobody has read yet
 };
 
 // The window's swapchain (gpu_swapchain.cpp). Main thread only, like the frame functions.
@@ -84,6 +87,12 @@ struct GpuGraphicsPipelineDesc {
     VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;
     VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     bool blend = false; // standard alpha blending on every colour attachment
+    // The depth attachment of the vkCmdBeginRendering this pipeline is used in (UNDEFINED = none). Reversed-Z: the default test is
+    // GREATER and the buffer is cleared to 0 (docs/CONVENTIONS.md).
+    VkFormat depthFormat = VK_FORMAT_UNDEFINED;
+    bool depthTest = false;
+    bool depthWrite = false;
+    VkCompareOp depthCompare = VK_COMPARE_OP_GREATER;
 };
 
 struct GpuDevice::Impl {
@@ -111,6 +120,21 @@ struct GpuDevice::Impl {
     uint32_t currentSlot = 0; // where retire() queues its deletion
     int64_t pendingDeletions = 0;
     int64_t executedDeletions = 0;
+
+    // GPU pass timing (gpu_frames.cpp). Main thread only.
+    struct PassStat {
+        std::string name;
+        double lastMs = 0.0;
+        double totalMs = 0.0;
+        int64_t samples = 0;
+    };
+    bool timestampsSupported = false;
+    double timestampPeriodNs = 1.0; // nanoseconds per tick
+    uint64_t timestampMask = ~0ull; // the valid bits of a timestamp
+    std::vector<PassStat> passStats;
+    int openPass = -1; // index into the current slot's passNames while a pass is open
+    void resolveSlot(GpuFrameSlot &slot);  // the slot's frame is finished: read its timestamps into passStats
+    void resolveFinished();                // every slot whose frame is finished, without waiting
 
     ~Impl();
 
@@ -141,6 +165,8 @@ struct GpuDevice::Impl {
     GpuUploadStats uploadStats;
     mutable std::mutex uploadMutex; // guards the three above
     void destroyUpload();
+    // Records into a one-shot command buffer, submits it on the graphics queue and waits for the fence (gpu_upload.cpp).
+    bool submitOneShot(const std::function<void(VkCommandBuffer)> &record, std::string &error);
 
     // Runs `function` once the GPU has finished the frames that could still use something the caller just stopped
     // using (a view of a retired image, say). Any thread.

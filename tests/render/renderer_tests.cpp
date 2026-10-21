@@ -148,10 +148,10 @@ TEST_CASE("Renderer: reading back without a captured frame is an error, a bad si
     error.clear();
     CHECK(Renderer::create(*device, {.width = 8, .height = 1u << 30}, &error) == nullptr);
     CHECK_FALSE(error.empty());
-    CHECK(device->memoryStats().liveImages == 1); // the failed creates left nothing behind
+    CHECK(device->memoryStats().liveImages == 3); // colour and depth of the first renderer: the failed creates left nothing behind
 }
 
-TEST_CASE("Renderer: stats and GPU memory tags show the target and the readback buffer") {
+TEST_CASE("Renderer: stats and GPU memory tags show the target, the depth buffer and the readback buffer") {
     CleanRun clean;
     auto device = makeDevice();
     {
@@ -165,9 +165,9 @@ TEST_CASE("Renderer: stats and GPU memory tags show the target and the readback 
         renderer->reportStats(stats);
         device->reportStats(stats);
         const GpuDevice::MemoryStats memory = device->memoryStats();
-        CHECK(memory.count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 1);
-        CHECK(memory.count[static_cast<int>(GpuMemoryTag::Readback)] == 1);
-        CHECK(memory.bytes[static_cast<int>(GpuMemoryTag::Readback)] >= 64 * 32 * 4);
+        CHECK(memory.count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 3); // 8-bit target, depth buffer and HDR scene target
+        CHECK(memory.count[static_cast<int>(GpuMemoryTag::Readback)] == 2); // 8-bit and HDR readback buffers
+        CHECK(memory.bytes[static_cast<int>(GpuMemoryTag::Readback)] >= 64 * 32 * (4 + 8));
     }
     const GpuDevice::MemoryStats after = device->memoryStats();
     CHECK(after.liveImages == 0); // the renderer's destructor frees both

@@ -15,8 +15,10 @@ Structure and commands live in [ARCHITECTURE.md](ARCHITECTURE.md); the reasons b
 | Winding | Counter-clockwise seen from outside is the front face. With the projection flipping y, that is `VK_FRONT_FACE_COUNTER_CLOCKWISE` on screen too; back faces are culled. |
 | Time | Gameplay runs on a fixed tick (default 60 Hz, project setting `fixedTickRate`); rendering interpolates. Durations in seconds as `double` or `float`, timings in stats in milliseconds. |
 
-The depth, handedness and Y-flip rules are pinned down by tests in Task 2.8 (projection unit tests and the
-convention test scene). Until then they are rules, not verified facts.
+The depth, handedness and Y-flip rules are verified by Task 2.8: `tests/render/camera_tests.cpp` (the matrices: near maps to 1,
+far to 0, up is -y in clip space, X right) and `tests/render/depth_tests.cpp` (the `convention` test scene on the GPU: +X red ends up
+right of the origin, +Y green above it, +Z blue towards the viewer; draw order does not change the picture; only front faces show).
+Build every projection with `stok/render/camera.hpp`; do not flip y or depth anywhere else.
 
 ## Color and textures
 

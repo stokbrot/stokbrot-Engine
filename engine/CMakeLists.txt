@@ -5,6 +5,8 @@ find_package(SDL3 CONFIG REQUIRED)
 find_package(volk CONFIG REQUIRED)
 find_package(vk-bootstrap CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
+find_package(imgui CONFIG REQUIRED)           # the UI overlay (Task 2.12b)
+find_package(glm CONFIG REQUIRED)             # math types in the public API (camera, Task 2.8)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED) # header-only; PNG read/write in src/core/image.cpp
 
 add_library(stok_engine STATIC
@@ -33,8 +35,10 @@ add_library(stok_engine STATIC
     src/platform/input_trace.cpp
     src/platform/sdl_input.cpp
     src/platform/window.cpp
+    src/render/camera.cpp
     src/render/renderer.cpp
-    src/render/test_scene.cpp)
+    src/render/test_scene.cpp
+    src/render/ui_theme.cpp)
 add_library(stok::engine ALIAS stok_engine)
 
 # include/ is the ONLY public include directory; src/ stays private to the engine
@@ -48,6 +52,12 @@ target_include_directories(stok_engine PRIVATE ${STB_INCLUDE_DIR})
 # volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
     volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator)
+
+# GLM is PUBLIC on purpose: stok/render/camera.hpp hands out glm::mat4 (CONVENTIONS: GLM math types are part of the API).
+target_link_libraries(stok_engine PUBLIC glm::glm)
+# imgui is PUBLIC on purpose: windows are built with ImGui::... calls in the editor, the player and game code (decision 021).
+# The public headers themselves never include imgui.h.
+target_link_libraries(stok_engine PUBLIC imgui::imgui)
 
 # Tracy is PUBLIC on purpose: STOK_PROFILE_ZONE expands in the caller's code (stok/core/profile.hpp).
 # Linking Tracy::TracyClient is what enables it (the target defines TRACY_ENABLE); OFF = not linked.

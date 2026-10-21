@@ -23,6 +23,9 @@ foreach(shader ${STOK_SHADER_SOURCES})
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shader_deps
         COMMAND ${STOK_SLANGC} ${shader}
                 -target spirv -profile spirv_1_6 -warnings-as-errors all
+                # 41012 "profile implicitly upgraded": slang reports capabilities (sparse residency, ...) that
+                # NonUniformResourceIndex on a texture array does not put in the SPIR-V; spirv-val checks the output
+                -warnings-disable 41012
                 -depfile ${shader_depfile}
                 -o ${shader_out}
         DEPENDS ${shader}

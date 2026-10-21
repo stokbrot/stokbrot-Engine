@@ -91,13 +91,13 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 **2.5 Swapchain and presentation.** ✅ done 2026-10-20 (decision 017; 🧑 real-display check pending, HUMAN_CHECKS 6b) Recreate on resize, minimize, present modes. Acceptance: scripted resize/minimize stress with validation on. 🧑 on a real display.
 **2.6 Pipeline builder and shader loading.** ✅ done 2026-10-21 (decision 018) Dynamic rendering, pipeline cache to disk. Acceptance: hard-coded triangle golden image.
 **2.7 Buffers, upload path, vertex pulling.** ✅ done 2026-10-21 (decision 019) Staging upload; mesh drawn from a buffer address. Acceptance: golden image of an indexed cube.
-**2.8 Depth, reversed-Z, camera.** Acceptance: unit tests for projection/view matrices; golden images of two overlapping cubes from fixed cameras; Y/winding convention test scene committed.
-**2.9 Textures, mipmaps, samplers.** Acceptance: golden image of a textured quad with visible mip transitions (checker at distance); sRGB gradient test reads back expected values.
-**2.10 Bindless descriptor array.** Acceptance: test shader samples 8 different textures by index → golden image.
-**2.11 HDR target and blit.** Acceptance: HDR image values above 1.0 survive until the blit (readback check).
-**2.12a Debug names, labels, GPU timestamps.** Acceptance: stats JSON contains GPU pass times (values only sanity-checked).
-**2.12b ImGui overlay with theme.** Acceptance: ImGui screenshot golden. (2.12 was split in two on 2026-10-20: one session each.)
-**2.13 Clean shutdown.** Acceptance: validation leak report empty; ASan clean.
+**2.8 Depth, reversed-Z, camera.** ✅ done 2026-10-21 (decision 020) Acceptance: unit tests for projection/view matrices; golden images of two overlapping cubes from fixed cameras; Y/winding convention test scene committed.
+**2.9 Textures, mipmaps, samplers.** ✅ done 2026-10-21 (decision 021) Acceptance: golden image of a textured quad with visible mip transitions (checker at distance); sRGB gradient test reads back expected values.
+**2.10 Bindless descriptor array.** ✅ done 2026-10-21 (decision 021) Acceptance: test shader samples 8 different textures by index → golden image.
+**2.11 HDR target and blit.** ✅ done 2026-10-21 (decision 021) Acceptance: HDR image values above 1.0 survive until the blit (readback check).
+**2.12a Debug names, labels, GPU timestamps.** ✅ done 2026-10-21 (decision 021) Acceptance: stats JSON contains GPU pass times (values only sanity-checked).
+**2.12b ImGui overlay with theme.** ✅ done 2026-10-21 (decision 022) Acceptance: ImGui screenshot golden. (2.12 was split in two on 2026-10-20: one session each.)
+**2.13 Clean shutdown.** ✅ done 2026-10-21 (tests `Shutdown: ...`, debug preset runs under ASan) Acceptance: validation leak report empty; ASan clean.
 🧑 **Gate after Phase 2:** run on a real GPU, capture in RenderDoc, check validation incl. synchronization validation, note any driver differences.
 
 ### Phase 3: Assets and the cooker

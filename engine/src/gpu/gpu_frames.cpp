@@ -8,6 +8,7 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
+#include <algorithm>
 #include <format>
 
 STOK_DECLARE_LOG_CATEGORY(Gpu)
@@ -24,7 +25,22 @@ bool GpuDevice::Impl::createFrames(std::string &error) {
         error = std::format("cannot create the frame semaphore (VkResult {})", static_cast<int>(result));
         return false;
     }
+    // timestamps need a non-zero number of valid bits on the graphics queue and a device that times graphics and compute alike
+    const std::vector<VkQueueFamilyProperties> families = device.physical_device.get_queue_families();
+    const uint32_t validBits = graphicsQueueFamily < families.size() ? families[graphicsQueueFamily].timestampValidBits : 0;
+    timestampsSupported = validBits > 0 && device.physical_device.properties.limits.timestampComputeAndGraphics == VK_TRUE;
+    timestampPeriodNs = static_cast<double>(device.physical_device.properties.limits.timestampPeriod);
+    timestampMask = validBits >= 64 ? ~0ull : ((1ull << validBits) - 1);
     for (GpuFrameSlot &slot : frames) {
+        if (timestampsSupported) {
+            VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            queryInfo.queryCount = GpuDevice::MAX_PASSES * 2;
+            if (VkResult result = vkCreateQueryPool(device.device, &queryInfo, nullptr, &slot.queries); result != VK_SUCCESS) {
+                error = std::format("cannot create a timestamp query pool (VkResult {})", static_cast<int>(result));
+                return false;
+            }
+        }
         VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT; // re-recorded every frame
         poolInfo.queueFamilyIndex = graphicsQueueFamily;
@@ -46,10 +62,13 @@ bool GpuDevice::Impl::createFrames(std::string &error) {
 
 void GpuDevice::Impl::destroyFrames() {
     for (GpuFrameSlot &slot : frames) {
+        if (slot.queries != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(device.device, slot.queries, nullptr);
+        }
         if (slot.pool != VK_NULL_HANDLE) {
             vkDestroyCommandPool(device.device, slot.pool, nullptr); // frees its command buffer too
-            slot = {};
         }
+        slot = {};
     }
     if (timeline != VK_NULL_HANDLE) {
         vkDestroySemaphore(device.device, timeline, nullptr);
@@ -72,6 +91,94 @@ void GpuDevice::Impl::runAllDeletions() {
     }
 }
 
+// Reads the timestamps of the passes recorded into `slot`; its frame must be finished.
+void GpuDevice::Impl::resolveSlot(GpuFrameSlot &slot) {
+    if (!slot.timingsPending || slot.queries == VK_NULL_HANDLE) {
+        slot.timingsPending = false;
+        return;
+    }
+    slot.timingsPending = false;
+    const uint32_t count = static_cast<uint32_t>(std::min<size_t>(slot.passNames.size(), GpuDevice::MAX_PASSES));
+    if (count == 0) {
+        return;
+    }
+    uint64_t ticks[GpuDevice::MAX_PASSES * 2] = {};
+    const VkResult result = vkGetQueryPoolResults(device.device, slot.queries, 0, count * 2, sizeof(ticks), ticks, sizeof(uint64_t),
+                                                  VK_QUERY_RESULT_64_BIT);
+    if (result != VK_SUCCESS) {
+        return; // not available: the pass was never closed
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint64_t elapsed = (ticks[i * 2 + 1] - ticks[i * 2]) & timestampMask;
+        const double ms = static_cast<double>(elapsed) * timestampPeriodNs * 1e-6;
+        auto found = std::find_if(passStats.begin(), passStats.end(), [&](const PassStat &stat) { return stat.name == slot.passNames[i]; });
+        if (found == passStats.end()) {
+            passStats.push_back({slot.passNames[i]});
+            found = passStats.end() - 1;
+        }
+        found->lastMs = ms;
+        found->totalMs += ms;
+        found->samples += 1;
+    }
+}
+
+void GpuDevice::Impl::resolveFinished() {
+    uint64_t finished = 0;
+    vkGetSemaphoreCounterValue(device.device, timeline, &finished);
+    for (uint32_t i = 0; i < GpuDevice::FRAMES_IN_FLIGHT; ++i) {
+        GpuFrameSlot &slot = frames[i];
+        if (frameOpen && i == currentSlot) {
+            continue; // being recorded: its submittedValue is the previous frame's
+        }
+        if (slot.timingsPending && slot.submittedValue != 0 && finished >= slot.submittedValue) {
+            resolveSlot(slot);
+        }
+    }
+}
+
+void GpuDevice::beginPass(const char *name) {
+    STOK_ASSERT(impl_->frameOpen, "beginPass needs an open frame");
+    STOK_ASSERT(impl_->openPass < 0, "beginPass inside a pass: passes do not nest");
+    GpuFrameSlot &slot = impl_->frames[impl_->currentSlot];
+    const VkCommandBuffer commands = slot.commands;
+    if (impl_->debugUtils) {
+        VkDebugUtilsLabelEXT label{VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT};
+        label.pLabelName = name;
+        vkCmdBeginDebugUtilsLabelEXT(commands, &label);
+    }
+    const uint32_t index = static_cast<uint32_t>(slot.passNames.size());
+    slot.passNames.emplace_back(name);
+    impl_->openPass = static_cast<int>(index);
+    if (slot.queries != VK_NULL_HANDLE && index < MAX_PASSES) {
+        vkCmdWriteTimestamp2(commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, index * 2);
+    }
+}
+
+void GpuDevice::endPass() {
+    STOK_ASSERT(impl_->frameOpen && impl_->openPass >= 0, "endPass without beginPass");
+    GpuFrameSlot &slot = impl_->frames[impl_->currentSlot];
+    const uint32_t index = static_cast<uint32_t>(impl_->openPass);
+    if (slot.queries != VK_NULL_HANDLE && index < MAX_PASSES) {
+        vkCmdWriteTimestamp2(slot.commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, slot.queries, index * 2 + 1);
+        slot.timingsPending = true;
+    }
+    if (impl_->debugUtils) {
+        vkCmdEndDebugUtilsLabelEXT(slot.commands);
+    }
+    impl_->openPass = -1;
+}
+
+std::vector<GpuPassTime> GpuDevice::passTimes() const {
+    impl_->resolveFinished();
+    std::vector<GpuPassTime> times;
+    for (const GpuDevice::Impl::PassStat &stat : impl_->passStats) {
+        times.push_back({stat.name, stat.lastMs, stat.samples > 0 ? stat.totalMs / static_cast<double>(stat.samples) : 0.0, stat.samples});
+    }
+    return times;
+}
+
+bool GpuDevice::timestampsSupported() const { return impl_->timestampsSupported; }
+
 void GpuDevice::beginFrame() {
     STOK_PROFILE_ZONE("GpuDevice beginFrame");
     STOK_ASSERT(!impl_->frameOpen, "beginFrame called twice without endFrame");
@@ -87,6 +194,8 @@ void GpuDevice::beginFrame() {
         const VkResult result = vkWaitSemaphores(impl_->device.device, &waitInfo, UINT64_MAX);
         STOK_ASSERT(result == VK_SUCCESS, "waiting for the frame semaphore failed (VkResult {})", static_cast<int>(result));
     }
+
+    impl_->resolveSlot(slot); // its previous frame is finished: keep that frame's pass times
 
     // The GPU finished every frame up to the slot's previous one, so what was retired during it can go.
     std::vector<std::function<void()>> work;
@@ -108,6 +217,11 @@ void GpuDevice::beginFrame() {
     VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(slot.commands, &beginInfo);
+    slot.passNames.clear();
+    if (slot.queries != VK_NULL_HANDLE) {
+        vkCmdResetQueryPool(slot.commands, slot.queries, 0, MAX_PASSES * 2);
+    }
+    impl_->openPass = -1;
     impl_->frameOpen = true;
     ++impl_->framesBegun;
 }
@@ -115,6 +229,7 @@ void GpuDevice::beginFrame() {
 void GpuDevice::endFrame() {
     STOK_PROFILE_ZONE("GpuDevice endFrame");
     STOK_ASSERT(impl_->frameOpen, "endFrame called without beginFrame");
+    STOK_ASSERT(impl_->openPass < 0, "endFrame inside a pass: endPass is missing"); 
     GpuFrameSlot &slot = impl_->frames[impl_->currentSlot];
     vkEndCommandBuffer(slot.commands);
 

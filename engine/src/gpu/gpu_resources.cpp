@@ -263,6 +263,7 @@ GpuImageHandle GpuDevice::createImage(const GpuImageDesc &desc, std::string *err
     }
 
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    imageInfo.flags = desc.mutableFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = format;
     imageInfo.extent = {desc.width, desc.height, 1};
@@ -377,6 +378,15 @@ void GpuDevice::reportStats(FrameStats &stats) const {
     stats.setCounter("gpu.buffers", memory.liveBuffers);
     stats.setCounter("gpu.images", memory.liveImages);
     stats.setCounter("gpu.frames", framesSubmitted());
+    // GPU time per pass (Task 2.12a), in microseconds: the newest finished frame and the average over all of them
+    int64_t totalUs = 0;
+    for (const GpuPassTime &pass : passTimes()) {
+        stats.setCounter(std::format("gpu.pass.{}.us", pass.name), static_cast<int64_t>(pass.lastMs * 1000.0));
+        stats.setCounter(std::format("gpu.pass.{}.avgUs", pass.name), static_cast<int64_t>(pass.averageMs * 1000.0));
+        totalUs += static_cast<int64_t>(pass.lastMs * 1000.0);
+    }
+    stats.setCounter("gpu.pass.total.us", totalUs);
+    stats.setCounter("gpu.timestamps", timestampsSupported() ? 1 : 0);
     stats.setCounter("gpu.deletions.pending", pendingDeletions());
     stats.setCounter("gpu.deletions.executed", executedDeletions());
     const GpuPipelineStats pipelines = pipelineStats();

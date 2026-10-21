@@ -25,9 +25,14 @@ add_executable(stok_tests
     gpu/gpu_frame_tests.cpp
     gpu/gpu_resource_tests.cpp
     gpu/gpu_swapchain_tests.cpp
+    render/camera_tests.cpp
+    render/depth_tests.cpp
+    render/texture_tests.cpp
+    render/pass_timing_tests.cpp
     render/mesh_tests.cpp
     render/pipeline_tests.cpp
-    render/renderer_tests.cpp)
+    render/renderer_tests.cpp
+    render/ui_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)

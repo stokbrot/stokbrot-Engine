@@ -70,6 +70,14 @@ struct GpuPipelineStats {
     int64_t cacheBytes = 0;     // size of the cache right now
 };
 
+// How long the GPU spent in one named pass (Task 2.12a), from timestamp queries around beginPass/endPass.
+struct GpuPassTime {
+    std::string name;
+    double lastMs = 0.0;    // the newest frame the GPU has finished
+    double averageMs = 0.0; // over every finished frame so far
+    int64_t samples = 0;    // frames measured
+};
+
 // Staging uploads so far (Task 2.7).
 struct GpuUploadStats {
     int64_t uploads = 0;
@@ -124,6 +132,16 @@ class STOK_API GpuDevice {
     void beginFrame();
     // Closes the command buffer and submits it; the semaphore value it signals tells beginFrame when it is done.
     void endFrame();
+    // Debug label and GPU timing around a group of commands in the open frame (Task 2.12a). The label shows up in RenderDoc and
+    // in validation messages (when validation is on); the time is the GPU time between the start and the end of the pass. Passes
+    // do not nest, at most MAX_PASSES per frame (more are labelled but not timed), names are lowercase words ("scene", "blit").
+    static constexpr uint32_t MAX_PASSES = 8;
+    void beginPass(const char *name);
+    void endPass();
+    // The timings of every pass name seen so far, in the order they were first used. Only frames the GPU has finished count, so
+    // right after startup it is empty. Empty too when the GPU cannot take timestamps (timestampsSupported()).
+    std::vector<GpuPassTime> passTimes() const;
+    bool timestampsSupported() const;
     uint32_t frameSlot() const;     // slot of the frame begun last (0 .. FRAMES_IN_FLIGHT-1)
     int64_t framesSubmitted() const; // endFrame calls so far
     void waitIdle();                // blocks until the GPU has finished everything (shutdown, tests)
@@ -140,6 +158,14 @@ class STOK_API GpuDevice {
     // The destination needs the TransferDst usage. Main thread only (it submits to the same queue as the frames). False and a
     // message for a stale handle, a missing usage or a range outside the buffer; nothing is copied then.
     bool uploadToBuffer(GpuBufferHandle dst, uint64_t dstOffset, const void *data, uint64_t size, std::string *error = nullptr);
+    // Texture upload (Task 2.9). `pixels` are the tightly packed texels of mip 0 (size must be width * height * bytes per pixel). With
+    // `generateMips` the rest of the chain is built on the GPU by linear blits (filtering happens in linear light for sRGB formats);
+    // without it the image must have a single mip level. The image needs the Sampled, TransferDst and (for mips) TransferSrc usages.
+    // Afterwards every mip is readable by shaders (shader-read layout) and the copy is visible to every later use. Synchronous and
+    // main-thread only like uploadToBuffer; a stale handle, a missing usage or a size mismatch is refused before Vulkan is called.
+    bool uploadToImage(GpuImageHandle dst, const void *pixels, uint64_t size, bool generateMips, std::string *error = nullptr);
+    // Number of mip levels of a full chain down to 1x1: floor(log2(max(width, height))) + 1; 0 for a zero size.
+    static uint32_t mipLevelCount(uint32_t width, uint32_t height);
     GpuUploadStats uploadStats() const;
     // GPU address of a buffer created with GpuBufferUsage::DeviceAddress, for vertex pulling; 0 for any other buffer or a stale handle.
     uint64_t bufferAddress(GpuBufferHandle handle) const;

@@ -27,6 +27,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -135,6 +136,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
     stok::RenderView renderView;
     std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
+    std::optional<stok::TestScene> testScene; // a named test scene (render.test_scene)
     std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
     const bool presenting = !options.headless; // a real window gets a swapchain; headless runs only render offscreen
     const bool useGpu = presenting || options.headlessVulkan || options.screenshot.has_value();
@@ -391,7 +393,8 @@ int main(int argc, char **argv) {
         renderer = stok::Renderer::create(*gpu,
                                           {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
                                            .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
-                                           .vfs = &vfs},
+                                           .vfs = &vfs,
+                                           .ui = std::get<bool>(cvars.info("render.ui")->value)},
                                           &error);
         if (!renderer) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
@@ -400,6 +403,9 @@ int main(int argc, char **argv) {
         // validated by the cvar, so this cannot fail
         stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value), renderView.clearColor, nullptr);
         renderView.drawTestTriangle = std::get<bool>(cvars.info("render.test_triangle")->value);
+        if (std::get<bool>(cvars.info("render.ui_test_window")->value)) {
+            renderView.ui = [] { stok::drawUiTestWindow(); };
+        }
         if (std::get<bool>(cvars.info("render.test_cube")->value)) {
             const stok::MeshHandle cube = renderer->createMesh(stok::makeColorCube(), "test_cube", &error);
             if (cube.isNull()) {
@@ -407,6 +413,13 @@ int main(int argc, char **argv) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             testMeshes.push_back({.mesh = cube});
+        }
+        if (const std::string sceneName = std::get<std::string>(cvars.info("render.test_scene")->value); !sceneName.empty()) {
+            testScene.emplace();
+            if (!stok::buildTestScene(*renderer, sceneName, &*testScene, &error)) {
+                STOK_LOG_ERROR(Player, "cannot build the test scene: {}", error);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
         }
     }
     if (gpu && gpu->hasSwapchain()) { // the present mode follows its cvar, also while the game runs
@@ -481,6 +494,13 @@ int main(int argc, char **argv) {
                     stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()),
                                                      renderView.viewProjection);
                     renderView.meshes = testMeshes;
+                }
+                if (renderer && testScene) {
+                    const glm::mat4 viewProjection = stok::cameraViewProjection(
+                        testScene->camera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+                    std::memcpy(renderView.viewProjection, &viewProjection[0][0], sizeof(renderView.viewProjection));
+                    renderView.meshes = testScene->draws;
+                    renderView.quads = testScene->quads;
                 }
                 if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
                     renderer->renderFrame(renderView, options.screenshot.has_value());

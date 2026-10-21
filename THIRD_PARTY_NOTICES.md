@@ -15,7 +15,8 @@ Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`
 | [stb](https://github.com/nothings/stb) (`stb_image`, `stb_image_write`) | 2026-08-02 port | MIT or public domain | engine (private): PNG read/write for screenshots and golden images | yes |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | tests only | no |
 | [GLFW](https://www.glfw.org/) | 3.5.1 | zlib/libpng-style license | `samples/hello_triangle` only | no |
-| [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | `samples/hello_triangle` only | no |
+| [Dear ImGui](https://github.com/ocornut/imgui) | 1.92.9 | MIT | engine (public link: windows are built with `ImGui::` calls), UI overlay in `renderer.cpp` | yes (static) |
+| [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | engine (public: `glm::mat4` in `stok/render/camera.hpp`), also `samples/hello_triangle` | no (header-only) |
 
 ## Tools (not redistributed)
 
