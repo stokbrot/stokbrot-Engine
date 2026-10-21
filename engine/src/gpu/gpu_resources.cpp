@@ -65,16 +65,7 @@ VkImageUsageFlags toVk(GpuImageUsage usage) {
     return flags;
 }
 
-VkFormat toVk(GpuFormat format) {
-    switch (format) {
-    case GpuFormat::Rgba8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
-    case GpuFormat::Rgba8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
-    case GpuFormat::Bgra8Srgb: return VK_FORMAT_B8G8R8A8_SRGB;
-    case GpuFormat::Rgba16Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
-    case GpuFormat::Depth32Float: return VK_FORMAT_D32_SFLOAT;
-    }
-    return VK_FORMAT_UNDEFINED;
-}
+VkFormat toVk(GpuFormat format) { return gpuFormatToVk(format); }
 
 bool validTag(GpuMemoryTag tag) {
     const int index = static_cast<int>(tag);
@@ -93,6 +84,74 @@ std::string vkResultText(VkResult result) {
 
 const char *gpuMemoryTagName(GpuMemoryTag tag) { return validTag(tag) ? TAG_NAMES[static_cast<int>(tag)] : "invalid"; }
 
+VkFormat gpuFormatToVk(GpuFormat format) {
+    switch (format) {
+    case GpuFormat::Rgba8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
+    case GpuFormat::Rgba8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
+    case GpuFormat::Bgra8Srgb: return VK_FORMAT_B8G8R8A8_SRGB;
+    case GpuFormat::Rgba16Float: return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case GpuFormat::Depth32Float: return VK_FORMAT_D32_SFLOAT;
+    case GpuFormat::Bc1Unorm: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case GpuFormat::Bc1Srgb: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+    case GpuFormat::Bc3Unorm: return VK_FORMAT_BC3_UNORM_BLOCK;
+    case GpuFormat::Bc3Srgb: return VK_FORMAT_BC3_SRGB_BLOCK;
+    case GpuFormat::Bc4Unorm: return VK_FORMAT_BC4_UNORM_BLOCK;
+    case GpuFormat::Bc5Unorm: return VK_FORMAT_BC5_UNORM_BLOCK;
+    case GpuFormat::Bc6hUfloat: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
+    case GpuFormat::Bc7Unorm: return VK_FORMAT_BC7_UNORM_BLOCK;
+    case GpuFormat::Bc7Srgb: return VK_FORMAT_BC7_SRGB_BLOCK;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+bool gpuFormatIsCompressed(GpuFormat format) { return gpuFormatBlockWidth(format) == 4; }
+
+uint32_t gpuFormatBlockWidth(GpuFormat format) {
+    switch (format) {
+    case GpuFormat::Bc1Unorm:
+    case GpuFormat::Bc1Srgb:
+    case GpuFormat::Bc3Unorm:
+    case GpuFormat::Bc3Srgb:
+    case GpuFormat::Bc4Unorm:
+    case GpuFormat::Bc5Unorm:
+    case GpuFormat::Bc6hUfloat:
+    case GpuFormat::Bc7Unorm:
+    case GpuFormat::Bc7Srgb: return 4;
+    default: return 1;
+    }
+}
+
+uint32_t gpuFormatBlockBytes(GpuFormat format) {
+    switch (format) {
+    case GpuFormat::Bc1Unorm:
+    case GpuFormat::Bc1Srgb:
+    case GpuFormat::Bc4Unorm: return 8;
+    case GpuFormat::Bc3Unorm:
+    case GpuFormat::Bc3Srgb:
+    case GpuFormat::Bc5Unorm:
+    case GpuFormat::Bc6hUfloat:
+    case GpuFormat::Bc7Unorm:
+    case GpuFormat::Bc7Srgb: return 16;
+    default: return gpuFormatBytesPerPixel(format);
+    }
+}
+
+uint64_t gpuImageLevelBytes(GpuFormat format, uint32_t width, uint32_t height) {
+    if (width == 0 || height == 0) {
+        return 0;
+    }
+    const uint64_t block = gpuFormatBlockWidth(format);
+    return ((width + block - 1) / block) * ((height + block - 1) / block) * gpuFormatBlockBytes(format);
+}
+
+uint64_t gpuImageChainBytes(GpuFormat format, uint32_t width, uint32_t height, uint32_t levels) {
+    uint64_t total = 0;
+    for (uint32_t level = 0; level < levels; ++level) {
+        total += gpuImageLevelBytes(format, std::max(width >> level, 1u), std::max(height >> level, 1u));
+    }
+    return total;
+}
+
 const char *gpuFormatName(GpuFormat format) {
     switch (format) {
     case GpuFormat::Rgba8Unorm: return "rgba8_unorm";
@@ -100,6 +159,15 @@ const char *gpuFormatName(GpuFormat format) {
     case GpuFormat::Bgra8Srgb: return "bgra8_srgb";
     case GpuFormat::Rgba16Float: return "rgba16_float";
     case GpuFormat::Depth32Float: return "depth32_float";
+    case GpuFormat::Bc1Unorm: return "bc1_unorm";
+    case GpuFormat::Bc1Srgb: return "bc1_srgb";
+    case GpuFormat::Bc3Unorm: return "bc3_unorm";
+    case GpuFormat::Bc3Srgb: return "bc3_srgb";
+    case GpuFormat::Bc4Unorm: return "bc4_unorm";
+    case GpuFormat::Bc5Unorm: return "bc5_unorm";
+    case GpuFormat::Bc6hUfloat: return "bc6h_ufloat";
+    case GpuFormat::Bc7Unorm: return "bc7_unorm";
+    case GpuFormat::Bc7Srgb: return "bc7_srgb";
     }
     return "invalid";
 }
@@ -111,8 +179,8 @@ uint32_t gpuFormatBytesPerPixel(GpuFormat format) {
     case GpuFormat::Bgra8Srgb:
     case GpuFormat::Depth32Float: return 4;
     case GpuFormat::Rgba16Float: return 8;
+    default: return 0; // block-compressed
     }
-    return 0;
 }
 
 int64_t gpuLeakedResources() { return g_leakedResources.load(std::memory_order_relaxed); }
@@ -260,6 +328,10 @@ GpuImageHandle GpuDevice::createImage(const GpuImageDesc &desc, std::string *err
     const VkFormat format = toVk(desc.format);
     if (format == VK_FORMAT_UNDEFINED) {
         return fail("invalid format");
+    }
+    if (gpuFormatIsCompressed(desc.format) && (desc.width % 4 != 0 || desc.height % 4 != 0)) {
+        return fail(std::format("{} images need a width and height that are multiples of 4 (got {}x{})", gpuFormatName(desc.format),
+                                desc.width, desc.height));
     }
 
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};

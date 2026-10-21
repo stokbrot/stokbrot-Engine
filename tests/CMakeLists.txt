@@ -5,6 +5,14 @@ find_package(SDL3 CONFIG REQUIRED)          # window tests push synthetic SDL ev
 add_executable(stok_tests
     main.cpp
     support/alloc_counter.cpp
+    asset/asset_database_tests.cpp
+    asset/asset_manager_tests.cpp
+    asset/cooked_asset_tests.cpp
+    core/event_bus_tests.cpp
+    core/guid_tests.cpp
+    asset/material_tests.cpp
+    asset/model_importer_tests.cpp
+    asset/texture_importer_tests.cpp
     core/assert_tests.cpp
     core/cvar_tests.cpp
     core/frame_clock_tests.cpp
@@ -31,11 +39,19 @@ add_executable(stok_tests
     render/pass_timing_tests.cpp
     render/mesh_tests.cpp
     render/pipeline_tests.cpp
+    runtime/runtime_tests.cpp
+    scene/reflection_tests.cpp
+    scene/serialization_tests.cpp
+    scene/transform_tests.cpp
+    scene/game_component_tests.cpp
+    scene/world_tests.cpp
     render/renderer_tests.cpp
     render/ui_tests.cpp)
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(stok_tests PRIVATE stok::engine doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
+target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
+# the committed glTF test models (tools/make_test_models.py) the importer tests read
+target_compile_definitions(stok_tests PRIVATE STOK_TEST_ASSETS_DIR="${CMAKE_SOURCE_DIR}/test_assets")
 # the engine shaders and assets the renderer tests load through engine://
 target_compile_definitions(stok_tests PRIVATE STOK_TEST_ENGINE_ASSETS="${CMAKE_BINARY_DIR}/bin/engine_assets")
 add_dependencies(stok_tests stok_shaders stok_engine_assets)
@@ -71,6 +87,27 @@ add_test(NAME player_smoke
             $<TARGET_FILE:stok_player>)
 set_tests_properties(player_smoke PROPERTIES LABELS fast)
 
+# end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)
+add_test(NAME cooker_scan
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/cooker_scan.py
+            $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox)
+set_tests_properties(cooker_scan PROPERTIES LABELS fast TIMEOUT 120)
+
+# end-to-end: `stok_cooker cook` imports the test models into .cache/cooked (incremental, deterministic, errors)
+add_test(NAME cooker_cook
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/cooker_cook.py
+            $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/models)
+set_tests_properties(cooker_cook PROPERTIES LABELS fast TIMEOUT 120)
+
+# importer libraries (fastgltf, meshoptimizer, ...) belong to the cooker side only: neither the engine nor the player may link them.
+# The generator expressions list what each target links; stok_importers is the control that proves the check sees them.
+add_test(NAME importer_link_check
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/importer_link_check.py
+            "stok_engine=$<TARGET_PROPERTY:stok_engine,LINK_LIBRARIES>;$<TARGET_PROPERTY:stok_engine,INTERFACE_LINK_LIBRARIES>"
+            "stok_player=$<TARGET_PROPERTY:stok_player,LINK_LIBRARIES>;$<TARGET_PROPERTY:stok_player,INTERFACE_LINK_LIBRARIES>"
+            "stok_importers=$<TARGET_PROPERTY:stok_importers,LINK_LIBRARIES>;$<TARGET_PROPERTY:stok_importers,INTERFACE_LINK_LIBRARIES>")
+set_tests_properties(importer_link_check PROPERTIES LABELS fast)
+
 # golden images: the compare tool, and an end-to-end check (player --screenshot -> compare tool -> committed golden)
 add_executable(stok_golden_compare golden/golden_compare.cpp)
 target_link_libraries(stok_golden_compare PRIVATE stok::engine)
@@ -79,3 +116,51 @@ add_test(NAME golden_clear_color
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/golden_check.py
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 set_tests_properties(golden_clear_color PROPERTIES LABELS fast TIMEOUT 120)
+
+# Task 3.3b: cooked models drawn by the player (base colour and normals views) against committed golden images
+add_test(NAME golden_models
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/model_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/models ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(golden_models PROPERTIES LABELS fast TIMEOUT 180)
+
+# Task 4.5a: the player loads scene files (the sandbox's start scene, --scene, broken files) and draws them from entities
+add_test(NAME scene_player
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/scene_player.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox)
+set_tests_properties(scene_player PROPERTIES LABELS fast TIMEOUT 300)
+
+# Task 4.5b: a scene built in code, saved, loaded and re-saved by new player processes: byte-identical files, identical screenshots
+add_test(NAME scene_roundtrip
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/scene_roundtrip.py
+            $<TARGET_FILE:stok_tests> $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(scene_roundtrip PROPERTIES LABELS fast TIMEOUT 300)
+
+# Task 3.8: Sponza (third party, fetched by tools/fetch_test_assets.py) cooked, loaded and compared with goldens; SKIPPED when the data is
+# missing. The work folder in the build tree keeps the cooked scene, so only the first run cooks (about 3.5 minutes). SKIPPED in the
+# unoptimized debug (ASan) build: its cooker needs more than 15 minutes for the 69 BC7 textures, and the player side runs in dev/release.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(STOK_SPONZA_SKIP --skip "the debug build's unoptimized cooker is too slow for 69 BC7 textures; run golden_sponza in dev or release")
+endif()
+add_test(NAME golden_sponza
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/sponza_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/external/sponza ${CMAKE_CURRENT_SOURCE_DIR}/golden
+            ${CMAKE_BINARY_DIR}/sponza_work ${STOK_SPONZA_SKIP})
+set_tests_properties(golden_sponza PROPERTIES LABELS "slow" TIMEOUT 1200 SKIP_RETURN_CODE 77)
+
+# Task 3.9: the player's fly camera driven by scripted input (exact distances with --fixed-dt)
+add_test(NAME fly_camera
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/fly_camera.py $<TARGET_FILE:stok_player>)
+set_tests_properties(fly_camera PROPERTIES LABELS fast TIMEOUT 300)
+
+# Task 3.7: hot reload end to end (the player watches a project while the script changes a PNG, then breaks it). Hot reload exists only
+# in development builds (STOK_DEVELOPMENT, the dev preset); elsewhere the test is SKIPPED.
+if(NOT STOK_DEVELOPMENT)
+    set(STOK_HOT_RELOAD_SKIP --skip "hot reload is compiled only into development builds (STOK_DEVELOPMENT, the dev preset)")
+endif()
+add_test(NAME hot_reload
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/hot_reload.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox ${STOK_HOT_RELOAD_SKIP})
+set_tests_properties(hot_reload PROPERTIES LABELS fast TIMEOUT 300 SKIP_RETURN_CODE 77)

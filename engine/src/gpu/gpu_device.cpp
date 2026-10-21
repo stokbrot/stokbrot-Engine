@@ -54,6 +54,7 @@ struct FeatureEntry {
 const FeatureEntry REQUIRED_FEATURES[] = {
     STOK_GPU_FEATURE(core.features, samplerAnisotropy, "1.0"),              // 2.9 samplers
     STOK_GPU_FEATURE(core.features, shaderInt64, "1.0"),                    // 2.7 buffer addresses in shaders
+    STOK_GPU_FEATURE(core.features, textureCompressionBC, "1.0"),           // 3.4a BC1..BC7 textures
     STOK_GPU_FEATURE(v11, shaderDrawParameters, "1.1"),                     // 2.7 base vertex/instance in shaders
     STOK_GPU_FEATURE(v12, bufferDeviceAddress, "1.2"),                      // 2.7 vertex pulling
     STOK_GPU_FEATURE(v12, scalarBlockLayout, "1.2"),                        // 2.7 C++-like buffer layout
@@ -66,6 +67,7 @@ const FeatureEntry REQUIRED_FEATURES[] = {
     STOK_GPU_FEATURE(v12, shaderSampledImageArrayNonUniformIndexing, "1.2"),    // 2.10
     STOK_GPU_FEATURE(v13, dynamicRendering, "1.3"),                         // 2.4 no render passes
     STOK_GPU_FEATURE(v13, synchronization2, "1.3"),                         // 2.3 barriers and submits
+    STOK_GPU_FEATURE(v13, shaderDemoteToHelperInvocation, "1.3"),            // 3.5 discard in the alpha-mask fragment shader
 };
 
 #undef STOK_GPU_FEATURE

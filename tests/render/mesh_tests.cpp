@@ -96,10 +96,10 @@ TEST_CASE("Mesh: the indexed cube is drawn from a buffer address with the right 
     REQUIRE_MESSAGE(!cube.isNull(), error);
     CHECK(scene.renderer->meshCount() == 1);
 
-    const MeshDraw draws[] = {{.mesh = cube}};
+    const MeshDraw draws[] = {{.mesh = cube, .axisColors = true}};
     RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
-    makeTestCubeViewProjection(128.0f / 96.0f, view.viewProjection);
-    view.meshes = draws;
+    makeTestCubeViewProjection(128.0f / 96.0f, view.list.camera.viewProjection);
+    view.list.draws = draws;
     scene.renderer->renderFrame(view, true);
     ImageRgba8 picture;
     REQUIRE_MESSAGE(scene.renderer->readLastCapture(&picture, &error), error);
@@ -116,7 +116,7 @@ TEST_CASE("Mesh: the indexed cube is drawn from a buffer address with the right 
     CHECK(channel(83, 62, 0) == 255);
     CHECK(channel(83, 62, 1) + channel(83, 62, 2) == 0);
     CHECK(scene.device->uploadStats().uploads == 2); // vertices and indices
-    CHECK(scene.device->uploadStats().bytes == 24 * 24 + 36 * 4);
+    CHECK(scene.device->uploadStats().bytes == 24 * 48 + 36 * 4);
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Geometry)] == 2);
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Staging)] == 0); // staging is gone after the copy
     CHECK(scene.renderer->framesRendered() == 1);
@@ -230,10 +230,10 @@ TEST_CASE("Mesh: destroying a mesh that frames in flight still draw is safe, and
     REQUIRE_MESSAGE(!second.isNull(), error);
     CHECK(scene.renderer->meshCount() == 2);
 
-    const MeshDraw draws[] = {{.mesh = first}};
+    const MeshDraw draws[] = {{.mesh = first, .axisColors = true}};
     RenderView view;
-    makeTestCubeViewProjection(32.0f / 24.0f, view.viewProjection);
-    view.meshes = draws;
+    makeTestCubeViewProjection(32.0f / 24.0f, view.list.camera.viewProjection);
+    view.list.draws = draws;
     for (int frame = 0; frame < 3; ++frame) {
         scene.renderer->renderFrame(view, false); // the GPU may still be on the last of these when the mesh goes
     }
@@ -244,4 +244,23 @@ TEST_CASE("Mesh: destroying a mesh that frames in flight still draw is safe, and
     scene.renderer->renderFrame({}, false);
     scene.renderer->renderFrame({}, false);
     // `second` is still alive here: the renderer's destructor frees it (CleanRun checks that nothing leaked)
+}
+
+TEST_CASE("RenderList: a shadow-only draw is not drawn in the colour pass, lights are accepted") {
+    CleanRun clean;
+    Scene scene;
+    std::string error;
+    const MeshHandle cube = scene.renderer->createMesh(makeColorCube(), "cube", &error);
+    REQUIRE_MESSAGE(!cube.isNull(), error);
+
+    const MeshDraw shadowOnly[] = {{.mesh = cube, .axisColors = true, .flags = DRAW_SHADOW_ONLY | DRAW_CASTS_SHADOW}};
+    const RenderLight lights[] = {{.type = LightType::Directional}, {.type = LightType::Point}};
+    RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
+    makeTestCubeViewProjection(128.0f / 96.0f, view.list.camera.viewProjection);
+    view.list.draws = shadowOnly;
+    view.list.lights = lights;
+    scene.renderer->renderFrame(view, true);
+    ImageRgba8 picture;
+    REQUIRE_MESSAGE(scene.renderer->readLastCapture(&picture, &error), error);
+    CHECK(picture.pixel(64, 28)[0] + picture.pixel(64, 28)[1] + picture.pixel(64, 28)[2] == 0); // where the cube's top would be
 }

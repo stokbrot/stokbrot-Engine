@@ -207,6 +207,9 @@ bool GpuDevice::uploadToImage(GpuImageHandle dst, const void *pixels, uint64_t s
     if (!generateMips && desc.mipLevels != 1) {
         return fail(std::format("image '{}' has {} mip levels: only mip 0 would be filled (use generateMips)", desc.name, desc.mipLevels));
     }
+    if (gpuFormatIsCompressed(desc.format)) {
+        return fail(std::format("image '{}' is {}: block-compressed images are filled with uploadMipChain", desc.name, gpuFormatName(desc.format)));
+    }
     const uint64_t expected = static_cast<uint64_t>(desc.width) * desc.height * gpuFormatBytesPerPixel(desc.format);
     if (size != expected) {
         return fail(std::format("image '{}' is {}x{} ({} bytes) but {} bytes were given", desc.name, desc.width, desc.height, expected, size));
@@ -295,6 +298,113 @@ bool GpuDevice::uploadToImage(GpuImageHandle dst, const void *pixels, uint64_t s
                         VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
             }
             barrier(commands, levels - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, TRANSFER,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
+        },
+        message);
+    destroyBuffer(staging); // the copy has finished
+    if (!ok) {
+        return fail(message);
+    }
+
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::lock_guard lock(impl_->uploadMutex);
+    impl_->uploadStats.uploads += 1;
+    impl_->uploadStats.bytes += static_cast<int64_t>(size);
+    impl_->uploadStats.seconds += seconds;
+    return true;
+}
+
+bool GpuDevice::uploadMipChain(GpuImageHandle dst, const void *data, uint64_t size, std::string *error) {
+    STOK_PROFILE_ZONE("GpuDevice uploadMipChain");
+    const auto start = std::chrono::steady_clock::now();
+    auto fail = [&](std::string message) {
+        message = std::format("cannot upload a {} byte mip chain to an image: {}", size, message);
+        STOK_LOG_ERROR(Gpu, "{}", message);
+        if (error != nullptr) {
+            *error = std::move(message);
+        }
+        return false;
+    };
+    if (size == 0 || data == nullptr) {
+        return fail("nothing to upload");
+    }
+
+    VkImage destination = VK_NULL_HANDLE;
+    GpuImageDesc desc;
+    {
+        std::lock_guard lock(impl_->resourceMutex);
+        const GpuImageData *image = impl_->images.get(dst);
+        if (image == nullptr) {
+            return fail("the destination image handle is null or stale");
+        }
+        desc = image->desc;
+        destination = image->image;
+    }
+    if (!hasUsage(desc.usage, GpuImageUsage::TransferDst)) {
+        return fail(std::format("image '{}' was not created with the TransferDst usage", desc.name));
+    }
+    const uint64_t expected = gpuImageChainBytes(desc.format, desc.width, desc.height, desc.mipLevels);
+    if (size != expected) {
+        return fail(std::format("image '{}' is {}x{} {} with {} mip level(s), which is {} bytes, but {} bytes were given", desc.name,
+                                desc.width, desc.height, gpuFormatName(desc.format), desc.mipLevels, expected, size));
+    }
+
+    GpuBufferDesc stagingDesc;
+    stagingDesc.size = size;
+    stagingDesc.usage = GpuBufferUsage::TransferSrc;
+    stagingDesc.location = GpuMemoryLocation::Upload;
+    stagingDesc.tag = GpuMemoryTag::Staging;
+    stagingDesc.name = "upload.staging";
+    std::string stagingError;
+    const GpuBufferHandle staging = createBuffer(stagingDesc, &stagingError);
+    if (staging.isNull()) {
+        return fail(stagingError);
+    }
+    VkBuffer stagingBuffer = VK_NULL_HANDLE;
+    {
+        std::lock_guard lock(impl_->resourceMutex);
+        const GpuBufferData *buffer = impl_->buffers.get(staging);
+        stagingBuffer = buffer->buffer;
+        std::memcpy(buffer->mapped, data, size);
+        vmaFlushAllocation(impl_->allocator, buffer->allocation, 0, VK_WHOLE_SIZE);
+    }
+
+    const uint32_t levels = desc.mipLevels;
+    std::string message;
+    const bool ok = impl_->submitOneShot(
+        [&](VkCommandBuffer commands) {
+            auto barrier = [&](VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
+                               VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+                VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                b.srcStageMask = srcStage;
+                b.srcAccessMask = srcAccess;
+                b.dstStageMask = dstStage;
+                b.dstAccessMask = dstAccess;
+                b.oldLayout = from;
+                b.newLayout = to;
+                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                b.image = destination;
+                b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1};
+                VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dependency.imageMemoryBarrierCount = 1;
+                dependency.pImageMemoryBarriers = &b;
+                vkCmdPipelineBarrier2(commands, &dependency);
+            };
+            barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT);
+            std::vector<VkBufferImageCopy> regions(levels);
+            uint64_t offset = 0;
+            for (uint32_t level = 0; level < levels; ++level) {
+                const uint32_t width = std::max(desc.width >> level, 1u);
+                const uint32_t height = std::max(desc.height >> level, 1u);
+                regions[level].bufferOffset = offset; // a multiple of the block size: every level is whole blocks
+                regions[level].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+                regions[level].imageExtent = {width, height, 1};
+                offset += gpuImageLevelBytes(desc.format, width, height);
+            }
+            vkCmdCopyBufferToImage(commands, stagingBuffer, destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, levels, regions.data());
+            barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
         },
         message);

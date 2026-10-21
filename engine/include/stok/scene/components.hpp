@@ -1,0 +1,84 @@
+#pragma once
+
+#include "stok/core/guid.hpp"
+#include "stok/scene/world.hpp"
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <string>
+
+// Core components (Task 4.2). Plain data only; the logic lives in systems (transform.hpp). Every entity can have any of them.
+
+namespace stok {
+
+struct Name {
+    std::string value;
+};
+
+// The stable identity of an entity across save and load (scene files reference entities by this GUID).
+struct IdComponent {
+    Guid guid;
+};
+
+// Local transform, relative to the parent (or the world for a root). Rotation is a unit quaternion, scale is per axis.
+struct Transform {
+    glm::vec3 position{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 scale{1.0f};
+
+    friend bool operator==(const Transform &, const Transform &) = default;
+};
+
+// Written by the transform update, never by hand. `previous` is the world matrix at the start of the current fixed tick, the
+// renderer interpolates between it and `world`. `applied` is the local transform `world` was computed from (change detection).
+struct WorldTransform {
+    glm::mat4 world{1.0f};
+    glm::mat4 previous{1.0f};
+    Transform applied;
+    bool computed = false; // false until the first update; that one also sets previous = world
+};
+
+// Tree links; entities without this component are roots without children. Use setParent() to change them, never write them directly.
+struct Hierarchy {
+    Entity parent = entt::null;
+    Entity firstChild = entt::null;
+    Entity nextSibling = entt::null;
+    Entity prevSibling = entt::null;
+};
+
+// Render components (Task 4.3b). Assets are referenced by GUID; the `runtime` module resolves them (decision 026).
+struct MeshRenderer {
+    Guid model;                      // a cooked model; a GUID that cannot be loaded draws the asset manager's fallback cube
+    bool castsShadow = true;
+    bool shadowOnly = false;         // casts a shadow but is not drawn in the colour pass
+    bool ownerOnly = false;          // first-person arms: only the owner's view sees it
+    bool hiddenFromOwner = false;    // the player's own body: everybody but the owner sees it
+};
+
+// A perspective camera looking down the entity's -Z. The renderer draws from the active one with the lowest entity id; the aspect ratio
+// comes from the render target. Camera entities are not interpolated: they are moved per frame, by the camera rig in Presentation.
+struct CameraComponent {
+    float fovY = 1.0471976f; // radians, vertical, 60 degrees
+    float nearPlane = 0.1f;
+    float farPlane = 100.0f;
+    bool active = true;
+};
+
+enum class LightKind : uint8_t { Directional, Point, Spot };
+
+// Position and direction (-Z) come from the entity's transform. Stored in the render list, not shaded before Phase 5.
+struct LightComponent {
+    LightKind kind = LightKind::Point;
+    glm::vec3 color{1.0f};
+    float intensity = 1.0f;
+    float range = 10.0f;
+    bool castsShadows = false;
+};
+
+// Tags. Static: never moves by itself (its Transform is not watched for changes), it still follows a moving parent.
+// TransformDirty: the local transform changed (or the entity is new); the next update recomputes this entity and its subtree.
+struct Static {};
+struct TransformDirty {};
+
+} // namespace stok

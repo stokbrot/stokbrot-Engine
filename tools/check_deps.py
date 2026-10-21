@@ -25,7 +25,9 @@ ALLOWED = {
     "platform": {"core", "platform"},
     "gpu": {"core", "platform", "gpu"},
     "render": {"core", "platform", "gpu", "render"},  # the renderer never sees scene/ECS
-    "scene": {"core", "scene"},
+    "asset": {"core", "platform", "gpu", "render", "asset"},  # decision 023; only editor/player/cooker use it
+    "scene": {"core", "scene"},  # the ECS world, components, reflection, scene files; never the GPU (decision 026)
+    "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "runtime"},  # glue: extraction, asset resolution (decision 026)
     "physics": {"core", "physics"},
     "audio": {"core", "audio"},
     "anim": {"core", "anim"},
@@ -180,6 +182,9 @@ SELF_TEST_CASES = {
     "core includes private mirror": ("engine/src/core/a.cpp", '#include "core/secret.hpp"\n', 0),
     "render includes core": ("engine/src/render/a.cpp", '#include "stok/core/ok.hpp"\n', 0),
     "core includes render": ("engine/src/core/a.cpp", '#include "stok/render/ok.hpp"\n', 1),
+    "asset includes render": ("engine/src/asset/a.cpp", '#include "stok/render/ok.hpp"\n#include "stok/core/ok.hpp"\n', 0),
+    "render includes asset": ("engine/src/render/a.cpp", '#include "stok/asset/ok.hpp"\n', 1),
+    "asset includes scene": ("engine/src/asset/a.cpp", '#include "stok/scene/ok.hpp"\n', 1),
     "render includes scene": ("engine/src/render/a.cpp", '#include <stok/scene/ok.hpp>\n', 1),
     "scene includes physics": ("engine/src/scene/a.cpp", '#include "stok/physics/x.hpp"\n', 1),
     "scene includes core": ("engine/src/scene/a.cpp", '#include "stok/core/ok.hpp"\n', 0),

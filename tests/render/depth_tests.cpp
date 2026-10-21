@@ -68,8 +68,8 @@ struct Scene {
     ImageRgba8 shoot(std::span<const MeshDraw> draws, const Camera &camera) {
         RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
         const glm::mat4 viewProjection = cameraViewProjection(camera, static_cast<float>(WIDTH) / static_cast<float>(HEIGHT));
-        std::memcpy(view.viewProjection, &viewProjection[0][0], sizeof(view.viewProjection));
-        view.meshes = draws;
+        std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));
+        view.list.draws = draws;
         renderer->renderFrame(view, true);
         ImageRgba8 picture;
         std::string error;

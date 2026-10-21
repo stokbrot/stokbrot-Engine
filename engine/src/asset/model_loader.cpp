@@ -1,0 +1,169 @@
+#include "stok/asset/model_loader.hpp"
+
+#include "asset/asset_log.hpp"
+#include "stok/asset/cooked_asset.hpp"
+#include "stok/asset/material_asset.hpp"
+#include "stok/asset/material_loader.hpp"
+#include "stok/asset/texture_loader.hpp"
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+#include "stok/core/vfs.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <format>
+#include <map>
+
+namespace stok {
+
+static_assert(sizeof(MeshVertex) == sizeof(ModelVertex) && offsetof(MeshVertex, normal) == offsetof(ModelVertex, normal) &&
+                  offsetof(MeshVertex, uv) == offsetof(ModelVertex, uv) && offsetof(MeshVertex, tangent) == offsetof(ModelVertex, tangent),
+              "the renderer's vertex is the cooked vertex");
+
+namespace {
+
+bool fail(std::string *error, std::string message) {
+    if (error != nullptr) {
+        *error = std::move(message);
+    }
+    return false;
+}
+
+} // namespace
+
+std::optional<ModelData> loadCookedModel(Vfs &vfs, Guid guid, std::string *error) {
+    STOK_PROFILE_ZONE("asset loadCookedModel");
+    const std::string path = cookedPath(guid);
+    std::string message;
+    const std::optional<std::vector<uint8_t>> bytes = vfs.readFile(path, &message);
+    if (!bytes) {
+        fail(error, std::format("cannot read model {}: {} (run stok_cooker cook)", guid.toString(), message));
+        return std::nullopt;
+    }
+    const std::optional<CookedAsset> cooked = readCooked(*bytes, &message);
+    if (!cooked) {
+        fail(error, std::format("model {}: {}", guid.toString(), message));
+        return std::nullopt;
+    }
+    if (cooked->header.type != AssetType::Model || !(cooked->header.guid == guid)) {
+        fail(error, std::format("{} does not hold the model {}", path, guid.toString()));
+        return std::nullopt;
+    }
+    std::optional<ModelData> model = readModelPayload(cooked->payload, &message);
+    if (!model) {
+        fail(error, std::format("model {}: {}", guid.toString(), message));
+    }
+    return model;
+}
+
+void modelDebugColor(uint32_t materialSlot, float out[4]) {
+    static const float PALETTE[6][3] = {{0.80f, 0.35f, 0.25f}, {0.30f, 0.65f, 0.35f}, {0.30f, 0.45f, 0.85f},
+                                        {0.85f, 0.75f, 0.25f}, {0.65f, 0.35f, 0.80f}, {0.30f, 0.75f, 0.75f}};
+    if (materialSlot == MODEL_NO_MATERIAL) {
+        std::fill(out, out + 3, 0.7f);
+    } else {
+        std::copy(PALETTE[materialSlot % 6], PALETTE[materialSlot % 6] + 3, out);
+    }
+    out[3] = 1.0f;
+}
+
+bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error) {
+    STOK_PROFILE_ZONE("asset uploadModel");
+    MeshData data;
+    data.vertices.resize(model.vertices.size());
+    std::memcpy(data.vertices.data(), model.vertices.data(), model.vertices.size() * sizeof(ModelVertex));
+    data.indices = model.indices;
+    UploadedModel result;
+    std::string message;
+    result.mesh = renderer.createMesh(data, name, &message);
+    if (result.mesh.isNull()) {
+        return fail(error, message);
+    }
+    for (const ModelInstance &instance : model.instances) {
+        const ModelMesh &mesh = model.meshes[instance.meshIndex];
+        for (uint32_t s = 0; s < mesh.submeshCount; ++s) {
+            const size_t submeshIndex = mesh.firstSubmesh + s;
+            const ModelSubmesh &submesh = model.submeshes[submeshIndex];
+            const ModelLod &lod = model.lod(submeshIndex, 0);
+            MeshDraw draw;
+            draw.mesh = result.mesh;
+            std::memcpy(draw.model, instance.world, sizeof(draw.model));
+            modelDebugColor(submesh.materialSlot, draw.baseColor);
+            draw.firstIndex = lod.firstIndex;
+            draw.indexCount = lod.indexCount;
+            draw.vertexOffset = static_cast<int32_t>(submesh.vertexOffset);
+            result.draws.push_back(draw);
+            result.drawMaterialSlots.push_back(submesh.materialSlot);
+        }
+    }
+    *out = std::move(result);
+    return true;
+}
+
+void applyModelMaterials(Renderer &renderer, Vfs &vfs, Guid modelGuid, UploadedModel *model, int *loadedMaterials, int *missingMaterials) {
+    STOK_PROFILE_ZONE("asset applyModelMaterials");
+    struct Slot {
+        bool tried = false;
+        bool ok = false;
+        MaterialData material;
+        TextureHandle texture;
+    };
+    std::map<uint32_t, Slot> slots;
+    int loaded = 0, missing = 0;
+    for (size_t i = 0; i < model->draws.size(); ++i) {
+        const uint32_t slot = model->drawMaterialSlots[i];
+        if (slot == MODEL_NO_MATERIAL) {
+            continue;
+        }
+        Slot &entry = slots[slot];
+        if (!entry.tried) {
+            entry.tried = true;
+            std::string error;
+            if (loadCookedMaterial(vfs, modelMaterialGuid(modelGuid, slot), &entry.material, &error)) {
+                entry.ok = true;
+                ++loaded;
+                const Guid textureGuid = entry.material.textures[static_cast<size_t>(MaterialTexture::BaseColor)];
+                if (!textureGuid.isNull()) {
+                    TextureData data;
+                    if (!loadCookedTexture(vfs, textureGuid, &data, &error)) {
+                        STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
+                    } else {
+                        entry.texture = renderer.createTexture(data, "material." + textureGuid.toString(), &error);
+                        if (entry.texture.isNull()) {
+                            STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
+                        } else {
+                            model->textures.push_back(entry.texture);
+                        }
+                    }
+                }
+            } else {
+                ++missing;
+                STOK_LOG_WARN(Asset, "material slot {} of model {} keeps its debug colour: {}", slot, modelGuid.toString(), error);
+            }
+        }
+        if (!entry.ok) {
+            continue;
+        }
+        MeshDraw &draw = model->draws[i];
+        std::copy(entry.material.baseColorFactor, entry.material.baseColorFactor + 4, draw.baseColor);
+        draw.texture = entry.texture;
+        draw.alphaCutoff = entry.material.alphaMode == AlphaMode::Mask ? std::max(entry.material.alphaCutoff, 1.0f / 255.0f) : 0.0f;
+        draw.doubleSided = entry.material.doubleSided;
+    }
+    if (loadedMaterials != nullptr) {
+        *loadedMaterials = loaded;
+    }
+    if (missingMaterials != nullptr) {
+        *missingMaterials = missing;
+    }
+}
+
+void destroyModel(Renderer &renderer, UploadedModel &model) {
+    for (const TextureHandle texture : model.textures) {
+        renderer.destroyTexture(texture);
+    }
+    renderer.destroyMesh(model.mesh);
+    model = {};
+}
+
+} // namespace stok

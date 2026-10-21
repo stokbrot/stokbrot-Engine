@@ -164,6 +164,11 @@ class STOK_API GpuDevice {
     // Afterwards every mip is readable by shaders (shader-read layout) and the copy is visible to every later use. Synchronous and
     // main-thread only like uploadToBuffer; a stale handle, a missing usage or a size mismatch is refused before Vulkan is called.
     bool uploadToImage(GpuImageHandle dst, const void *pixels, uint64_t size, bool generateMips, std::string *error = nullptr);
+    // Upload of a complete, precomputed mip chain (Task 3.4a; the only way to fill a block-compressed image). `data` holds all
+    // `mipLevels` levels of the image one after the other, level 0 first, each tightly packed in whole blocks (gpuImageChainBytes gives the
+    // size); every level is copied as it is, nothing is filtered. Needs the TransferDst usage. Afterwards every mip is readable by shaders.
+    // Refused before Vulkan is called: a stale handle, a missing usage, a size that is not gpuImageChainBytes(...) of the image.
+    bool uploadMipChain(GpuImageHandle dst, const void *data, uint64_t size, std::string *error = nullptr);
     // Number of mip levels of a full chain down to 1x1: floor(log2(max(width, height))) + 1; 0 for a zero size.
     static uint32_t mipLevelCount(uint32_t width, uint32_t height);
     GpuUploadStats uploadStats() const;

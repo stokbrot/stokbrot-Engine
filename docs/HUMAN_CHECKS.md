@@ -108,6 +108,39 @@ Note: while presenting, `app.frame_sleep_ms` no longer applies (vsync paces the 
 3. Run with Vulkan **synchronization validation** (Vulkan Configurator: enable "Synchronization"), look at the log for any `SYNC-HAZARD`.
 4. Different GPU / driver (if you have one): run `ctest --preset dev` and note differences in the goldens.
 
+## 6d. Phase 3 gate (Tasks 3.1 to 3.8)
+
+1. **Hot reload in a real window.** Cook a project first (`build\dev\bin\stok_cooker.exe cook --project projects\sandbox`), then run
+   `build\dev\bin\stok_player.exe --project projects\sandbox --set asset.hot_reload=true --set render.debug_texture=<guid of a PNG in projects\sandbox\assets>`
+   (GUIDs: `stok_cooker scan --project projects\sandbox`). Open the PNG in an image editor, change it, save: within about a second the window shows the new image
+   and the log says `reloaded texture <guid>`. Save a broken file (rename a .txt to .png): the log shows `[error] hot reload: cooking ... failed`, the old image stays.
+2. **Sponza next to the glTF Sample Viewer.** `python tools\fetch_test_assets.py`, then `ctest --preset dev -R golden_sponza` (first run cooks, about 3.5 minutes).
+   Open `tests\golden\sponza_west_to_east_320x180.png` and the same view in the Khronos glTF Sample Viewer with "unlit" rendering: same geometry, textures
+   right way up, foliage cut out (no black boxes around leaves), banners and arches in the same places.
+3. **BC formats in RenderDoc.** Capture `stok_player.exe --project <cooked sponza project> --set render.debug_model=<guid> --set render.model_materials=1`
+   (the cooked project is `build\dev\sponza_work\project` after step 2; GUID from `stok_cooker scan`): the Texture Viewer shows the 25 base colour
+   textures as `BC7_SRGB`, 1024x1024, 11 mips, with no blocky artefacts beyond normal BC7 quality.
+4. **Fly camera feel (Task 3.9).** Run the Sponza command from step 3 without `--headless` (or `--set render.test_scene=convention`): hold the right
+   mouse button and look around (smooth, no jumps, the pointer is hidden while held and comes back on release), fly with WASD/E/Q, try Shift and the wheel.
+   Tune `--set camera.look_sensitivity=...` / `camera.fly_speed=...` if the defaults feel wrong and note the values you like.
+5. **API review of the `asset` module** (`engine/include/stok/asset/`): handles, states, `AssetManager`, `AssetWatcher`. Is this what the game and editor
+   should program against? Things to question: `reload()` visible to callers, the upload budget cvar, the fallback assets.
+
+## 6e. Phase 4 gate (Tasks 4.1 to 4.7)
+
+1. **The sandbox scene in a real window.** Cook once (`build\dev\bin\stok_cooker.exe cook --project projects\sandbox`), then
+   `build\dev\bin\stok_player.exe --project projects\sandbox`: the project's start scene `scenes/main.scene` opens (a crate with a smaller crate as its child,
+   seen from the scene's camera entity). Fly with the right mouse button + WASD/E/Q. Nothing flickers, the pointer comes back on release, closing the window
+   exits cleanly. Add `--save-scene %TEMP%\main_resaved.scene --frames 120 --headless`-style runs only if you want to compare files by hand.
+2. **Review the file format.** Open `projects/sandbox/scenes/main.scene`: is this what you want to diff, merge and hand-edit (sorted by GUID, every field written,
+   enum names, GUID references)? Decision 028 lists what was rejected. Changing it later bumps the file version, so now is the cheap moment.
+3. **Review the public API** (`engine/include/stok/scene/`, `runtime/`, `core/event_bus.hpp`): `World` (stages, `events()`), the components, `TypeRegistry`
+   (`registerComponent<T>("name").field(...)`), `saveScene*/loadScene*`, prefabs, `SceneRuntime`. The editor (Phase 6) and Lua (Phase 8) build on these.
+   Things to question: components as plain data with GUID asset references, `Entity` as a raw `entt::entity`, the closed field-type set (no arrays or nested
+   structs yet), prefabs without nesting or overrides.
+4. **Interpolation by eye.** Run a scene with a moving parent at a low tick rate (`--set` the project's `fixedTickRate` in `project.cfg` to 10, move something from
+   a system) and check the motion looks smooth between ticks (the unit tests check the maths, not the look).
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

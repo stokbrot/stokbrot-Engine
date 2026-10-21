@@ -1,5 +1,11 @@
 // Textures, mip chains and samplers on the real GPU (Task 2.9): the upload keeps the colour space rules, the mip chain averages
 // the texels, and the samplers differ the way they should. The shaders come from the build folder.
+#include "importers/texture_importer.hpp"
+#include "stok/asset/cooked_asset.hpp"
+#include "stok/core/guid.hpp"
+#include "stok/asset/texture_asset.hpp"
+#include "stok/asset/texture_loader.hpp"
+#include "stok/core/image.hpp"
 #include "stok/core/vfs.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/render/renderer.hpp"
@@ -7,8 +13,11 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -70,7 +79,7 @@ struct Scene {
         quad.uvScale[0] = quad.uvScale[1] = uvScale;
         RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
         const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        std::memcpy(view.viewProjection, identity, sizeof(identity));
+        std::memcpy(view.list.camera.viewProjection, identity, sizeof(identity));
         view.quads = std::span<const QuadDraw>(&quad, 1);
         renderer->renderFrame(view, true);
         ImageRgba8 picture;
@@ -270,22 +279,19 @@ TEST_CASE("HDR: values above 1.0 survive in the scene target until the blit clam
     CleanRun clean;
     Scene scene(32, 32);
     std::string error;
-    MeshData cube = makeColorCube();
-    for (MeshVertex &vertex : cube.vertices) {
-        vertex.color[0] = 4.0f;
-        vertex.color[1] = 2.0f;
-        vertex.color[2] = 0.25f;
-    }
-    const MeshHandle mesh = scene.renderer->createMesh(cube, "bright_cube", &error);
+    const MeshHandle mesh = scene.renderer->createMesh(makeColorCube(), "bright_cube", &error);
     REQUIRE_MESSAGE(!mesh.isNull(), error);
 
     MeshDraw draw;
     draw.mesh = mesh;
+    draw.baseColor[0] = 4.0f; // the colour is a factor now
+    draw.baseColor[1] = 2.0f;
+    draw.baseColor[2] = 0.25f;
     const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::memcpy(draw.model, identity, sizeof(identity));
     RenderView view{.clearColor = {0.0f, 0.0f, 8.0f, 1.0f}}; // the clear colour is HDR too: blue 8.0
-    makeTestCubeViewProjection(1.0f, view.viewProjection);
-    view.meshes = std::span<const MeshDraw>(&draw, 1);
+    makeTestCubeViewProjection(1.0f, view.list.camera.viewProjection);
+    view.list.draws = std::span<const MeshDraw>(&draw, 1);
     scene.renderer->renderFrame(view, true);
 
     std::vector<float> hdr;
@@ -315,4 +321,280 @@ TEST_CASE("HDR: values above 1.0 survive in the scene target until the blit clam
         }
     }
     CHECK_MESSAGE(bright > 100, "the cube must cover part of the picture, got ", bright, " pixels of value 4.0");
+}
+
+// ---- Block-compressed textures (Task 3.4a) ----
+
+namespace {
+
+void putU16(std::vector<uint8_t> &out, uint16_t value) {
+    out.push_back(static_cast<uint8_t>(value & 0xFF));
+    out.push_back(static_cast<uint8_t>(value >> 8));
+}
+
+// A BC1 block that decodes to one flat colour (RGB565 endpoint with 0 or full channels, all 16 indices 0 = colour0).
+void putBc1Solid(std::vector<uint8_t> &out, uint16_t rgb565) {
+    putU16(out, rgb565);
+    putU16(out, 0);
+    out.insert(out.end(), 4, 0);
+}
+
+// A BC4 block with red0 = 255, red1 = 0 and index 0 (255) or 1 (0) per texel: texel (x, y) of the block is 0 where (x + y) is odd and
+// 255 where it is even, or the other way round with `invert`.
+void putBc4Checker(std::vector<uint8_t> &out, bool invert) {
+    uint64_t indices = 0;
+    for (uint32_t i = 0; i < 16; ++i) {
+        const bool odd = ((i % 4) + (i / 4)) % 2 == 1;
+        const uint64_t index = (odd != invert) ? 1 : 0; // 1 = red1 = 0
+        indices |= index << (3 * i);
+    }
+    out.push_back(255);
+    out.push_back(0);
+    for (int byte = 0; byte < 6; ++byte) {
+        out.push_back(static_cast<uint8_t>((indices >> (8 * byte)) & 0xFF));
+    }
+}
+
+TextureData bcChain(GpuFormat format, uint32_t width, uint32_t height, uint32_t levels) {
+    TextureData data;
+    data.width = width;
+    data.height = height;
+    data.format = format;
+    data.mipLevels = levels;
+    data.generateMips = false;
+    data.pixels.assign(gpuImageChainBytes(format, width, height, levels), 0);
+    return data;
+}
+
+} // namespace
+
+TEST_CASE("BC: block sizes and chain sizes follow the block layout") {
+    CHECK(gpuFormatIsCompressed(GpuFormat::Bc7Srgb));
+    CHECK_FALSE(gpuFormatIsCompressed(GpuFormat::Rgba8Srgb));
+    CHECK(gpuFormatBlockWidth(GpuFormat::Bc1Unorm) == 4);
+    CHECK(gpuFormatBlockWidth(GpuFormat::Rgba16Float) == 1);
+    CHECK(gpuFormatBlockBytes(GpuFormat::Bc1Unorm) == 8);
+    CHECK(gpuFormatBlockBytes(GpuFormat::Bc1Srgb) == 8);
+    CHECK(gpuFormatBlockBytes(GpuFormat::Bc4Unorm) == 8);
+    for (const GpuFormat format : {GpuFormat::Bc3Unorm, GpuFormat::Bc3Srgb, GpuFormat::Bc5Unorm, GpuFormat::Bc6hUfloat, GpuFormat::Bc7Unorm,
+                                   GpuFormat::Bc7Srgb}) {
+        CHECK(gpuFormatBlockBytes(format) == 16);
+    }
+    CHECK(gpuFormatBlockBytes(GpuFormat::Rgba8Unorm) == 4);
+    CHECK(gpuFormatBytesPerPixel(GpuFormat::Bc7Unorm) == 0);
+    // whole blocks per level: a 1x1 level still takes a block
+    CHECK(gpuImageLevelBytes(GpuFormat::Bc1Unorm, 8, 8) == 32);
+    CHECK(gpuImageLevelBytes(GpuFormat::Bc1Unorm, 2, 2) == 8);
+    CHECK(gpuImageLevelBytes(GpuFormat::Bc1Unorm, 1, 1) == 8);
+    CHECK(gpuImageLevelBytes(GpuFormat::Bc7Unorm, 5, 9) == 2 * 3 * 16);
+    CHECK(gpuImageLevelBytes(GpuFormat::Bc7Unorm, 0, 4) == 0);
+    CHECK(gpuImageLevelBytes(GpuFormat::Rgba8Unorm, 3, 5) == 60);
+    CHECK(gpuImageChainBytes(GpuFormat::Bc1Unorm, 8, 8, 4) == 32 + 8 + 8 + 8);
+    CHECK(gpuImageChainBytes(GpuFormat::Bc7Unorm, 16, 16, 5) == 16 * 16 + 16 * 4 + 16 + 16 + 16);
+    CHECK(gpuImageChainBytes(GpuFormat::Rgba8Unorm, 16, 16, 5) == 341 * 4);
+}
+
+TEST_CASE("BC: invalid sizes, mip counts and data are refused before Vulkan") {
+    CleanRun clean;
+    Scene scene(16, 16);
+    std::string error;
+    const TextureData good = bcChain(GpuFormat::Bc1Unorm, 8, 8, 4);
+
+    TextureData notMultiple = bcChain(GpuFormat::Bc1Unorm, 6, 8, 1);
+    TextureData noChain = good;
+    noChain.mipLevels = 0;
+    TextureData tooManyLevels = good;
+    tooManyLevels.mipLevels = 5; // 8x8 has 4
+    tooManyLevels.pixels.assign(gpuImageChainBytes(GpuFormat::Bc1Unorm, 8, 8, 5), 0);
+    TextureData shortData = good;
+    shortData.pixels.pop_back();
+    TextureData longData = good;
+    longData.pixels.push_back(0);
+    TextureData zeroWidth = good;
+    zeroWidth.width = 0;
+    for (const TextureData *bad : {&notMultiple, &noChain, &tooManyLevels, &shortData, &longData, &zeroWidth}) {
+        error.clear();
+        CHECK(scene.renderer->createTexture(*bad, "bad_bc", &error).isNull());
+        CHECK_FALSE(error.empty());
+    }
+    CHECK(scene.renderer->textureCount() == 0);
+
+    // the GPU layer refuses the same things itself
+    GpuImageDesc desc;
+    desc.width = 6;
+    desc.height = 8;
+    desc.format = GpuFormat::Bc1Unorm;
+    desc.usage = GpuImageUsage::Sampled | GpuImageUsage::TransferDst;
+    desc.name = "bc_bad_size";
+    error.clear();
+    CHECK(scene.device->createImage(desc, &error).isNull());
+    CHECK_FALSE(error.empty());
+
+    desc.width = 8;
+    desc.name = "bc_image";
+    const GpuImageHandle image = scene.device->createImage(desc, &error);
+    REQUIRE_MESSAGE(!image.isNull(), error);
+    const std::vector<uint8_t> bytes(gpuImageChainBytes(GpuFormat::Bc1Unorm, 8, 8, 1), 0);
+    error.clear();
+    CHECK_FALSE(scene.device->uploadToImage(image, bytes.data(), bytes.size(), false, &error)); // compressed: use uploadMipChain
+    CHECK_FALSE(error.empty());
+    error.clear();
+    CHECK_FALSE(scene.device->uploadMipChain(image, bytes.data(), bytes.size() - 1, &error));
+    CHECK_FALSE(error.empty());
+    CHECK(scene.device->uploadMipChain(image, bytes.data(), bytes.size(), &error));
+    scene.device->destroyImage(image);
+
+    // a good texture is accepted
+    const TextureHandle texture = scene.renderer->createTexture(good, "good_bc", &error);
+    CHECK_MESSAGE(!texture.isNull(), error);
+    CHECK(scene.renderer->destroyTexture(texture));
+}
+
+TEST_CASE("BC1: hand-built blocks sample back as exactly the colours they hold") {
+    CleanRun clean;
+    Scene scene(8, 8);
+    std::string error;
+    // 8x8 = 2x2 blocks: yellow, cyan / white, black (RGB565 with full or empty channels decodes exactly), then 3 more levels (magenta)
+    TextureData data;
+    data.width = data.height = 8;
+    data.format = GpuFormat::Bc1Unorm;
+    data.mipLevels = 4;
+    data.generateMips = false;
+    putBc1Solid(data.pixels, 0xFFE0); // yellow
+    putBc1Solid(data.pixels, 0x07FF); // cyan
+    putBc1Solid(data.pixels, 0xFFFF); // white
+    putBc1Solid(data.pixels, 0x0000); // black
+    for (int level = 1; level < 4; ++level) {
+        putBc1Solid(data.pixels, 0xF81F); // magenta
+    }
+    REQUIRE(data.pixels.size() == gpuImageChainBytes(GpuFormat::Bc1Unorm, 8, 8, 4));
+    const TextureHandle texture = scene.renderer->createTexture(data, "bc1_blocks", &error);
+    REQUIRE_MESSAGE(!texture.isNull(), error);
+    CHECK(scene.device->memoryStats().bytes[static_cast<int>(GpuMemoryTag::Texture)] >= 56);
+
+    const ImageRgba8 picture = scene.fullScreen(texture, SamplerKind::Nearest);
+    const uint8_t expected[2][2][3] = {{{255, 255, 0}, {0, 255, 255}}, {{255, 255, 255}, {0, 0, 0}}};
+    for (uint32_t y = 0; y < 8; ++y) {
+        for (uint32_t x = 0; x < 8; ++x) {
+            CAPTURE(x);
+            CAPTURE(y);
+            const uint8_t *p = picture.pixel(x, y);
+            const uint8_t *want = expected[(7 - y) / 4][x / 4]; // fullScreen uses the identity camera, whose clip y points down: the picture is upside down
+            CHECK(p[0] == want[0]);
+            CHECK(p[1] == want[1]);
+            CHECK(p[2] == want[2]);
+        }
+    }
+    CHECK(scene.renderer->destroyTexture(texture));
+}
+
+TEST_CASE("BC4: a hand-built checker keeps its texel addressing through the block layout") {
+    CleanRun clean;
+    Scene scene(8, 4);
+    std::string error;
+    TextureData data;
+    data.width = 8;
+    data.height = 4;
+    data.format = GpuFormat::Bc4Unorm;
+    data.mipLevels = 4; // 8x4, 4x2, 2x1, 1x1
+    data.generateMips = false;
+    putBc4Checker(data.pixels, false);
+    putBc4Checker(data.pixels, true);
+    for (int level = 1; level < 4; ++level) {
+        putBc4Checker(data.pixels, false);
+    }
+    REQUIRE(data.pixels.size() == gpuImageChainBytes(GpuFormat::Bc4Unorm, 8, 4, 4));
+    const TextureHandle texture = scene.renderer->createTexture(data, "bc4_checker", &error);
+    REQUIRE_MESSAGE(!texture.isNull(), error);
+
+    const ImageRgba8 picture = scene.fullScreen(texture, SamplerKind::Nearest);
+    for (uint32_t y = 0; y < 4; ++y) {
+        for (uint32_t x = 0; x < 8; ++x) {
+            CAPTURE(x);
+            CAPTURE(y);
+            const bool odd = ((x % 4) + (3 - y)) % 2 == 1; // the identity camera shows the texture upside down
+            const bool inverted = x >= 4;
+            const int red = (odd != inverted) ? 0 : 255;
+            const uint8_t *p = picture.pixel(x, y);
+            CHECK(p[0] == red);
+            CHECK(p[1] == 0); // BC4 is one channel: green and blue read 0
+            CHECK(p[2] == 0);
+        }
+    }
+    CHECK(scene.renderer->destroyTexture(texture));
+}
+
+TEST_CASE("Cooked texture: a PNG goes through the importer, the cooked file and the GPU and comes back within tolerance") {
+    CleanRun clean;
+    Scene scene(64, 64);
+    std::string error;
+
+    // the source: a 64x64 colour picture written as PNG into a project folder
+    TempDir project;
+    ImageRgba8 source;
+    source.width = source.height = 64;
+    source.pixels.resize(64 * 64 * 4);
+    for (uint32_t y = 0; y < 64; ++y) {
+        for (uint32_t x = 0; x < 64; ++x) {
+            uint8_t *p = source.pixels.data() + (static_cast<size_t>(y) * 64 + x) * 4;
+            p[0] = static_cast<uint8_t>(x * 4);
+            p[1] = static_cast<uint8_t>(y * 4);
+            p[2] = ((x / 8 + y / 8) % 2 == 0) ? 220 : 40;
+            p[3] = 255;
+        }
+    }
+    REQUIRE_MESSAGE(writePng(project.path / "picture.png", source, &error), error);
+    REQUIRE_MESSAGE(scene.vfs.mountFolder("project", project.path, 0, false, &error), error);
+
+    // import -> payload -> cooked file in cache://cooked
+    TextureImportSettings settings;
+    TextureAssetInfo info;
+    std::vector<uint8_t> chain;
+    TextureImportStats stats;
+    REQUIRE_MESSAGE(importTexture(scene.vfs, "project://picture.png", settings, true, &info, &chain, &stats, &error), error);
+    const Guid guid = *Guid::parse("00112233445566778899aabbccddeeff");
+    const std::vector<uint8_t> payload = writeTexturePayload(info, chain);
+    CookedHeader header;
+    header.type = AssetType::Texture;
+    header.typeVersion = cookedTypeVersion(AssetType::Texture);
+    header.importerVersion = cookedImporterVersion(AssetType::Texture);
+    header.guid = guid;
+    REQUIRE_MESSAGE(writeCookedFile(scene.vfs, header, payload, &error), error);
+
+    // load it back like the player does and upload it
+    TextureData data;
+    REQUIRE_MESSAGE(loadCookedTexture(scene.vfs, guid, &data, &error), error);
+    CHECK(data.format == GpuFormat::Bc7Srgb);
+    CHECK(data.mipLevels == 7);
+    CHECK_FALSE(data.generateMips);
+    const TextureHandle texture = scene.renderer->createTexture(data, "cooked_picture", &error);
+    REQUIRE_MESSAGE(!texture.isNull(), error);
+
+    // a wrong GUID or a wrong asset type is refused with a message
+    CHECK_FALSE(loadCookedTexture(scene.vfs, *Guid::parse("ffeeddccbbaa99887766554433221100"), &data, &error));
+    CHECK_FALSE(error.empty());
+
+    // a 64x64 target shows level 0 texel for texel (the identity camera turns the picture upside down)
+    const ImageRgba8 picture = scene.fullScreen(texture, SamplerKind::Nearest);
+    REQUIRE(picture.width == 64);
+    REQUIRE(picture.height == 64);
+    int worst = 0;
+    double sum = 0.0;
+    for (uint32_t y = 0; y < 64; ++y) {
+        for (uint32_t x = 0; x < 64; ++x) {
+            const uint8_t *got = picture.pixel(x, y);
+            const uint8_t *want = source.pixel(x, 63 - y);
+            for (int c = 0; c < 3; ++c) {
+                const int difference = std::abs(int(got[c]) - int(want[c]));
+                worst = std::max(worst, difference);
+                sum += difference;
+            }
+        }
+    }
+    const double mean = sum / (64.0 * 64.0 * 3.0);
+    std::printf("cooked BC7 texture on the GPU vs the source PNG: max channel difference %d, mean %.3f (importer's own decode-back: max %.0f)\n", worst, mean,
+                stats.maxError);
+    CHECK_MESSAGE(worst <= 16, "max channel difference " << worst);
+    CHECK_MESSAGE(mean < 3.0, "mean channel difference " << mean);
+    CHECK(scene.renderer->destroyTexture(texture));
 }

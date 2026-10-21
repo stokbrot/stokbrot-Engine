@@ -23,6 +23,8 @@ struct CommandLine {
     std::optional<std::filesystem::path> inputScript;
     std::optional<std::filesystem::path> inputTrace; // per-frame input state as JSON (for tests and debugging)
     std::optional<std::filesystem::path> project; // a .stokproj file or a folder containing one
+    std::optional<std::filesystem::path> saveScene; // write the world to this .scene file when the run ends successfully
+    std::optional<std::filesystem::path> scene;   // a .scene file to load (default: the project's startScene, if it exists)
     std::optional<std::filesystem::path> logFile;
     std::optional<stok::LogLevel> logLevel; // applies to every log category
     std::vector<std::string> set;           // "name=value" strings from --set, in order

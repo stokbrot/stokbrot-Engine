@@ -41,9 +41,22 @@ constexpr bool hasUsage(GpuBufferUsage usage, GpuBufferUsage bit) {
     return (static_cast<uint32_t>(usage) & static_cast<uint32_t>(bit)) != 0;
 }
 
-enum class GpuFormat { Rgba8Unorm, Rgba8Srgb, Bgra8Srgb, Rgba16Float, Depth32Float }; // Bgra8Srgb: usual swapchain format
+// Bgra8Srgb: usual swapchain format. The BC formats (Task 3.4a) are block-compressed in 4x4 texel blocks (8 bytes for BC1 and BC4, 16 for
+// the others); sRGB variants exist for the colour formats (BC1, BC3, BC7), BC4/BC5/BC6H are data formats. BC6H is the unsigned float one.
+enum class GpuFormat {
+    Rgba8Unorm, Rgba8Srgb, Bgra8Srgb, Rgba16Float, Depth32Float,
+    Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc6hUfloat, Bc7Unorm, Bc7Srgb
+};
 STOK_API const char *gpuFormatName(GpuFormat format);
+STOK_API bool gpuFormatIsCompressed(GpuFormat format);
+// Bytes of one texel; 0 for the block-compressed formats (use gpuFormatBlockBytes).
 STOK_API uint32_t gpuFormatBytesPerPixel(GpuFormat format);
+STOK_API uint32_t gpuFormatBlockWidth(GpuFormat format); // texels per block side: 4 for BC, 1 otherwise
+STOK_API uint32_t gpuFormatBlockBytes(GpuFormat format); // bytes of one block (a texel for the uncompressed formats)
+// Bytes of one mip level, tightly packed: whole blocks, so a 1x1 BC level still takes one block. 0 for a zero size.
+STOK_API uint64_t gpuImageLevelBytes(GpuFormat format, uint32_t width, uint32_t height);
+// Bytes of `levels` mip levels stored one after the other (level 0 first, each tightly packed): what GpuDevice::uploadMipChain takes.
+STOK_API uint64_t gpuImageChainBytes(GpuFormat format, uint32_t width, uint32_t height, uint32_t levels);
 
 enum class GpuImageUsage : uint32_t {
     None = 0,

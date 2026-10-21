@@ -1,0 +1,42 @@
+#pragma once
+
+#include "stok/core/guid.hpp"
+#include "stok/asset/model_asset.hpp"
+#include "stok/core/export.hpp"
+#include "stok/render/renderer.hpp"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+// Synchronous model loading for the player (Task 3.3b); the asset manager of Task 3.6 replaces the callers.
+
+namespace stok {
+
+class Vfs;
+
+// Reads cache://cooked/<guid>.stok through the VFS and validates it (cooked header, asset type Model, payload).
+// nullopt and a message naming the GUID otherwise.
+STOK_API std::optional<ModelData> loadCookedModel(Vfs &vfs, Guid guid, std::string *error);
+
+// A model on the GPU: one renderer mesh holding every vertex and index, and one draw per (instance, submesh) at LOD 0.
+struct UploadedModel {
+    MeshHandle mesh;
+    std::vector<MeshDraw> draws; // model space; base colours come from a debug palette by material slot until applyModelMaterials
+    std::vector<uint32_t> drawMaterialSlots; // the glTF material slot of each draw (MODEL_NO_MATERIAL: none)
+    std::vector<TextureHandle> textures;     // owned by the model: the textures applyModelMaterials created (destroyModel frees them)
+};
+
+// The debug colour of a material slot (linear): a fixed palette, light grey for NO_MATERIAL.
+STOK_API void modelDebugColor(uint32_t materialSlot, float out[4]);
+
+// Replaces the debug colours with the cooked materials of the model (sub-assets of `modelGuid`, see modelMaterialGuid): base colour factor,
+// base colour texture, alpha mask cutoff and double-sidedness. A slot whose material or texture cannot be loaded keeps the debug colour
+// (or no texture) and logs a warning; `loadedMaterials` / `missingMaterials` (optional) count the slots. Blend materials draw opaque.
+STOK_API void applyModelMaterials(Renderer &renderer, Vfs &vfs, Guid modelGuid, UploadedModel *model, int *loadedMaterials,
+                                  int *missingMaterials);
+
+STOK_API bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error);
+STOK_API void destroyModel(Renderer &renderer, UploadedModel &model);
+
+} // namespace stok

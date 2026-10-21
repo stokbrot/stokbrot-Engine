@@ -1,0 +1,73 @@
+#pragma once
+
+#include "stok/asset/asset_manager.hpp"
+#include "stok/core/export.hpp"
+#include "stok/render/renderer.hpp"
+#include "stok/scene/world.hpp"
+
+#include <vector>
+
+// The glue between the world and the renderer (Task 4.3b, decision 026). The scene module knows GUIDs, the renderer knows GPU handles;
+// this module turns the one into the other and builds the RenderList the renderer draws from.
+//
+//   stok::SceneRuntime runtime(world, assets);
+//   runtime.install();                      // registers the transform systems and "resolve_models" / "build_render_list"
+//   runtime.setAspect(width / float(height));
+//   ... world.runFixedTick(...); world.runFrame(dt, alpha);           // the Extraction stage builds the list
+//   renderView.list = runtime.renderList();
+//
+// Presentation "resolve_models": every MeshRenderer gets a ModelRef from the AssetManager (loading starts at once; while it loads the
+// asset manager's fallback cube is drawn, a GUID that fails to load keeps the cube). Extraction "build_render_list": one MeshDraw per
+// draw of each model, model matrix = the entity's world matrix interpolated by alpha * the draw's own matrix, previousModel from the
+// previous tick; the first active CameraComponent gives the camera (not interpolated), LightComponents give the lights.
+// Without an active camera the camera is left as the identity. The list stays valid until the next Extraction.
+
+namespace stok {
+
+class FrameStats;
+
+struct SceneRuntimeStats {
+    int64_t draws = 0;     // in the latest list
+    int64_t lights = 0;
+    int64_t renderers = 0; // MeshRenderer entities
+    int64_t resolved = 0;  // model references made so far
+    int64_t extractMicroseconds = 0; // total time in the extraction system
+};
+
+class STOK_API SceneRuntime {
+  public:
+    // `world` and `assets` must outlive the runtime.
+    SceneRuntime(World &world, AssetManager &assets);
+    ~SceneRuntime(); // releases every model reference it made
+
+    SceneRuntime(const SceneRuntime &) = delete;
+    SceneRuntime &operator=(const SceneRuntime &) = delete;
+
+    // Registers the systems (once). Call before adding systems that must run after the extraction's inputs are final.
+    void install();
+
+    void setAspect(float aspect) { aspect_ = aspect; }
+    float aspect() const { return aspect_; }
+
+    const RenderList &renderList() const { return list_; }
+    SceneRuntimeStats stats() const { return stats_; }
+    void publishStats(FrameStats &out) const; // runtime.extract.draws, .lights, .us, runtime.renderers, runtime.models.resolved
+
+    // The two systems' bodies, public so a test can call them without a schedule.
+    void resolveModels();
+    void buildRenderList(double alpha);
+
+  private:
+    World &world_;
+    AssetManager &assets_;
+    float aspect_ = 16.0f / 9.0f;
+    bool installed_ = false;
+    std::vector<MeshDraw> draws_;
+    std::vector<RenderLight> lights_;
+    RenderList list_;
+    float lastViewProjection_[16];
+    bool haveLast_ = false;
+    SceneRuntimeStats stats_;
+};
+
+} // namespace stok

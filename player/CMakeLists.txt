@@ -1,5 +1,6 @@
 add_executable(stok_player
     src/command_line.cpp
+    src/fly_camera.cpp
     src/main.cpp)
 target_link_libraries(stok_player PRIVATE stok::engine)
 add_dependencies(stok_player stok_shaders stok_engine_assets)

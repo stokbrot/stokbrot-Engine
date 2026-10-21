@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # layers: project.cfg < user config < --set
     layered = tmp / "layered"
     (layered / "config").mkdir(parents=True)
-    (layered / "layered.stokproj").write_text('{"name": "Layered", "engineVersion": "0.1.0", "startScene": "s.scene"}')
+    (layered / "layered.stokproj").write_text('{"name": "Layered", "engineVersion": "0.2.0", "startScene": "s.scene"}')
     (layered / "config" / "project.cfg").write_text("# project defaults\nlog.level = warn\n")
     user_dir = tmp / "the_user_dir"  # the folder behind user://
     user_dir.mkdir()
@@ -315,6 +315,8 @@ with tempfile.TemporaryDirectory() as tmp:
         r, c, info = sim("--frames", str(frames), "--fixed-dt", str(dt))
         check(f"{frames} frames of {dt} s give exactly {expected_ticks(frames, dt_ns, rate)} ticks",
               c.get("sim.ticks") == expected_ticks(frames, dt_ns, rate), f"{c.get('sim.ticks')} {r.stderr}")
+        check(f"the world ran its fixed stages once per tick and its frame stages once per frame ({frames} frames)",
+              c.get("scene.ticks") == c.get("sim.ticks") and c.get("scene.frames") == frames, f"{c.get('scene.ticks')} {c.get('scene.frames')}")
 
     r, c, info = sim("--frames", "10", "--fixed-dt", "0.5")
     check("long frames are clamped to 250 ms: 15 ticks each, all 10 frames counted as clamped",
@@ -323,7 +325,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tick_project = tmp / "tick30"
     tick_project.mkdir()
     (tick_project / "tick30.stokproj").write_text(
-        '{"name": "Tick30", "engineVersion": "0.1.0", "startScene": "s.scene", "settings": {"fixedTickRate": 30}}')
+        '{"name": "Tick30", "engineVersion": "0.2.0", "startScene": "s.scene", "settings": {"fixedTickRate": 30}}')
     r, c, info = sim("--frames", "100", "--fixed-dt", "0.02", "--project", str(tick_project))
     check("the project setting fixedTickRate sets the tick rate (30 Hz: 2 s = 60 ticks)",
           c.get("sim.tickRate") == 30 and c.get("sim.ticks") == 60 and info.get("cvar.sim.tick_rate") == 30, f"{c} {info}")
@@ -515,7 +517,7 @@ with tempfile.TemporaryDirectory() as tmp:
           r.returncode == EXIT_OK and (appdata / "Stokbrot" / "player" / "user.cfg").is_file(), f"{r.stderr}")
     odd = tmp / "odd"
     odd.mkdir()
-    (odd / "odd.stokproj").write_text('{"name": "Bad:Name/x?.", "engineVersion": "0.1.0", "startScene": "s.scene"}')
+    (odd / "odd.stokproj").write_text('{"name": "Bad:Name/x?.", "engineVersion": "0.2.0", "startScene": "s.scene"}')
     r = run("--frames", "1", "--project", str(odd), "--set", "log.level=debug", "--save-config", env=env, own_user_dir=False)
     check("a project's user folder is named after it, unsafe characters replaced",
           r.returncode == EXIT_OK and (appdata / "Stokbrot" / "Bad_Name_x_" / "user.cfg").is_file(),

@@ -120,6 +120,16 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.userDir = std::filesystem::path(text);
         } else if (flag == "--save-config") {
             options.saveConfig = true;
+        } else if (flag == "--save-scene") {
+            if (!value(text)) {
+                return result;
+            }
+            options.saveScene = std::filesystem::path(text);
+        } else if (flag == "--scene") {
+            if (!value(text)) {
+                return result;
+            }
+            options.scene = std::filesystem::path(text);
         } else if (flag == "--input-trace") {
             if (!value(text)) {
                 return result;
@@ -151,6 +161,9 @@ const char *usageText() {
            "  --fixed-dt SECONDS    advance the clock by this much every frame instead of real time (deterministic,\n"
            "                        no sleeping): N frames then give exactly floor(N*dt*tickRate) ticks\n"
            "  --project PATH        open a project: a .stokproj file or a folder containing one\n"
+           "  --scene PATH          load this .scene file (a real or project:// path); without it the project's start scene\n"
+           "                        is loaded, unless render.debug_model, render.debug_texture, render.test_scene or render.test_cube is set\n"
+           "  --save-scene PATH     write the world to this .scene file when the run ends with exit code 0\n"
            "  --stats PATH          write run statistics (frame times, counters) as JSON (real or user:// path)\n"
            "  --screenshot PATH     save the last frame as PNG (creates the Vulkan device like --headless-vulkan;\n"
            "                        size and colour: --set render.width / render.height / render.clear_color)\n"

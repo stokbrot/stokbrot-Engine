@@ -16,12 +16,10 @@ MeshData makeColorCube(float halfSize) {
         float normal[3];
         float u[3];
         float v[3]; // u x v = normal, so the corners below go counter-clockwise seen from outside
-        float color[3];
     };
     static const Face FACES[6] = {
-        {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}, {0, 1, 1}},
-        {{0, 1, 0}, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}, {1, 0, 1}},
-        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}},  {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}, {1, 1, 0}},
+        {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0, 1, 0}, {0, 0, 1}, {1, 0, 0}},
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}, {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
     };
     static const float CORNERS[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
 
@@ -32,8 +30,10 @@ MeshData makeColorCube(float halfSize) {
             MeshVertex vertex{};
             for (int axis = 0; axis < 3; ++axis) {
                 vertex.position[axis] = halfSize * (face.normal[axis] + corner[0] * face.u[axis] + corner[1] * face.v[axis]);
-                vertex.color[axis] = face.color[axis];
+                vertex.normal[axis] = face.normal[axis];
             }
+            vertex.uv[0] = corner[0] * 0.5f + 0.5f;
+            vertex.uv[1] = 0.5f - corner[1] * 0.5f;
             mesh.vertices.push_back(vertex);
         }
         for (const uint32_t offset : {0u, 1u, 2u, 0u, 2u, 3u}) {
@@ -76,20 +76,17 @@ void makeTestCubeViewProjection(float aspect, float out[16]) {
 
 namespace {
 
-MeshDraw drawOf(MeshHandle mesh, const glm::vec3 &position, const glm::vec3 &scale) {
+MeshDraw drawOf(MeshHandle mesh, const glm::vec3 &position, const glm::vec3 &scale, const float *color = nullptr) {
     const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), scale);
     MeshDraw draw;
     draw.mesh = mesh;
     std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
-    return draw;
-}
-
-MeshData solidBox(const float color[3]) {
-    MeshData box = makeColorCube();
-    for (MeshVertex &vertex : box.vertices) {
-        std::copy(color, color + 3, vertex.color);
+    if (color != nullptr) {
+        std::copy(color, color + 3, draw.baseColor);
+    } else {
+        draw.axisColors = true; // the face colours of makeColorCube
     }
-    return box;
+    return draw;
 }
 
 } // namespace
@@ -157,15 +154,15 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.camera.target = {0.3f, 0.2f, -0.5f};
     } else if (name == "convention") {
         static const float RED[3] = {1, 0, 0}, GREEN[3] = {0, 1, 0}, BLUE[3] = {0, 0, 1};
-        const MeshHandle red = renderer.createMesh(solidBox(RED), "axis_x", error);
-        const MeshHandle green = renderer.createMesh(solidBox(GREEN), "axis_y", error);
-        const MeshHandle blue = renderer.createMesh(solidBox(BLUE), "axis_z", error);
+        const MeshHandle red = renderer.createMesh(makeColorCube(), "axis_x", error);
+        const MeshHandle green = renderer.createMesh(makeColorCube(), "axis_y", error);
+        const MeshHandle blue = renderer.createMesh(makeColorCube(), "axis_z", error);
         if (red.isNull() || green.isNull() || blue.isNull()) {
             return false;
         }
         // unit cubes stretched to bars 2 long and 0.2 thick, from the origin along each axis
-        scene.draws = {drawOf(red, {1.0f, 0.0f, 0.0f}, {2.0f, 0.2f, 0.2f}), drawOf(green, {0.0f, 1.0f, 0.0f}, {0.2f, 2.0f, 0.2f}),
-                       drawOf(blue, {0.0f, 0.0f, 1.0f}, {0.2f, 0.2f, 2.0f})};
+        scene.draws = {drawOf(red, {1.0f, 0.0f, 0.0f}, {2.0f, 0.2f, 0.2f}, RED),
+                       drawOf(green, {0.0f, 1.0f, 0.0f}, {0.2f, 2.0f, 0.2f}, GREEN), drawOf(blue, {0.0f, 0.0f, 1.0f}, {0.2f, 0.2f, 2.0f}, BLUE)};
         scene.camera.position = {3.0f, 2.5f, 4.5f};
         scene.camera.target = {0.5f, 0.6f, 0.5f};
     } else if (name == "textured_mips") {

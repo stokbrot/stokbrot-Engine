@@ -1,0 +1,5 @@
+# 028 - Scene file format: JSON, `stok.scene` version 1
+
+Decision: a `.scene` is JSON `{"format":"stok.scene","version":1,"entities":[{"id","parent","index","components":{...}}]}`; entities are sorted by GUID, components by name, every reflected field is written, floats in shortest round-trip form, so saving the same world twice is byte-identical. Entity references are GUID strings, assets are GUIDs, enums are names. Components the registry does not know are kept as raw JSON and written back unchanged (one warning).
+Why: diff-friendly files, the editor and game modules need no format code (reflection drives everything), unknown game components survive a round trip through the plain player. Rejected: a binary format while editing (not diffable), writing only non-default fields (a default change would silently alter old scenes).
+Consequence: any change to the format bumps `version` and the engine's minor version (decision 006); a load error rolls back every entity it created and names file, entity, component and field.

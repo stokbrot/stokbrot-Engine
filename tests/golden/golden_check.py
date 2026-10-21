@@ -141,7 +141,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task 2.6: the hard-coded triangle (shaders/triangle.slang) against its golden image, on a cold and then a warm pipeline cache
     tri = tmp / "tri"
     tri.mkdir()
-    for run, expect_hit in (("cold", 0), ("warm", 3)):
+    # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
+    for run, expect_hit in (("cold", 1), ("warm", 4)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -155,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 3 pipelines (triangle, mesh, textured), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 3 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 4 pipelines (triangle, mesh, mesh double sided, textured), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 4 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -173,8 +174,8 @@ with tempfile.TemporaryDirectory() as tmp:
     c = c.get("counters", c)
     check("cube: zero validation errors and warnings, nothing leaked",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-    check("cube: 2 uploads (720 bytes), 1 mesh, 3 draw calls of 12 triangles, staging freed",
-          c.get("gpu.uploads") == 2 and c.get("gpu.upload.bytes") == 720 and c.get("render.meshes") == 1
+    check("cube: 2 uploads (1296 bytes), 1 mesh, 3 draw calls of 12 triangles, staging freed",
+          c.get("gpu.uploads") == 2 and c.get("gpu.upload.bytes") == 1296 and c.get("render.meshes") == 1
           and c.get("render.drawCalls") == 3 and c.get("render.triangles") == 36 and c.get("gpu.memory.staging.count") == 0,
           {k: v for k, v in c.items() if "upload" in k or k.startswith("render.") or "staging" in k})
 

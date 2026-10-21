@@ -130,8 +130,10 @@ values with a valid range. Never read a config file yourself; the layers (engine
 | Extension | What | Status |
 |---|---|---|
 | `.stokproj` | Project file, JSON (see decision 006) | implemented (Task 0.6) |
-| `.scene` | Scene, JSON while editing | planned (Phase 4) |
-| `.stok` | Cooked asset | planned (Phase 3) |
+| `.scene` | Scene, JSON `{format:"stok.scene", version, entities[]}`, deterministic output (decision 028, `stok/scene/serialization.hpp`) | implemented (Task 4.5a) |
+| `.prefab` | Prefab: the `.scene` format with exactly one root entity, instantiated with fresh GUIDs (`instantiatePrefabFromFile`) | implemented (Task 4.5b) |
+| `<file>.meta` | Sidecar next to every source asset: JSON `{ metaVersion, guid, importer, settings }`; the GUID is the asset's identity (ARCHITECTURE "Assets") | implemented (Task 3.1) |
+| `.stok` | Cooked asset: 64-byte header (magic, format / type / importer versions, GUID, payload size, source hash) + payload, `cache://cooked/<guid>.stok` (ARCHITECTURE "Assets"); model payload (type 1, type version 1): 64-byte payload header + vertices (48 B), indices, meshes, submeshes, LODs, instances, 16-byte aligned sections (`stok/asset/model_asset.hpp`) | implemented (Tasks 3.2, 3.3a) |
 | `.stokpak` | Packed archive of cooked assets | planned (Phase 12) |
 | `.slang` / `.spv` | Shader source (`shaders/`) / compiled SPIR-V, loaded as `engine://shaders/<name>.spv` | implemented (Tasks 0.3, 2.6, 2.7) |
 | `.cfg` | cvar values, `name = value` per line (engine.cfg, project.cfg, user config) | implemented (Task 1.2) |

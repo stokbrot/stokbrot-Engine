@@ -10,11 +10,11 @@ CMakeLists.txt  CMakePresets.json  vcpkg.json  THIRD_PARTY_NOTICES.md  CLAUDE.md
 cmake/             StokTargetDefaults.cmake (warnings, ASan), StokShaders.cmake (Slang -> SPIR-V)
 engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
-                   frame_clock, frame_stats, project, image), platform/ (window, input, input_script, input_trace), gpu/ (gpu_device, gpu_resources) and render/ (renderer, camera, test_scene)
+                   frame_clock, frame_stats, project, image), asset/ (guid, asset_database, cooked_asset), platform/ (window, input, input_script, input_trace), gpu/ (gpu_device, gpu_resources) and render/ (renderer, camera, test_scene)
   src/             private implementation, mirrors include/ without the stok/ prefix
 editor/            stok_editor program (placeholder: prints the engine version)
 player/            stok_player program: the observability harness (see below)
-cooker/            stok_cooker program (placeholder: prints the engine version)
+cooker/            stok_cooker program: `scan` (Task 3.1), `cook` and the importers (`stok_importers`, Task 3.3a)
 shaders/           engine-owned Slang shaders (top-level *.slang are compiled by the build)
 projects/
   sandbox/         sandbox.stokproj: test project for engine features
@@ -27,16 +27,16 @@ docs/              this page, CONVENTIONS, ENVIRONMENT, TASKS, agent_task_pack, 
 ```
 
 `engine_assets/` (engine-owned data: `config/engine.cfg`) is copied next to the executables by the build.
-Not there yet (created by their tasks): `templates/`, `.cache/`, modules other than `core`, `platform`, `gpu` and `render`.
+Not there yet (created by their tasks): `templates/`, `.cache/`, modules other than `core`, `platform`, `gpu`, `render` and `asset`.
 
 ## Targets and what links what
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap, VMA, stb (PRIVATE); GLM (PUBLIC: `glm::mat4` is in `camera.hpp`); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap, VMA, stb, xxHash (PRIVATE); GLM (PUBLIC: `glm::mat4` is in `camera.hpp`); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` | depends on `stok_shaders` |
-| `stok_cooker` | executable | `stok::engine` | |
+| `stok_cooker` | executable | `stok::engine` | importer libraries (fastgltf, meshoptimizer, DirectXTex) will link here and nowhere else (decision 023) |
 | `stok_tests` | executable | `stok::engine`, doctest, nlohmann_json | one ctest entry per test case |
 | `stok_shaders` | custom target (ALL) | | compiles `shaders/*.slang` |
 | `stok_engine_assets` | custom target (ALL) | | copies `engine_assets/` to `build/<preset>/bin/engine_assets` |
@@ -51,7 +51,7 @@ All own targets get `stok_target_defaults()`: `/W4 /WX /permissive- /Zc:__cplusp
 
 Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `anim`,
 `script` depend on `core` only; the renderer never includes scene/ECS headers; editor and player depend on
-everything and nothing depends on them. `core`, `platform`, `gpu` and `render` exist so far.
+everything and nothing depends on them. `asset` (decision 023) may use `core`, `platform`, `gpu` and `render`, and only editor, player and cooker use it. `core`, `platform`, `gpu`, `render` and `asset` exist so far.
 
 **The single source of truth is the `ALLOWED` table in `tools/check_deps.py`**, run by the `check_deps` target
 and by ctest. It also rejects public headers that include private ones, and editor/player/cooker/projects/tests
@@ -83,8 +83,13 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 
 | Entry | What |
 |---|---|
-| `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 27 built-in cases |
-| `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9), `GpuResources: ...` (10) and `GpuFrames: ...` (8, one more is `(slow)`: 10,000 frames), all on the real GPU, `Renderer: ...` (6, on the real GPU), `Camera: ...` (7, matrix maths, no GPU), `Depth: ...` (4, depth buffer, draw-order independence, culling and the axis convention scene on the real GPU), `Pipeline: ...` (6, shaders, pipeline builder and cache on the real GPU), `GpuSwapchain: ...` (10, hidden Vulkan windows on the real GPU: resize stress, minimize/restore, present modes; one more is `(slow)`: 3000 frames of random resizes), `Image: ...` (5) |
+| `check_deps`, `check_deps_self_test` | the dependency check on the repository, and its 30 built-in cases |
+| `cooker_cook` | `tests/cooker_cook.py`: `stok_cooker cook` on a temporary copy of the sandbox plus the test models (report, exit codes, cooked headers, second run skips, `--force`, `--only`) |
+| `importer_link_check` | `tests/importer_link_check.py`: fails when `stok_engine` / `stok_player` link an importer library |
+| `scene_player`, `scene_roundtrip` | `tests/scene_player.py` (the player loads the sandbox start scene, `--scene`, broken files) and `tests/scene_roundtrip.py` (a scene built in code is saved, loaded, rendered and re-saved by new player processes: byte-identical files, golden screenshot) |
+| `cooker_scan` | `tests/cooker_scan.py`: `stok_cooker scan` on a temporary copy of the sandbox project (JSON on stdout, exit codes, `--fix`, rename, orphan, duplicate GUID, invalid meta) |
+| `EventBus: ...` (9, in `tests/core/event_bus_tests.cpp`), `FrameStats: ...` (6), `Project: ...` (11), `Log: ...` (11), `Assert: ...` (7), `CVar: ...` (25), `Vfs: ...` (15), `Memory: ...` (20; 18 in release, where two assert-only cases are compiled out), `Handle: ...` (14, incl. a seeded 200,000-step model test), `Jobs: ...` (17), `FrameClock: ...` (14), `Window: ...` (12, headless, with synthetic SDL events), `Input: ...` (17), `InputScript: ...` (8), `InputTrace: ...` (4), `SDL input: ...` (8, incl. all 97 keys and a virtual gamepad), `GpuDevice: ...` (9), `GpuResources: ...` (10) and `GpuFrames: ...` (8, one more is `(slow)`: 10,000 frames), all on the real GPU, `Renderer: ...` (6, on the real GPU), `Camera: ...` (7, matrix maths, no GPU), `Depth: ...` (4, depth buffer, draw-order independence, culling and the axis convention scene on the real GPU), `Pipeline: ...` (6, shaders, pipeline builder and cache on the real GPU), `GpuSwapchain: ...` (10, hidden Vulkan windows on the real GPU: resize stress, minimize/restore, present modes; one more is `(slow)`: 3000 frames of random resizes), `Image: ...` (5), `Guid: ...` (4), `AssetDb: ...` (10) and `Cooked: ...` (10), all without a GPU, in temporary folders |
+| `golden_models` | `tests/golden/model_golden.py`: cooks `test_assets/models` into a temporary sandbox copy, shoots the box and the multi-node model in the base colour and normals views, compares with the committed goldens, and checks that an uncooked `render.debug_model` exits 1 |
 | `golden_clear_color` | `tests/golden/golden_check.py`: `player --screenshot` of a known clear colour, the test triangle (cold and warm pipeline cache), the test cube and the three Task 2.8 scenes (`overlap_a`, `overlap_b`, `convention`), decoded and checked pixel by pixel, then `stok_golden_compare` against the committed golden image, plus the tool's mismatch, tolerance, size and error exit codes |
 | `jobs_benchmark_quick` | `stok_jobs_benchmark --quick`: a fast pass that checks threaded results against a plain loop (the real benchmark is run by hand) | doctest unit tests, one entry per test case |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
@@ -127,6 +132,123 @@ inside a mount that leads outside it is refused (verified by a test that creates
 Windows behaviour (see the test names under `Vfs:`), not from assumption.
 Statistics in the stats file: `vfs.reads`, `vfs.writes`, `vfs.bytesRead`, `vfs.bytesWritten`, `vfs.misses` (lookups that found
 nothing, normal for optional files) and `vfs.failures` (invalid paths, refused writes, I/O errors, nothing mounted).
+
+## Assets: GUIDs, `.meta` files, the asset database and the cooked format (`stok/asset/`, Tasks 3.1 and 3.2, decision 023)
+
+`Guid` (`stok/core/guid.hpp`; in `asset` until Task 4.1 moved it to core, because scenes need it) is a 128-bit identity written as 32 hex digits; `Guid::generate()` is random, the null GUID is never valid.
+Every source asset has a sidecar `<file>.meta` (JSON, `metaVersion` 1): `{ "metaVersion", "guid", "importer", "settings": {} }`.
+The GUID is created once and never changes, so a rename or move keeps every reference valid **if the `.meta` moves with its file**.
+Source types come from the extension (`assetTypeFromPath`): model `.gltf .glb`, texture `.png .jpg .jpeg .tga .hdr`, material `.mat`;
+other files are ignored.
+
+`AssetDatabase::scan(vfs, "project://assets", fix)` walks the folder through the VFS (a missing folder is an empty database) and fills a
+`ScanReport` (also returned by `report()`; `find(guid)`, `findByPath(path)`): the records (GUID, virtual path, type, importer, settings,
+hash), sorted by path. The hash is XXH3-64 over the source length, the source bytes and the compact sorted settings text: it does not
+depend on the path, and changes when the source or the settings change. Findings:
+
+| Finding | Meaning | Fails the scan? |
+|---|---|---|
+| missing meta | source without `.meta`; `fix` creates one (new GUID, importer = type name, empty settings), otherwise it is only listed | no |
+| orphan meta | `.meta` whose source is gone; reported, never deleted | no |
+| duplicate GUID | two sources whose `.meta` carry the same GUID (a copied file with its meta); neither becomes a record, nothing is re-assigned | yes |
+| invalid meta | not JSON, wrong or missing `metaVersion` / `guid` / `importer` / `settings`; never overwritten, not even with `fix` | yes |
+| I/O error | a source or `.meta` that cannot be read, or a `.meta` that cannot be written (the scheme needs a writable mount) | yes |
+
+`stok_cooker scan --project <folder or .stokproj> [--fix]` mounts the project as writable `project://`, prints `ScanReport::toJson()` (schemaVersion 1:
+`ok`, `stats`, `assets`, `createdMetas`, `missingMetas`, `orphanMetas`, `duplicates`, `invalidMetas`, `ioErrors`) on stdout and nothing else
+(console logging is off in this command). Exit codes: 0 ok, 1 the scan has errors, 2 bad usage or project. The player never writes into `project://`.
+Log category `asset`; Tracy zone `asset scan`; the counters are in the report's `stats` (the player gets `asset.*` counters when it first loads assets, Task 3.3b).
+Doctests `Guid: ...` and `AssetDb: ...` in `tests/asset/`.
+
+**Cooked `.stok` files (`cooked_asset.hpp`, Task 3.2).** A fixed 64-byte little-endian header, then the payload (so the payload is 16-byte aligned
+in the file); the file is exactly `64 + payloadSize` bytes. Header: magic `STOK`, `formatVersion` (u16, now 1), asset type (u16: 1 model, 2 texture,
+3 material), `typeVersion` (u16, the payload layout of that type), `importerVersion` (u16), 4 reserved bytes, GUID (2 x u64), `payloadSize` (u64),
+`sourceHash` (u64, the `AssetRecord::hash` the file was cooked from), 16 reserved bytes (the offsets are in the header comment). Files live at
+`cache://cooked/<guid>.stok` (`cookedPath`, `writeCookedFile`), which the cooker mounts writable; they are never committed.
+`readCooked(bytes, &error)` returns views into the caller's buffer and rejects: a short or truncated file, extra bytes, a wrong magic, a format or type
+version other than the current one (message ends with "cook the asset again"), an unknown type, a null GUID, non-zero reserved bytes.
+`cookedTypeVersion(type)` and `cookedImporterVersion(type)` are 1 for every type; the task that changes a payload layout (3.3a models, 3.4b textures,
+3.5 materials) raises the type version, and an importer change raises the importer version.
+`AssetDatabase::needsCook(vfs, guid, &reason)` is true when the cooked file is missing, rejected by `readCooked` (old format or type version, garbage,
+truncated), has another GUID or type, was written by another importer version, or has a `sourceHash` different from the database record (the source bytes
+or the `.meta` settings changed); the reason is a short sentence. An unknown GUID answers false. It reads the whole cooked file (a header-only read comes
+when it matters). `cookCheckStats()` counts checked / stale / up-to-date answers since the last scan.
+
+**Texture importer (Task 3.4b).** `cooker/src/importers/texture_importer.*` (stb_image decoding, DirectXTex mips and BC compression; PRIVATE to `stok_importers`, which now
+also links `Microsoft::DirectXTex`; the `importer_link_check` control covers it). The `.meta` settings are `kind` (`color` default: sRGB, BC7; `normal`: linear BC5, red and green;
+`mask`: linear BC4, red; `hdr`: linear float BC6H, the default for `.hdr` files and the only kind that accepts them), `mips` (default true) and `quality` (`normal` = BC7 quick mode,
+`high` = every BC7 mode; the high search took 100 s for one 2048x2048 texture on 12 cores, the quick mode 4 s). Sizes that are not a multiple of 4 are resized up (cubic); the mip chain
+uses the box filter for power-of-two sizes and the triangle filter otherwise (DirectXTex has no box path for those). DirectXTex's own `TEX_COMPRESS_PARALLEL` needs OpenMP, which the vcpkg binary
+lacks, so the importer cuts every level into 32-row bands and compresses them on all cores (`std::jthread`); bands begin on block boundaries, so the bytes are identical for any thread count.
+The cooked payload (`stok/asset/texture_asset.hpp`, type version 1, importer version 1) is a 64-byte header (`u32` width, height, mipLevels, format code, 48 zero bytes) and the raw chain;
+`readTexturePayload` checks the size, a known format code, multiples of 4, the level count and the exact chain size. `loadCookedTexture(vfs, guid, &TextureData, &error)`
+(`stok/asset/texture_loader.hpp`) reads `cache://cooked/<guid>.stok` into a `TextureData` for `Renderer::createTexture`. `cook` reports per texture `kind`, `format`, sizes, `mipLevels`, `chainBytes`,
+the time per step and the decode-back error of level 0 (`psnrDb`, `maxError`; the compressed level is decompressed and compared with the image that went in). Measured here: 64x64 colour
+BC7 PSNR 40.2 dB (max 10/255), BC5 49.9 dB (max 2), BC4 51.1 dB (max 1), 2048x2048 BC7 quick 52.3 dB (max 2), cook 4.1 s; a cooked BC7 texture sampled on the GPU differs from its source PNG by at most 8/255 per channel
+(mean 1.8). Log category `cooker`.
+
+**Asset manager (Task 3.6a).** `stok/asset/asset_manager.hpp`: `AssetManager(renderer, vfs)` with `loadTexture/loadMaterial/loadModel(Guid)` returning typed handles (`TextureRef`, `MaterialRef`, `ModelRef`,
+all derived from `AssetRef`: copy = one more reference, destroy = one less). One entry per (type, GUID): a second load is a cache hit; the last handle going unloads the asset at once
+(`destroyMesh/destroyTexture`, which the renderer retires through its deletion queue). Dependencies are handles too: a model keeps the materials of its draws' slots
+(`modelMaterialGuid`), a material keeps its base colour texture, so a texture lives as long as anything that uses it. States `Queued -> Loading -> Ready | Failed`; `error()` says why. Not Ready and Failed assets
+read as a fallback made in code, so callers never null-check: `TextureRef::gpu()` is a 64x64 magenta/black checker, `MaterialRef::data()` the default material, `ModelRef::draws()` one draw of a
+unit cube with the checker. A Failed asset (unknown GUID, damaged file, wrong asset type, a model file asked for as texture) logs one warning at the failure (category `asset`) and is kept
+while handles to it exist, so asking again does not load or warn again; after the last handle goes, the next ask tries again. A material whose texture fails stays Ready without a texture.
+`ModelRef::draws()` applies the Ready materials (base colour factor and texture, alpha cutoff, double sided) to the debug-coloured draws and re-applies them when any asset changed state.
+Handles belong to the main thread; a handle that outlives the manager reads Failed and releases nothing (entries are shared, the manager clears their link to it on destruction).
+Stats (`publishStats`, `AssetManager::stats()`): `asset.{textures,materials,models}.{queued,loading,ready,failed}`, `.gpu_bytes` (mip chain, or vertices + indices), `.loaded/.failed/.unloaded`
+(totals) and `asset.cache_hits`; the player also writes `asset.materials.loaded/missing`. The manager makes two fallback GPU objects (one texture, one mesh) while it exists; the run's `render.textures`/`render.meshes` count them. The player loads `render.debug_model` through it unless `render.model_materials` is false (debug palette, the direct path of `model_loader.hpp`).
+Doctests `AssetManager: ...` (`tests/asset/asset_manager_tests.cpp`, real GPU, validation and `gpu.leaks` checked).
+
+**Async loading (Task 3.6b, decision 025).** `AssetManager(renderer, vfs, {.jobs = &jobSystem, .uploadBudgetBytes})`: a load call returns at once with the asset `Queued`; a job on the
+manager's `JobGroup` reads and validates the cooked file (`loadCookedTexture/Material/Model`, the VFS is thread-safe) into members of the entry that only the job touches, and pushes the entry onto a mutex-guarded
+"done" list. `update()` (once per frame, main thread, never blocks) moves the done entries into a map ordered by request number, sets them `Loading` (read, waiting for the GPU) and uploads them in that order
+while the bytes uploaded in this call stay under `asset.upload_budget_kb` (the first asset with data is always taken, so a big asset cannot starve; cheaper ones behind a deferred one may still go).
+States change only on the main thread, so the final state of any sequence of loads and drops does not depend on timing or thread count. Uploading brings the dependencies (a model asks for its materials, a material for its
+base colour texture), which are `Queued` in turn; `ModelRef::draws()` picks them up as they become Ready. An entry unloaded while its job runs is dropped when `update()` meets it; `~AssetManager` waits for the group before
+it destroys anything. `finishLoading()` blocks (group wait + unbudgeted updates until nothing is pending): for start-up and tests. Without a `JobSystem` loads finish inside the load call (3.6a). cvars: `asset.async` (player: use the
+job system, default true), `asset.upload_budget_kb` (default 16384, follows changes). Stats add `asset.updates`, `asset.upload.bytes_last_update`, `asset.upload.deferred_last_update`. The player calls `update()` every frame and
+`finishLoading()` once for `render.debug_model` (the screenshot runs want the whole model). Tracy zones `asset read`, `asset upload`, `asset update`. Tests `AssetManager async: ...`, among them a seeded stress run
+(10,000 random loads, drops, copies and updates over seven GUIDs, three of them failing) whose final state is compared between the thread pool, `setSingleThreaded(true)` and the synchronous manager; run 30 times in `dev` and under ASan.
+
+**Hot reload (Task 3.7).** Dev builds only (`STOK_DEVELOPMENT`; elsewhere the cvar warns). `asset.hot_reload=true` (with `--project`) starts an `AssetWatcher` (`stok/asset/asset_watcher.hpp`): a thread that every
+`asset.watch_interval_ms` (default 500) snapshots path, modification time and size of everything under `project://assets`; only when the snapshot changed it scans the folder with its own `AssetDatabase` (hashing the
+sources) and runs `stok_cooker cook --project P --only <guid>` as a subprocess (`process.cpp`, CreateProcess with a pipe on Windows; the cooker is `asset.cooker_path` or `stok_cooker.exe` next to the player) for every asset whose hash
+changed since the previous scan and that `needsCook`. A cook that fails (a broken PNG) logs `[error] [asset] hot reload: cooking <path> failed (...)` with the cooker's message and is not tried again until the content changes; the
+cooked file, and so the game, keep the old version. Cooks that worked are handed to the main thread, where `AssetWatcher::poll(assets)` calls `AssetManager::reload(guid)` once per frame. `reload` reads the cooked file again (job + `update()` like a load) into
+the same entry, so every handle sees the new version; the old GPU texture or mesh is destroyed right after the new one is uploaded (the renderer retires it through the deletion queue); a model reload also reloads the materials
+and base colour textures it uses, a material its texture. While the new version is read the entry stays Ready with the old content; if the new file cannot be read or uploaded the entry keeps the old content, logs `[error] reloading <type> <guid> failed, keeping the old version`
+and counts `asset.reload_failed`; a Failed entry is simply loaded again. Success logs `[info] [asset] reloaded <type> <guid>`. A reload requested while the entry is loading or reloading is repeated once afterwards. Stats `asset.reloaded`,
+`asset.reload_failed`, `asset.watcher.{polls,changes,cooks,cook_failures,reloads_requested}`; Tracy zones `asset watcher scan`, `asset reload`, `asset reload request`. Known limits: a new source file without a `.meta` is ignored until `stok_cooker scan --fix`;
+an external file a glTF refers to (`.bin`, image next to the `.gltf`) is not an asset, so changing only it does not recook the model; a half-written file may produce one spurious cook error before the final save fixes it.
+Test aids: `render.debug_texture=<guid>` draws a cooked texture over the whole target, `asset.exit_after_reloads=N` ends the run (and takes the `--screenshot`) after N reloads or failed cooks. ctest `hot_reload` (`tests/hot_reload.py`) runs the real player,
+waits for the log lines (no sleeps), changes a PNG, checks the colour on screen before and after, then breaks the PNG and checks that the old colour stays and the failure is logged. Doctests `AssetManager reload: ...`.
+
+**Materials (Task 3.5, decision 024).** `.mat` is JSON (`shader` default `mesh`, `baseColorFactor`, `emissiveFactor`, `metallicFactor`, `roughnessFactor`, `alphaMode`
+`opaque|mask|blend`, `alphaCutoff` 0..1, `doubleSided`, `textures{baseColor,normal,metallicRoughness,occlusion,emissive}` as GUID strings); an unknown key or a wrong type is an error that names it
+(`cooker/src/importers/material_importer.*`, `parseMaterialJson`, `materialToJson`). The cooked payload (`stok/asset/material_asset.hpp`, type 3, type version 1, importer version 1) is 192 bytes:
+shader[32], baseColorFactor[4], emissiveFactor[3], alphaCutoff, metallic, roughness, alphaMode, flags (bit 0 doubleSided), five texture GUIDs, 32 reserved zero bytes; `readMaterialPayload` rejects any size
+mismatch, bad shader name, unknown alpha mode or flag, non-finite or out-of-range float and non-zero reserved bytes. `loadCookedMaterial` (`stok/asset/material_loader.hpp`) reads it back.
+`cook` of a glTF writes its sub-assets before the model: one material per glTF material with the GUID `modelMaterialGuid(model, i)` and one texture per image with `modelImageGuid(model, role, image)`
+(role `color` for base colour and emissive, `normal`, `data` for metallic-roughness and occlusion), both `Guid::derive(parent, role, index)` (XXH3-128 of parent, role and index, never null), so they are stable across
+re-imports and need no `.meta`. Sub-assets carry the model's source hash. Renderer: base colour factor and texture, alpha mask (`discard` against the cutoff, mesh flag bit 18, cutoff in bits 24..31; needs the
+Vulkan 1.3 feature `shaderDemoteToHelperInvocation`, now required) and double-sided (second pipeline `pipeline.mesh_double_sided`, cull none). `alphaMode blend` draws as opaque until Phase 5. The player applies a model's
+materials with `applyModelMaterials` (`stok/asset/model_loader.hpp`; missing sub-assets warn once and fall back to the palette colour) unless the cvar `render.model_materials` is false; stats `asset.materials.loaded` / `.missing`.
+Doctests `Material: ...`, `Guid::derive: ...`, `Material import: ...` (`tests/asset/material_tests.cpp`); ctest `golden_models` has the alpha-cutout cases (`cutout_front`, `cutout_back`: the ring seen from the front and, double-sided, from behind);
+`test_assets/models/cutout.glb` comes from `tools/make_test_models.py`.
+
+**Model importer and `stok_cooker cook` (Task 3.3a).** The cooker is split into the static library `stok_importers` (fastgltf, meshoptimizer and
+nlohmann-json, all PRIVATE; `cooker/src/importers/model_importer.*`, `cook.*`, `cooker_log.*`) and the thin `stok_cooker` executable. Nothing else may
+link an importer library; the ctest `importer_link_check` fails when `stok_engine` or `stok_player` does (it has a `stok_importers` control).
+`stok_cooker cook --project P [--only GUID] [--force]` cooks every asset whose `needsCook` is true (all with `--force`) to
+`cache://cooked/<guid>.stok` and prints a JSON report (`ok`, `cooked`, `skipped`, `failed`, `assets`); every asset type has an importer since 3.5. Exit codes as for `scan`. Log category `cooker`.
+The model payload (`stok/asset/model_asset.hpp`, type version 1, importer version 1) is `ModelData`: one shared `ModelVertex` array (48 bytes: position,
+normal, uv, tangent as float32, `mesh_format.hpp`) and index array, meshes -> submeshes (one per glTF primitive: vertex range, material slot, AABB + sphere),
+`lodCount` LOD ranges per submesh (vertex cache / overdraw / fetch optimised, `meshopt_simplify` with `lodRatios` from the `.meta` settings), and the
+node instances (world matrices) flattened at import. A missing tangent is zero and `SUBMESH_HAS_TANGENTS` stays unset. The writer is deterministic
+(cooking twice gives identical bytes); `readModelPayload` validates all ranges. Known limit: an external `.bin` next to a `.gltf` is not an asset, so
+changing only it does not make the model stale (hot reload, 3.7, has to deal with it). Doctests `Model: ...` in `tests/asset/model_importer_tests.cpp`;
+test models are generated by `tools/make_test_models.py` into `test_assets/models/`.
 
 ## Memory tools (`stok/core/memory.hpp`)
 
@@ -233,11 +355,11 @@ whether validation is really on) and the counters. Vulkan is loaded at run time 
 **vk-bootstrap** (both 1.4.363, matching the SDK). Only one `GpuDevice` may exist at a time. The Vulkan loader is loaded on the
 first `create()` and stays loaded until the process ends (vk-bootstrap caches its function pointers).
 
-- **Requirements:** Vulkan 1.3 and the features in `gpuRequiredFeatures()`: `samplerAnisotropy`, `shaderInt64` (1.0),
+- **Requirements:** Vulkan 1.3 and the features in `gpuRequiredFeatures()`: `samplerAnisotropy`, `shaderInt64`, `textureCompressionBC` (3.4a) (1.0),
   `shaderDrawParameters` (1.1), `bufferDeviceAddress`, `scalarBlockLayout`, `timelineSemaphore`, `descriptorIndexing`,
   `runtimeDescriptorArray`, `descriptorBindingPartiallyBound`, `descriptorBindingVariableDescriptorCount`,
   `descriptorBindingSampledImageUpdateAfterBind`, `shaderSampledImageArrayNonUniformIndexing` (1.2), `dynamicRendering`,
-  `synchronization2` (1.3). The engine checks this table itself for every device and prefers discrete > integrated > virtual > CPU;
+  `synchronization2`, `shaderDemoteToHelperInvocation` (3.5, for `discard`) (1.3). The engine checks this table itself for every device and prefers discrete > integrated > virtual > CPU;
   if none qualifies the error lists each device and what it lacks, e.g. `NVIDIA GeForce RTX 3060 Ti (discrete, Vulkan 1.4.341) lacks:
   feature dynamicRendering (Vulkan 1.3)`. Then vk-bootstrap selects that device with the features required, which enables them.
   Extra device extensions can be required through `GpuDeviceConfig::requiredExtensions` (missing ones are named the same way).
@@ -309,6 +431,10 @@ The destructor waits idle and frees everything. The render module reaches Vulkan
 - **Pipelines and shaders (Task 2.6, decision 018).** `gpu_pipeline.cpp` (private, in `GpuDevice::Impl`): `createShaderModule` (refuses anything that is not SPIR-V: size multiple of 4, magic number), `createGraphicsPipeline(GpuGraphicsPipelineDesc)` (dynamic rendering: colour formats instead of a render pass; viewport and scissor are dynamic; no vertex input yet, vertex pulling comes in 2.7; optional alpha blend; measures cache hits with the pipeline creation feedback) and one `VkPipelineCache`. Public: `GpuDevice::loadPipelineCache(data, bytes)`, `pipelineCacheData()`, `pipelineStats()`. With `RendererConfig::vfs` the renderer loads `cache://pipeline_cache.bin`, reads `engine://shaders/triangle.spv`, builds the triangle pipeline (a missing or broken shader makes `Renderer::create` fail with the path), and at shutdown saves the cache if this run created a pipeline that was not a hit. `RenderView::drawTestTriangle` (cvar `render.test_triangle`, player only) draws `shaders/triangle.slang`. Stats: `gpu.pipelines`, `gpu.pipelines.cacheHits`, `gpu.pipelines.createMs`, `gpu.shaderModules`, `gpu.pipelineCache.bytes`; Tracy zones `create graphics pipeline`, `create shader module`, `load pipeline cache`, `get pipeline cache data`. Golden: `tests/golden/triangle_128x96.png` (cold and warm cache both compared in `golden_clear_color`); doctests `Pipeline: ...` (6) in `tests/render/pipeline_tests.cpp`.
 - **Uploads, meshes and vertex pulling (Task 2.7, decision 019).** `GpuDevice::uploadToBuffer(dst, offset, data, size)` (`gpu_upload.cpp`) copies through a temporary `Staging` buffer and a one-shot transfer submit on the graphics queue, waits for a fence, and ends with a barrier that makes the copy visible to every later read; it is synchronous and main-thread only, and refuses a stale handle, a buffer without `TransferDst` and a range outside the buffer before Vulkan is called. `GpuDevice::bufferAddress(handle)` gives the GPU address of a `DeviceAddress` buffer (0 otherwise). `Renderer::createMesh(MeshData, name)` makes a vertex buffer (`DeviceAddress|TransferDst`, 6 floats per `MeshVertex`) and a 32-bit index buffer (`Geometry` tag), uploads both, and returns a `MeshHandle`; `destroyMesh` retires the buffers (frames in flight may still draw them) and the renderer frees what is left. `RenderView::meshes` (`MeshDraw`: handle + column-major model matrix) and `RenderView::viewProjection` are drawn after the clear and the triangle with `vkCmdDrawIndexed`; `shaders/mesh.slang` has no vertex input: it reads positions and colours from the buffer address in a push constant (72 bytes: 4x4 matrix + address), and the CPU sends `viewProjection * model`. The mesh pipeline culls back faces with `frontFace = COUNTER_CLOCKWISE`, which is right when the view-projection flips y for Vulkan (see Conventions); there is no depth buffer until 2.8. `stok/render/test_scene.hpp` has `makeColorCube()` and `makeTestCubeViewProjection()` (isometric); the player draws them with `--set render.test_cube=true`. Stats: `gpu.uploads`, `gpu.upload.bytes`, `gpu.upload.ms`, `render.meshes`, `render.triangles`; Tracy zones `GpuDevice uploadToBuffer`, `wait for upload`, `draw meshes`. Golden: `tests/golden/cube_128x96.png` (in `golden_clear_color`); doctests `Mesh: ...` (6) in `tests/render/mesh_tests.cpp`.
 - **Depth, reversed-Z and the camera (Task 2.8, decision 020).** The renderer owns a `D32_SFLOAT` depth image (`renderer.depth`, tag `rendertarget`, always the size of the colour target and recreated with it) next to the colour target. Every frame it is discarded (`UNDEFINED` -> `DEPTH_ATTACHMENT_OPTIMAL`, with a write-after-write dependency on the previous frame's depth writes), cleared to **0** and tested with **GREATER**, so nearer fragments (larger value) win and draw order does not matter; the mesh pipeline tests and writes depth, the test triangle only has the attachment. `GpuGraphicsPipelineDesc` got `depthFormat/depthTest/depthWrite/depthCompare` (a pass with a depth attachment needs a pipeline that names its format). `stok/render/camera.hpp` (GLM types, written by hand in `camera.cpp`, not `glm::perspective`): `makeLookAt` (right-handed, looks down -Z), `makePerspective(fovY, aspect, near, far)` and `makeOrthographic(halfWidth, halfHeight, near, far)` produce Vulkan clip space directly: y points down and depth is near = 1, far = 0; `Camera` (position, target, up, fovY, near, far) with `cameraView / cameraProjection / cameraViewProjection(camera, aspect)`. The old isometric test cube view (`makeTestCubeViewProjection`) uses reversed depth too. `test_scene.hpp` has the named scenes of `render.test_scene`: `overlap_a` (two cubes, far one drawn last), `overlap_b` (other side, far one drawn first), `convention` (+X red, +Y green, +Z blue bars). Goldens: `tests/golden/{overlap_a,overlap_b,convention}_128x96.png` (compared with `--tolerance 8 --max-diff-fraction 0.005`); doctests in `tests/render/camera_tests.cpp` and `depth_tests.cpp`.
+- **Cooked meshes in the renderer (Task 3.3b).** `MeshVertex` is now the engine vertex (48 bytes: position, normal, uv, tangent; the same layout as the cooked `ModelVertex`, asserted equal in `stok/asset/model_loader.cpp` because `render` cannot include `asset`), so there are no vertex colours any more. `MeshDraw` carries a linear `baseColor` factor, an optional `TextureHandle` (sampled with the Trilinear sampler through the bindless table), an index range (`firstIndex`, `indexCount`, 0 = to the end) and a `vertexOffset` (a submesh of a shared vertex array: `vkCmdDrawIndexed` base vertex), and the test aid `axisColors` (the old cube face colours, derived from the object-space normal in the shader). `shaders/mesh.slang` is unlit: `baseColor * texture`; `RenderView::debugView = Normals` shows the world-space normal (`n * 0.5 + 0.5`, from a normal matrix computed per draw). The mesh, quad and UI pipelines now share one pipeline layout (set 0 bindless textures, set 1 sampler, 128 bytes of push constants, vertex + fragment). `stok/asset/model_loader.hpp`: `loadCookedModel(vfs, guid)` (reads `cache://cooked/<guid>.stok`, checks type and payload), `uploadModel` (one renderer mesh, one draw per instance and submesh at LOD 0, base colour from a debug palette by material slot until materials exist in 3.5) and `destroyModel`. Player cvars (read at start): `render.debug_model` (GUID of a cooked model, loaded synchronously; failure exits 1), `render.debug_view` (`none` / `normals`), `render.camera_position`, `render.camera_target` (`"x y z"`, used for the debug model). Goldens `tests/golden/{box,multi_node}_{base,normals}_192x144.png` in ctest `golden_models` (`tests/golden/model_golden.py` cooks the test models into a temporary copy of the sandbox, `--update` rewrites the goldens). **Gotcha found with Sponza (Task 3.8):** Slang compiles `SV_VertexID` with the D3D meaning, `gl_VertexIndex - BaseVertex`, so vertex pulling got the index without the draw's `vertexOffset` and every submesh after the first read the first submesh's vertices (tiny test models hid it). `mesh.slang` adds `SV_StartVertexLocation` back; check with `spirv-dis` if you change the vertex shader.
+- **Sponza test scene (Task 3.8).** `python tools/fetch_test_assets.py` (`--check` verifies only) downloads the 71 files of `Models/Sponza/glTF` from KhronosGroup/glTF-Sample-Assets at a pinned commit into the git-ignored `test_assets/external/sponza/`, checking each file's SHA-256 from `tools/test_assets_manifest.json` (a mismatch deletes the file and fails; `--update-manifest` is for maintainers who change the commit). Cooking it gives 1 model (103 submeshes, 262,267 triangles at LOD 0, 192,496 vertices), 25 materials and 69 texture sub-assets (BC7 sRGB 1024x1024, 11 mips for base colour); cook time is about 3.5 minutes on the dev machine, almost all BC7 compression, paid once because cooking is incremental. Loading the cooked scene with `render.debug_model` and `render.model_materials=1` and drawing three frames takes about 1 second for the whole player run. ctest `golden_sponza` (label `slow`, `tests/golden/sponza_golden.py`) keeps a persistent copy of the sandbox in `build/<preset>/sponza_work`, checks the counters (103 draws, 262,267 triangles per frame, 25 materials loaded, zero validation messages, zero leaks) and compares two fixed-camera shots (`sponza_{west_to_east,east_to_west}_320x180.png`, unlit base colour with alpha-masked foliage, tolerance 10, up to 1% of pixels) to goldens; without the data it exits 77 and ctest reports it as skipped with the command to run. It is also skipped in the `debug` preset (the unoptimized cooker needs more than 15 minutes for the BC7 textures), and `hot_reload` is skipped outside `dev` (hot reload is compiled only with `STOK_DEVELOPMENT`).
+- **Fly camera (Task 3.9).** Player-only debug tool, `player/src/fly_camera.{hpp,cpp}` (log category `camera`, Tracy zone `fly camera`, stats `camera.fly.moved_frames`, `camera.position_mm.{x,y,z}`, `camera.yaw_mrad`, `camera.pitch_mrad`). Created when the player draws a test scene or a debug model, starting from that camera; updated once per rendered frame from the per-frame `InputState` view with the frame's delta (so `--fixed-dt` runs are exact). It replaces the scene camera only after it has moved, so runs without input render exactly as before. Controls: hold the right mouse button to look (the player captures the pointer with relative mouse mode while it is held, unless `--relative-mouse` already did), WASD, E/Space up, Q/LeftCtrl down, LeftShift 4x, wheel x1.25 per notch, gamepad 0 sticks and triggers. Cvars `camera.fly_speed` (m/s, 3) and `camera.look_sensitivity` (rad per raw count, 0.003). It will be deleted when cameras become entities (Phase 4) and the editor has its own (6.2). ctest `fly_camera` drives it with input scripts.
+- **BC formats on the GPU (Task 3.4a).** `GpuFormat` += `Bc1Unorm/Srgb`, `Bc3Unorm/Srgb`, `Bc4Unorm`, `Bc5Unorm`, `Bc6hUfloat`, `Bc7Unorm/Srgb` (Vulkan `BC1_RGBA`, `BC3`, ... blocks); the device requires `textureCompressionBC`. Helpers in `gpu_resources.hpp`: `gpuFormatIsCompressed`, `gpuFormatBlockWidth` (4 for BC), `gpuFormatBlockBytes` (8 for BC1/BC4, 16 for the rest), `gpuImageLevelBytes` (whole blocks: a 1x1 level takes one block) and `gpuImageChainBytes`; `gpuFormatBytesPerPixel` is 0 for BC. `createImage` refuses a BC image whose width or height is not a multiple of 4. `GpuDevice::uploadMipChain(image, data, size)` copies a precomputed chain (all levels one after the other, level 0 first, each tightly packed in blocks) with one `vkCmdCopyBufferToImage` region per level and refuses a stale handle, a missing `TransferDst` and a wrong size before Vulkan; `uploadToImage` refuses compressed images. `TextureData::mipLevels > 0` means `pixels` is such a chain (required for BC, no mip generation); `createTexture` checks the multiple-of-4 size, the level count (at most `mipLevelCount`) and the exact byte size, and the view uses the image's own format. Tests (`tests/render/texture_tests.cpp`): `BC: ...` sizes, refusals, and hand-built BC1 (yellow/cyan/white/black blocks) and BC4 (checker) textures sampled back to exact pixel values, all with zero validation errors.
 - **Textures, bindless table, HDR target, GPU timing (Tasks 2.9 to 2.12a, decision 021).** `Renderer::createTexture(TextureData, name)` uploads through `GpuDevice::uploadToImage` (staging buffer, mip chain by blits, shader-read layout; `mipLevelCount`) and returns a `TextureHandle`; colour textures are `Rgba8Srgb`, data textures `Rgba8Unorm`. All textures sit in one descriptor array `textures[256]` (set 0, PARTIALLY_BOUND + UPDATE_AFTER_BIND); set 1 holds the five `SamplerKind` samplers (`Nearest, LinearNoMips, Trilinear, Anisotropic, LinearMipNearest`; `render.max_anisotropy`). `QuadDraw` / `RenderView::quads` draw textured quads (`shaders/textured.slang`, 80-byte push constants: mvp, uv scale, texture index); freed slots are reused two frames later. The scene renders into an `R16G16B16A16_SFLOAT` image (`renderer.hdr`) and a `vkCmdBlitImage2` writes it into the 8-bit target; `readLastHdrCapture` reads the float values. `GpuDevice::beginPass(name)/endPass()` add debug labels and timestamp queries (per frame slot, max 8 passes); the renderer's passes are `scene`, `blit`, `ui`, `present`; `passTimes()` / stats `gpu.pass.<name>.us`, `.avgUs`, `gpu.pass.total.us`, `gpu.timestamps`. Stats `render.textures`, `render.quads`, `render.hdrBytes`. Goldens `textured_mips_128x96.png`, `bindless_8_128x96.png`; doctests in `texture_tests.cpp`, `pass_timing_tests.cpp`.
 - **UI overlay (Task 2.12b, decision 022).** `RendererConfig::ui` (cvar `render.ui`) creates a Dear ImGui context (theme: `stok/render/ui_theme.hpp`, `applyUiTheme()`); `RenderView::ui` is called each frame between `NewFrame` and `Render` (cvar `render.ui_test_window` shows `drawUiTestWindow()`). The custom backend draws in the `ui` pass after the blit with `shaders/ui.slang` (vertex pulling from a per-frame-slot upload buffer, 16-bit indices, one scissor and push-constant block per draw, font atlas as a bindless texture) into a UNORM view of the target (the target is then created with MUTABLE_FORMAT and colour-attachment usage). Stats `render.ui`, `render.uiDraws`, `render.uiVertices`. No input reaches ImGui yet. Golden `ui_320x200.png`; doctests `Ui: ...` and `Shutdown: ...` in `tests/render/ui_tests.cpp`.
 - **Images:** `ImageRgba8`, `writePng` / `readPng` (stb, PNG only, real paths), `compareImages(actual, expected, {channelTolerance, maxDifferentFraction})`, `makeDiffImage`.
@@ -390,6 +516,92 @@ vcpkg's `tracy[gui-tools]` feature can build it. Zones exist in `Project::load`,
 The stats file records `run.tracy` (true when the client is compiled in). `installCrashHandler()` chains to the
 handler that was installed before it (Tracy's), so both work.
 
+## Event bus (`stok/core/event_bus.hpp`, Task 4.6)
+
+`EventBus` is a typed publish/subscribe bus in `core` (physics, audio and script depend on core only). `subscribe<T>(handler)` returns an RAII
+`Subscription` (the handler lives until it is destroyed or `reset()`; it may outlive the bus). `publish(event)` runs the handlers of that type at once,
+in subscription order; `enqueue(event)` stores the event until `flush()`, which delivers the queued events in order (events queued by handlers during a
+flush wait for the next one). Unsubscribing is safe at any time, also inside a handler: a handler removed mid-dispatch is not called again, a handler
+added mid-dispatch first sees the next event. Single-threaded. Each `World` owns one bus (`world.events()`): it flushes after every stage, and
+`World::destroy` publishes `EntityDestroyed{entity}` immediately, while the entity and its components are still alive (a parent's event before its
+children's). Stats `events.published`, `.delivered`, `.flushes`, `.queued_now`, `.subscriptions` (published through `World::publishStats`); log category
+`core`; Tracy zone `EventBus::flush`.
+
+## World and stages (`stok/scene/world.hpp`, Task 4.1, decisions 026 and 027)
+
+`World` owns the `entt::registry` (reachable through `registry()`; EnTT is a public dependency) and a schedule of named systems in five stages:
+`PreSimulation`, `Physics`, `PostSimulation` (fixed tick, `runFixedTick(tickSeconds)`) and `Presentation`, `Extraction` (every rendered frame,
+`runFrame(dt, alpha)`). The stage decides when a system runs; within a stage systems run in the order they were added, and a duplicate name in a stage is
+refused. `create()`/`destroy()` keep the entity counters. The player calls `runFixedTick` once per `step.ticks` and `runFrame` once per frame.
+Every stage and system has a Tracy zone (`STOK_PROFILE_ZONE_DYNAMIC`); stats: `scene.entities`, `.entities_created`, `.entities_destroyed`, `.ticks`,
+`.frames`, `scene.stage.<name>.us` and `.systems`. Log category `scene`. `scene` includes only `core`; the `runtime` module (4.3b) connects it to render/asset.
+
+### Transforms and hierarchy (`stok/scene/components.hpp`, `transform.hpp`, Task 4.2)
+
+Components `Name`, `IdComponent` (GUID), `Transform` (local position, quaternion, scale), `WorldTransform` (`world`, `previous`, and the `applied`
+local transform it was computed from), `Hierarchy` (parent, first child, next/prev sibling) and the tags `Static` and `TransformDirty`.
+`setParent(world, child, parent, keepWorld)` links the child as the FIRST child of the parent, refuses cycles and dead entities, and with
+`keepWorld` rewrites the local transform so the world transform stays. `World::destroy` unlinks an entity and destroys its subtree.
+`registerTransformSystems(world)` adds `transform_snapshot` (PreSimulation: `previous = world`), `transform_update` (PostSimulation) and
+`transform_update_frame` (Extraction, catches what Presentation systems moved). Nothing has to be marked dirty by hand: the update compares each
+non-static `Transform` with `WorldTransform::applied`, then recomputes dirty entities top-down with their whole subtree (a dirty descendant of a dirty
+entity is not done twice). Static entities are not watched but follow a moving parent. Stat `scene.transforms.updated` (total recomputed matrices).
+Measured (dev, 100k entities as 1000 chains of 100): first update about 26 ms, unchanged frame about 3 ms (the change scan), one subtree of 100 about 3 ms.
+
+### The render list (`stok/render/renderer.hpp`, Task 4.3a)
+
+`RenderView::list` is a `RenderList`: a `RenderCamera` (`viewProjection`, `previousViewProjection`), the `MeshDraw` span (each with `previousModel` and
+`flags` from `DrawFlags`: owner-only, hidden-from-owner, shadow-only, casts-shadow) and a span of `RenderLight` (directional/point/spot; counted in
+`render.lights`, not shaded before Phase 5). The colour pass skips shadow-only draws; the owner flags are stored but ignored until a first-person view
+exists. Quads and the UI callback stay on `RenderView`. The renderer sees no entities: the `runtime` extraction (4.3b) and hand-made scenes fill the list.
+
+### The runtime module (`stok/runtime/scene_runtime.hpp`, Task 4.3b, decision 026)
+
+`SceneRuntime(world, assets)` is the only place where the world meets the renderer. `install()` registers the transform systems and two more:
+Presentation `resolve_models` (every `MeshRenderer` gets a `ModelRef` from the `AssetManager`, kept in a runtime-only `ModelBinding` component; a
+changed GUID is resolved again, a removed `MeshRenderer` releases its model) and Extraction `build_render_list` (one `MeshDraw` per draw of each model:
+world matrix interpolated by `alpha` with `interpolateWorld` (position/scale lerp, rotation slerp) times the draw's own matrix, `previousModel` from the
+tick start, flags from `MeshRenderer`; the first active `CameraComponent` gives `RenderCamera` from its un-interpolated world matrix, with the
+previous frame's matrix as `previousViewProjection`; `LightComponent`s give `RenderLight`s). While a model loads, or if it fails, the asset
+manager's fallback cube is drawn. Stats: `runtime.extract.draws`, `.lights`, `.us`, `runtime.renderers`, `runtime.models.resolved`. Log category `runtime`.
+Components `MeshRenderer`, `CameraComponent`, `LightComponent` live in `scene` (`components.hpp`); their names carry the suffix because `stok::Camera`
+(render) and `stok::LightType` (render) exist. The player's `render.debug_model` (with materials) is now a model entity plus a camera entity; the fly
+camera is a Presentation system (`fly_camera`) that writes the camera entity's `Transform`. The palette model (`render.model_materials=false`) and
+test scenes still fill the render list by hand.
+
+### Reflection (`stok/scene/reflection.hpp`, Task 4.4, decision 027)
+
+`TypeRegistry` describes components for scene files, the inspector and scripts: `registerComponent<T>("game.Name").field("x", &T::x).range(0, 10).tooltip("...")`.
+Field types are a closed set: bool, integers (as int64), float, vec3, quat, vec4 (colour), string, Guid, Entity (a reference, saved as a GUID) and enums
+(`enumNames` right after the field; the value is the index). Attributes follow their field: `displayName`, `tooltip`, `range`, `step`, `hidden`,
+`readOnly`, `assetType`, `asColor`. A duplicate or empty component name, an unsupported member type, a field registered twice and an attribute without a
+field are refused: nothing is added, a message goes to the log (category `scene`) and to `errors()`. `getField` / `setField` read and write a field of a live
+entity as a `FieldValue`; a write with the wrong type, a value outside the range, an enum index outside the names, a read-only field, a dead entity or a
+missing component is refused with a message and changes nothing. Each `ComponentInfo` also has type-erased `has/add/remove/get` for generic code.
+`registerBuiltinComponents` registers Name, Id, Transform, MeshRenderer, Camera, Light and the tag Static (not Hierarchy, WorldTransform or TransformDirty:
+those are derived data; the hierarchy is saved as a parent reference). Stats: `scene.reflection.components`, `.fields`, `.refused` (`publishStats`).
+
+### Scene files (`stok/scene/serialization.hpp`, Task 4.5a, decision 028)
+
+`saveSceneToString/File(world, registry, include)` and `loadSceneFromString/File(world, registry, ..., SceneLoadOptions, ...)` are driven only by the
+`TypeRegistry`. File: `{"format":"stok.scene","version":1,"entities":[{"id":GUID,"parent":GUID|null,"index":N,"components":{"Name":{field:value}}}]}`.
+Entities are sorted by GUID, components by name, all fields are written (floats shortest round-trip, null Guid as JSON null, enums by name, entity
+references as GUID strings), so a second save is byte-identical. `Id` is the entity's `"id"` and never appears under `components`; `Hierarchy` is the
+`parent` plus `index` (sibling order). Components the registry does not know are kept as raw JSON in `UnknownComponents` and written back unchanged.
+A load error (bad version, unknown field, wrong type, dangling reference, duplicate id) rolls back every entity the load created and names file, entity,
+component and field. `SceneLoadOptions{freshIds, parent}` loads under a parent with new GUIDs (used by prefabs, 4.5b). The save goes to a temp file and is
+renamed. Stats: `scene.file.saves/.loads/.load_failures/.entities_saved/.entities_loaded`. The player loads `--scene` or the project's `startScene`.
+A reference to an entity that is not saved (left out by the `include` filter, or outside a prefab's subtree) is written as null.
+
+Prefabs (Task 4.5b): a `.prefab` is the same format with exactly one root. `savePrefabToFile(world, registry, root, path)` writes the root (without its
+parent) and its descendants; `instantiatePrefabFromFile(world, registry, path, parent, &root)` loads it with fresh GUIDs, references inside it remapped,
+under `parent`; a file with no or several roots fails and creates nothing. Nested prefabs and per-instance overrides come later.
+Game components (Task 4.7): `projects/fps_game/code/` is the static library `fps_game_components` (public engine headers only, `fps_game::registerComponents`
+registers `fps_game.Health{current, max}` with ranges). Tests link it; the plain player does not, and keeps the component as an unknown one, so its re-save
+is the same file (`tests/scene/game_component_tests.cpp`, and the Health on the crate in `scene_roundtrip`). Phase 8 loads such a library as the game module.
+`tests/scene_roundtrip.py` is the "done when" run: a scene built in code is saved, a new player process loads, renders and re-saves it (`--save-scene`),
+a second one does it again; the files are byte-identical and the screenshot matches `tests/golden/scene_roundtrip_160x120.png`.
+
 ## The player (observability harness)
 
 `stok_player [options]`: opens a window (or, with `--headless`, a window on SDL's dummy driver) and runs the main loop described above.
@@ -404,6 +616,8 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |
 | `--stats PATH` | write the stats JSON (below) |
 | `--project PATH` | open a project: a `.stokproj` file or a folder with exactly one |
+| `--save-scene PATH` | write the world to this `.scene` file when the run ends with exit code 0 (Task 4.5b; the camera entity the player made itself is left out) |
+| `--scene PATH` | load this `.scene` file (Task 4.5a) into the world; without it the project's `startScene` is loaded when the file exists and no `render.debug_model` / `render.debug_texture` / `render.test_scene` / `render.test_cube` is set; a broken scene exits with code 1 and names file, entity, component and field |
 | `--input-script PATH` | play a scripted input file (events at given rendered frames) instead of the real devices; format in `stok/platform/input_script.hpp`; an invalid file exits with code 3 and names the offending event |
 | `--input-trace PATH` | write the input state of every rendered frame as JSON (what a test compares against) |
 | `--seed N` | recorded in the stats (nothing random exists yet) |
@@ -422,7 +636,7 @@ After argument parsing, every exit writes the stats file (if requested) with `ru
 **Stats JSON, `schemaVersion` 1** (`engine/include/stok/core/frame_stats.hpp`):
 
 ```json
-{ "schemaVersion": 1, "engineVersion": "0.1.0",
+{ "schemaVersion": 1, "engineVersion": "0.2.0",
   "run": { "headless": true, "seed": 0, "framesRequested": 10, "project": "Sandbox", "exitCode": 0 },
   "frames": 10, "totalTimeMs": 0.0003,
   "frameTimeMs": { "min": 0.0, "avg": 0.00003, "max": 0.0001, "p95": 0.0001 },

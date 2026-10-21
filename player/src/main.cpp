@@ -1,5 +1,6 @@
 #include "command_line.hpp"
 #include "exit_codes.hpp"
+#include "fly_camera.hpp"
 
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
@@ -12,9 +13,19 @@
 #include "stok/core/profile.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
+#include "stok/asset/asset_manager.hpp"
+#include "stok/asset/asset_watcher.hpp"
+#include "stok/asset/model_loader.hpp"
 #include "stok/core/vfs.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
+#include "stok/render/camera.hpp"
+#include "stok/runtime/scene_runtime.hpp"
+#include "stok/scene/components.hpp"
+#include "stok/scene/reflection.hpp"
+#include "stok/scene/serialization.hpp"
+#include "stok/scene/transform.hpp"
+#include "stok/scene/world.hpp"
 #include "stok/platform/input_script.hpp"
 #include "stok/platform/input_trace.hpp"
 #include "stok/platform/window.hpp"
@@ -135,9 +146,22 @@ int main(int argc, char **argv) {
     std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
     std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
     stok::RenderView renderView;
+    stok::World world; // entities and the stage schedule (Task 4.1); its systems come with Tasks 4.2 and 4.3b
     std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
     std::optional<stok::TestScene> testScene; // a named test scene (render.test_scene)
+    std::optional<stok::UploadedModel> debugModel; // a cooked model loaded by GUID (render.debug_model, Task 3.3b)
+    stok::Camera debugCamera;                      // render.camera_position / render.camera_target
+    std::optional<FlyCamera> flyCamera;            // Task 3.9: moves debugCamera or the test scene's camera with the input
     std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
+    std::optional<stok::AssetManager> assets;   // after the renderer, so it goes first (Task 3.6a)
+    stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
+    std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
+    std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
+    bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
+    stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
+    stok::TextureRef debugTextureRef;           // render.debug_texture
+    stok::QuadDraw debugQuad;                   //   ... drawn over the whole target
+    std::optional<stok::AssetWatcher> watcher;  // asset.hot_reload (dev builds); stops before the asset manager goes
     const bool presenting = !options.headless; // a real window gets a swapchain; headless runs only render offscreen
     const bool useGpu = presenting || options.headlessVulkan || options.screenshot.has_value();
 
@@ -149,12 +173,62 @@ int main(int argc, char **argv) {
         return vfs.resolveToDisk(argument.string(), forWrite, error);
     };
 
+    // Task 4.5a: loads a scene file into the world; false (and a message in the log) if it cannot be read
+    auto loadSceneFile = [&](const fs::path &path) {
+        if (!typeRegistry) {
+            typeRegistry.emplace();
+            stok::registerBuiltinComponents(*typeRegistry);
+        }
+        std::string error;
+        if (!stok::loadSceneFromFile(world, *typeRegistry, path, {}, nullptr, &error)) {
+            STOK_LOG_ERROR(Player, "cannot load the scene: {}", error);
+            return false;
+        }
+        return true;
+    };
+
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
+        if (options.saveScene && exitCode == EXIT_SUCCESS && typeRegistry) { // Task 4.5b
+            std::string saveError;
+            const stok::Entity runtimeCamera = cameraIsRuntimeOnly ? cameraEntity : stok::Entity{entt::null};
+            if (!stok::saveSceneToFile(world, *typeRegistry, realPath(*options.saveScene, true, &saveError).value_or(*options.saveScene), &saveError,
+                                       [runtimeCamera](const stok::World &, stok::Entity e) { return e != runtimeCamera; })) {
+                STOK_LOG_ERROR(Player, "cannot save the scene: {}", saveError);
+                exitCode = EXIT_RUNTIME_FAILURE;
+            }
+        }
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
+        if (flyCamera) {
+            flyCamera->publishStats(stats);
+        }
+        world.publishStats(stats);
+        stok::publishSceneSerializationStats(stats);
+        if (typeRegistry) {
+            typeRegistry->publishStats(stats);
+        }
         if (useGpu) {
+            if (assets) {
+                const stok::AssetManagerStats assetStats = assets->stats();
+                assets->publishStats(stats);
+                stats.setCounter("asset.materials.loaded", assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Ready)]);
+                stats.setCounter("asset.materials.missing", assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Failed)]);
+            }
             if (renderer) {
-                renderer->reportStats(stats);
+                renderer->reportStats(stats); // counts the fallbacks of the asset manager too
+            }
+            if (assets) { // before the renderer goes: it owns GPU objects
+                if (watcher) {
+                    watcher->publishStats(stats);
+                }
+                watcher.reset();
+                if (sceneRuntime) {
+                    sceneRuntime->publishStats(stats);
+                }
+                sceneRuntime.reset(); // releases its model references
+                debugModelRef = {};
+                debugTextureRef = {};
+                assets.reset();
             }
             if (gpu) {
                 gpu->reportStats(stats); // before the device goes: the memory the run still held
@@ -223,6 +297,8 @@ int main(int argc, char **argv) {
     stok::registerCoreCVars(cvars);
     stok::registerGpuCVars(cvars);
     stok::registerRenderCVars(cvars);
+    stok::registerAssetCVars(cvars);
+    registerFlyCameraCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -412,7 +488,7 @@ int main(int argc, char **argv) {
                 STOK_LOG_ERROR(Player, "cannot create the test cube: {}", error);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
-            testMeshes.push_back({.mesh = cube});
+            testMeshes.push_back({.mesh = cube, .axisColors = true});
         }
         if (const std::string sceneName = std::get<std::string>(cvars.info("render.test_scene")->value); !sceneName.empty()) {
             testScene.emplace();
@@ -420,6 +496,145 @@ int main(int argc, char **argv) {
                 STOK_LOG_ERROR(Player, "cannot build the test scene: {}", error);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
+        }
+    }
+    if (renderer) {
+        // validated by the cvars, so these cannot fail
+        stok::parseDebugView(std::get<std::string>(cvars.info("render.debug_view")->value), &renderView.debugView, nullptr);
+        float position[3], target[3];
+        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value), position, nullptr);
+        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_target")->value), target, nullptr);
+        debugCamera.position = {position[0], position[1], position[2]};
+        debugCamera.target = {target[0], target[1], target[2]};
+        auto ensureAssets = [&] { // the asset manager, once something wants an asset
+            if (assets) {
+                return;
+            }
+            stok::AssetManagerConfig config;
+            config.uploadBudgetBytes = std::get<int64_t>(cvars.info("asset.upload_budget_kb")->value) * 1024;
+            if (std::get<bool>(cvars.info("asset.async")->value)) {
+                config.jobs = &*jobs;
+            }
+            assets.emplace(*renderer, vfs, config);
+            cvars.onChange("asset.upload_budget_kb", [&assets](const stok::CVarValue &value) {
+                if (assets) {
+                    assets->setUploadBudget(std::get<int64_t>(value) * 1024);
+                }
+            });
+        };
+        if (const std::string text = std::get<std::string>(cvars.info("render.debug_model")->value); !text.empty()) {
+            std::string error;
+            const std::optional<stok::Guid> guid = stok::Guid::parse(text);
+            const bool withMaterials = std::get<bool>(cvars.info("render.model_materials")->value);
+            if (!guid) {
+                STOK_LOG_ERROR(Player, "cannot load the debug model: render.debug_model is not a GUID: {}", text);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            if (withMaterials) {
+                ensureAssets();
+                debugModelRef = assets->loadModel(*guid);
+                assets->finishLoading(); // the screenshot runs want the whole model; a game would keep drawing the fallback meanwhile
+                if (!debugModelRef.ready()) {
+                    STOK_LOG_ERROR(Player, "cannot load the debug model: {}", debugModelRef.error());
+                    return finish(EXIT_RUNTIME_FAILURE);
+                }
+                // the model and the camera become entities; the extraction builds the render list from them
+                sceneRuntime.emplace(world, *assets);
+                sceneRuntime->install();
+                const stok::Entity model = world.create();
+                world.registry().emplace<stok::Transform>(model);
+                world.registry().emplace<stok::MeshRenderer>(model, stok::MeshRenderer{.model = *guid});
+                cameraEntity = world.create();
+                world.registry().emplace<stok::Transform>(cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
+                world.registry().emplace<stok::CameraComponent>(cameraEntity);
+            } else {
+                // render.model_materials=false: the debug palette, straight from the cooked model
+                const std::optional<stok::ModelData> model = stok::loadCookedModel(vfs, *guid, &error);
+                debugModel.emplace();
+                if (!model || !stok::uploadModel(*renderer, *model, text, &*debugModel, &error)) {
+                    STOK_LOG_ERROR(Player, "cannot load the debug model: {}", error);
+                    return finish(EXIT_RUNTIME_FAILURE);
+                }
+            }
+        }
+        if (const std::string text = std::get<std::string>(cvars.info("render.debug_texture")->value); !text.empty()) {
+            const std::optional<stok::Guid> guid = stok::Guid::parse(text);
+            if (!guid) {
+                STOK_LOG_ERROR(Player, "cannot load the debug texture: render.debug_texture is not a GUID: {}", text);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            ensureAssets();
+            debugTextureRef = assets->loadTexture(*guid);
+            assets->finishLoading();
+            if (!debugTextureRef.ready()) {
+                STOK_LOG_ERROR(Player, "cannot load the debug texture: {}", debugTextureRef.error());
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            debugQuad.model[0] = debugQuad.model[5] = 2.0f; // the unit quad (+-0.5) over the whole target (+-1) ...
+            debugQuad.model[14] = 0.5f;                     // ... at a depth the reversed-Z test passes
+        }
+        // Task 4.5a: a scene file. --scene always loads; the project's start scene only when nothing else was asked to be shown
+        std::optional<fs::path> scenePath;
+        std::string sceneError;
+        if (options.scene) {
+            scenePath = realPath(*options.scene, false, &sceneError);
+            if (!scenePath) {
+                STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+        } else if (project && std::get<std::string>(cvars.info("render.debug_model")->value).empty() && !testScene && testMeshes.empty() && !debugTextureRef.valid()) {
+            const fs::path start = project->rootDirectory() / project->startScene();
+            std::error_code ignored;
+            if (fs::exists(start, ignored)) {
+                scenePath = start;
+            }
+        }
+        if (scenePath) {
+            ensureAssets();
+            if (!sceneRuntime) {
+                sceneRuntime.emplace(world, *assets);
+                sceneRuntime->install();
+            }
+            if (!loadSceneFile(*scenePath)) {
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            stok::updateTransforms(world);
+            sceneRuntime->resolveModels();
+            assets->finishLoading(); // the screenshot runs want the whole scene; a game would keep drawing fallbacks meanwhile
+            for (auto [entity, camera, wt] : world.registry().view<stok::CameraComponent, stok::WorldTransform>().each()) {
+                if (camera.active) {
+                    cameraEntity = entity;
+                    const glm::vec3 eye(wt.world[3]);
+                    const glm::vec3 forward = glm::normalize(glm::vec3(wt.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+                    debugCamera.position = eye;
+                    debugCamera.target = eye + forward;
+                    break;
+                }
+            }
+            if (cameraEntity == entt::null) { // a scene without a camera is seen from render.camera_position / render.camera_target
+                cameraEntity = world.create();
+                world.registry().emplace<stok::Transform>(cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
+                world.registry().emplace<stok::CameraComponent>(cameraEntity);
+                cameraIsRuntimeOnly = true;
+            }
+        }
+        if (std::get<bool>(cvars.info("asset.hot_reload")->value)) {
+#if STOK_DEVELOPMENT
+            if (!project) {
+                STOK_LOG_WARN(Player, "asset.hot_reload needs --project: nothing to watch");
+            } else {
+                ensureAssets();
+                fs::path cooker = std::get<std::string>(cvars.info("asset.cooker_path")->value);
+                if (cooker.empty()) {
+                    cooker = executableDirectory(argv[0]) / "stok_cooker.exe";
+                }
+                watcher.emplace(vfs, stok::AssetWatcherConfig{.cookerExe = cooker,
+                                                              .projectFolder = project->rootDirectory(),
+                                                              .intervalMs = std::get<int64_t>(cvars.info("asset.watch_interval_ms")->value)});
+            }
+#else
+            STOK_LOG_WARN(Player, "asset.hot_reload is only available in development builds");
+#endif
         }
     }
     if (gpu && gpu->hasSwapchain()) { // the present mode follows its cvar, also while the game runs
@@ -439,6 +654,15 @@ int main(int argc, char **argv) {
         stats.setRunValue("fixedDtNanoseconds", fixedDtNanoseconds);
     }
 
+    if (!renderer && options.scene) { // no GPU: the entities only (tests and tools)
+        std::string sceneError;
+        const std::optional<fs::path> scenePath = realPath(*options.scene, false, &sceneError);
+        if (!scenePath || !loadSceneFile(*scenePath)) {
+            STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+    }
+
     std::signal(SIGINT, onInterrupt);
 
     using Clock = std::chrono::steady_clock;
@@ -446,7 +670,35 @@ int main(int argc, char **argv) {
     int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
     auto lastFrameTime = Clock::now();
     const auto loopStart = lastFrameTime;
-    while (!g_interrupted && (!options.frames || renderedFrames < *options.frames)) {
+    if (renderer && (testScene || debugModel || debugModelRef.valid() || cameraEntity != entt::null)) {
+        flyCamera.emplace(testScene ? testScene->camera : debugCamera);
+    }
+    bool pointerCaptured = false; // by the fly camera while the right mouse button is held (not with --relative-mouse, which keeps it)
+    if (flyCamera) { // once per rendered frame, with the frame's input, before the extraction reads the camera entity (never inside a tick)
+        world.addSystem(stok::Stage::Presentation, "fly_camera", [&](stok::World &w, const stok::StageContext &context) {
+            flyCamera->update(input, context.dt, readFlyCameraSettings(cvars));
+            if (flyCamera->moved()) {
+                const stok::Camera camera = flyCamera->camera();
+                (testScene ? testScene->camera : debugCamera) = camera;
+                if (w.valid(cameraEntity)) {
+                    w.registry().get<stok::Transform>(cameraEntity) = stok::fromMatrix(glm::inverse(stok::cameraView(camera)));
+                }
+            }
+            if (window && !options.relativeMouse && flyCamera->looking() != pointerCaptured) {
+                pointerCaptured = flyCamera->looking();
+                window->setRelativeMouseMode(pointerCaptured);
+            }
+        });
+    }
+    const int64_t exitAfterReloads = std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
+    const auto reloadsDone = [&] {
+        if (exitAfterReloads == 0 || !assets) {
+            return false;
+        }
+        const stok::AssetManagerStats assetStats = assets->stats();
+        return assetStats.reloadedTotal + assetStats.reloadFailedTotal >= exitAfterReloads || (watcher && watcher->stats().cookFailures >= exitAfterReloads);
+    };
+    while (!g_interrupted && (!options.frames || renderedFrames < *options.frames) && !reloadsDone()) {
         // A scripted run ignores the real devices (the script is the only input), a normal run feeds them in.
         stok::Window::pollEvents(script ? nullptr : &input);
         const stok::WindowState &windowState = window->state();
@@ -486,20 +738,42 @@ int main(int argc, char **argv) {
                 if (inputTrace) {
                     inputTrace->recordTick(edges);
                 }
-                // fixed-step simulation goes here: physics, gameplay, scripts (Phases 4 and 7)
+                world.runFixedTick(clock.tickSeconds()); // PreSimulation, Physics, PostSimulation
+            }
+            if (sceneRuntime) {
+                sceneRuntime->setAspect(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+            }
+            world.runFrame(static_cast<double>(deltaNanoseconds) * 1e-9, step.alpha); // Presentation (fly camera), Extraction (render list)
+            if (assets) {
+                if (watcher) {
+                    watcher->poll(*assets);
+                }
+                assets->update(); // GPU uploads of what the load jobs finished, within asset.upload_budget_kb
             }
             {
                 STOK_PROFILE_ZONE("present");
                 if (renderer && !testMeshes.empty()) {
                     stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()),
-                                                     renderView.viewProjection);
-                    renderView.meshes = testMeshes;
+                                                     renderView.list.camera.viewProjection);
+                    renderView.list.draws = testMeshes;
+                }
+                if (renderer && sceneRuntime) {
+                    renderView.list = sceneRuntime->renderList();
+                } else if (renderer && debugModel) { // render.model_materials=false: the palette model, no entities
+                    const glm::mat4 viewProjection = stok::cameraViewProjection(
+                        debugCamera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
+                    renderView.list.draws = debugModel->draws;
+                }
+                if (renderer && debugTextureRef.valid()) {
+                    debugQuad.texture = debugTextureRef.gpu();
+                    renderView.quads = std::span<const stok::QuadDraw>(&debugQuad, 1);
                 }
                 if (renderer && testScene) {
                     const glm::mat4 viewProjection = stok::cameraViewProjection(
                         testScene->camera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
-                    std::memcpy(renderView.viewProjection, &viewProjection[0][0], sizeof(renderView.viewProjection));
-                    renderView.meshes = testScene->draws;
+                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
+                    renderView.list.draws = testScene->draws;
                     renderView.quads = testScene->quads;
                 }
                 if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file

@@ -9,15 +9,21 @@
 //   }
 //   STOK_PROFILE_FRAME();                   // once per rendered frame, marks the frame boundary
 //
-// Zone names must be string literals. Tracy runs in on-demand mode: it only records while a
-// profiler is connected, so a development build costs next to nothing when nobody is watching.
+// Zone names must be string literals. STOK_PROFILE_ZONE_DYNAMIC takes a `const char *` known only at run time (a system's name,
+// Task 4.1); it copies the name per zone, so use it only where a literal is impossible. Tracy runs in on-demand mode: it only
+// records while a profiler is connected, so a development build costs next to nothing when nobody is watching.
 
 #if defined(STOK_TRACY)
 #include <tracy/Tracy.hpp>
 #define STOK_PROFILE_ZONE(name) ZoneScopedN(name)
+#define STOK_PROFILE_CONCAT_INNER_(a, b) a##b
+#define STOK_PROFILE_CONCAT_(a, b) STOK_PROFILE_CONCAT_INNER_(a, b)
+// a variable per line, so a dynamic zone may nest inside another one (no shadowing warning)
+#define STOK_PROFILE_ZONE_DYNAMIC(name) ZoneTransientN(STOK_PROFILE_CONCAT_(stokDynamicZone_, __LINE__), name, true)
 #define STOK_PROFILE_FRAME() FrameMark
 #else
 #define STOK_PROFILE_ZONE(name) ((void)0)
+#define STOK_PROFILE_ZONE_DYNAMIC(name) ((void)(name))
 #define STOK_PROFILE_FRAME() ((void)0)
 #endif
 

@@ -1,0 +1,207 @@
+#include "stok/scene/reflection.hpp"
+
+#include "scene/scene_log.hpp"
+#include "stok/core/frame_stats.hpp"
+#include "stok/core/profile.hpp"
+#include "stok/scene/components.hpp"
+
+#include <algorithm>
+
+namespace stok {
+
+const char *fieldTypeName(FieldType type) {
+    switch (type) {
+    case FieldType::Bool: return "bool";
+    case FieldType::Int: return "int";
+    case FieldType::Float: return "float";
+    case FieldType::Vec3: return "vec3";
+    case FieldType::Quat: return "quat";
+    case FieldType::Color: return "color";
+    case FieldType::String: return "string";
+    case FieldType::Guid: return "guid";
+    case FieldType::EntityRef: return "entity";
+    case FieldType::Enum: return "enum";
+    case FieldType::Count_: break;
+    }
+    return "invalid";
+}
+
+const FieldInfo *ComponentInfo::findField(std::string_view fieldName) const {
+    for (const FieldInfo &f : fields) {
+        if (f.name == fieldName) {
+            return &f;
+        }
+    }
+    return nullptr;
+}
+
+TypeRegistry::TypeRegistry() = default;
+TypeRegistry::~TypeRegistry() = default;
+
+ComponentInfo *TypeRegistry::addComponent(std::string_view name) {
+    if (name.empty()) {
+        addError("a component needs a name");
+        return nullptr;
+    }
+    if (find(name)) {
+        addError("component '" + std::string(name) + "' is already registered");
+        return nullptr;
+    }
+    components_.push_back(std::make_unique<ComponentInfo>());
+    components_.back()->name = std::string(name);
+    return components_.back().get();
+}
+
+void TypeRegistry::addError(std::string text) {
+    STOK_LOG_ERROR(Scene, "reflection: {}", text);
+    errors_.push_back(std::move(text));
+}
+
+const ComponentInfo *TypeRegistry::find(std::string_view name) const {
+    for (const auto &c : components_) {
+        if (c->name == name) {
+            return c.get();
+        }
+    }
+    return nullptr;
+}
+
+std::vector<const ComponentInfo *> TypeRegistry::components() const {
+    std::vector<const ComponentInfo *> list;
+    for (const auto &c : components_) {
+        list.push_back(c.get());
+    }
+    return list;
+}
+
+namespace {
+
+bool fail(std::string *error, std::string text) {
+    if (error) {
+        *error = std::move(text);
+    }
+    return false;
+}
+
+// The component and the field, or false and a message.
+bool lookup(const TypeRegistry &registry, std::string_view component, std::string_view field, const ComponentInfo **info,
+            const FieldInfo **fieldInfo, std::string *error) {
+    *info = registry.find(component);
+    if (!*info) {
+        return fail(error, "unknown component '" + std::string(component) + "'");
+    }
+    *fieldInfo = (*info)->findField(field);
+    if (!*fieldInfo) {
+        return fail(error, "component '" + std::string(component) + "' has no field '" + std::string(field) + "'");
+    }
+    return true;
+}
+
+} // namespace
+
+std::optional<FieldValue> TypeRegistry::getField(const entt::registry &registry, Entity entity, std::string_view component,
+                                                 std::string_view field, std::string *error) const {
+    const ComponentInfo *info = nullptr;
+    const FieldInfo *fieldInfo = nullptr;
+    if (!lookup(*this, component, field, &info, &fieldInfo, error)) {
+        return std::nullopt;
+    }
+    if (!registry.valid(entity)) {
+        fail(error, "the entity is not alive");
+        return std::nullopt;
+    }
+    const void *data = info->getConst(registry, entity);
+    if (!data) {
+        fail(error, "the entity has no '" + std::string(component) + "'");
+        return std::nullopt;
+    }
+    return fieldInfo->get(data);
+}
+
+bool TypeRegistry::setField(entt::registry &registry, Entity entity, std::string_view component, std::string_view field,
+                            const FieldValue &value, std::string *error) const {
+    const ComponentInfo *info = nullptr;
+    const FieldInfo *f = nullptr;
+    if (!lookup(*this, component, field, &info, &f, error)) {
+        return false;
+    }
+    const std::string where = "'" + std::string(component) + "." + std::string(field) + "': ";
+    if (!registry.valid(entity)) {
+        return fail(error, where + "the entity is not alive");
+    }
+    if (f->readOnly) {
+        return fail(error, where + "the field is read-only");
+    }
+    void *data = info->get(registry, entity);
+    if (!data) {
+        return fail(error, where + "the entity has no '" + std::string(component) + "'");
+    }
+    std::string reason;
+    if (!validate(*f, value, &reason)) {
+        return fail(error, where + reason);
+    }
+    if (!f->set(data, value, &reason)) {
+        return fail(error, where + reason);
+    }
+    return true;
+}
+
+bool TypeRegistry::validate(const FieldInfo &field, const FieldValue &value, std::string *error) {
+    if (field.type == FieldType::Int || field.type == FieldType::Float || field.type == FieldType::Enum) {
+        const bool numeric = std::holds_alternative<int64_t>(value) || std::holds_alternative<float>(value);
+        const double number = std::holds_alternative<int64_t>(value) ? static_cast<double>(std::get<int64_t>(value))
+                              : std::holds_alternative<float>(value)  ? static_cast<double>(std::get<float>(value))
+                                                                      : 0.0;
+        if (numeric && ((field.min && number < *field.min) || (field.max && number > *field.max))) {
+            return fail(error, "the value is outside the range");
+        }
+        if (field.type == FieldType::Enum && std::holds_alternative<int64_t>(value) && !field.enumNames.empty()) {
+            const int64_t index = std::get<int64_t>(value);
+            if (index < 0 || index >= static_cast<int64_t>(field.enumNames.size())) {
+                return fail(error, "the enum index is outside the names");
+            }
+        }
+    }
+    return true;
+}
+
+void TypeRegistry::publishStats(FrameStats &out) const {
+    int64_t fields = 0;
+    for (const auto &c : components_) {
+        fields += static_cast<int64_t>(c->fields.size());
+    }
+    out.setCounter("scene.reflection.components", static_cast<int64_t>(components_.size()));
+    out.setCounter("scene.reflection.fields", fields);
+    out.setCounter("scene.reflection.refused", static_cast<int64_t>(errors_.size()));
+}
+
+void registerBuiltinComponents(TypeRegistry &registry) {
+    STOK_PROFILE_ZONE("registerBuiltinComponents");
+    registry.registerComponent<Name>("Name").field("value", &Name::value).displayName("Name");
+    registry.registerComponent<IdComponent>("Id")
+        .field("guid", &IdComponent::guid).displayName("GUID").readOnly().tooltip("Stable identity across save and load");
+    registry.registerComponent<Transform>("Transform")
+        .field("position", &Transform::position).step(0.1)
+        .field("rotation", &Transform::rotation).tooltip("Unit quaternion (x, y, z, w)")
+        .field("scale", &Transform::scale).step(0.1);
+    registry.registerComponent<MeshRenderer>("MeshRenderer")
+        .field("model", &MeshRenderer::model).assetType("model")
+        .field("castsShadow", &MeshRenderer::castsShadow)
+        .field("shadowOnly", &MeshRenderer::shadowOnly).tooltip("Casts a shadow but is not drawn in the colour pass")
+        .field("ownerOnly", &MeshRenderer::ownerOnly).tooltip("Only the owner's (first-person) view sees it")
+        .field("hiddenFromOwner", &MeshRenderer::hiddenFromOwner).tooltip("Everybody but the owner sees it");
+    registry.registerComponent<CameraComponent>("Camera")
+        .field("fovY", &CameraComponent::fovY).range(0.01, 3.1).step(0.01).tooltip("Vertical field of view, radians")
+        .field("nearPlane", &CameraComponent::nearPlane).range(0.001, 1000.0)
+        .field("farPlane", &CameraComponent::farPlane).range(0.01, 100000.0)
+        .field("active", &CameraComponent::active);
+    registry.registerComponent<LightComponent>("Light")
+        .field("kind", &LightComponent::kind).enumNames({"Directional", "Point", "Spot"})
+        .field("color", &LightComponent::color).asColor()
+        .field("intensity", &LightComponent::intensity).range(0.0, 1000000.0)
+        .field("range", &LightComponent::range).range(0.0, 100000.0)
+        .field("castsShadows", &LightComponent::castsShadows);
+    registry.registerComponent<Static>("Static");
+}
+
+} // namespace stok

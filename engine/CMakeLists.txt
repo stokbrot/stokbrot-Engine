@@ -8,11 +8,26 @@ find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(imgui CONFIG REQUIRED)           # the UI overlay (Task 2.12b)
 find_package(glm CONFIG REQUIRED)             # math types in the public API (camera, Task 2.8)
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED) # header-only; PNG read/write in src/core/image.cpp
+find_package(EnTT CONFIG REQUIRED)            # the entity registry, public: systems iterate its views (Task 4.1, decision 026)
+find_package(xxHash CONFIG REQUIRED)          # asset content hashes (src/asset, Task 3.1)
 
 add_library(stok_engine STATIC
+    src/asset/asset_database.cpp
+    src/asset/asset_manager.cpp
+    src/asset/asset_watcher.cpp
+    src/asset/process.cpp
+    src/asset/cooked_asset.cpp
+    src/core/guid.cpp
+    src/asset/model_asset.cpp
+    src/asset/material_asset.cpp
+    src/asset/material_loader.cpp
+    src/asset/model_loader.cpp
+    src/asset/texture_asset.cpp
+    src/asset/texture_loader.cpp
     src/core/assert.cpp
     src/core/core_cvars.cpp
     src/core/crash.cpp
+    src/core/event_bus.cpp
     src/core/cvar.cpp
     src/core/frame_clock.cpp
     src/core/frame_stats.cpp
@@ -38,7 +53,12 @@ add_library(stok_engine STATIC
     src/render/camera.cpp
     src/render/renderer.cpp
     src/render/test_scene.cpp
-    src/render/ui_theme.cpp)
+    src/render/ui_theme.cpp
+    src/runtime/scene_runtime.cpp
+    src/scene/reflection.cpp
+    src/scene/serialization.cpp
+    src/scene/transform.cpp
+    src/scene/world.cpp)
 add_library(stok::engine ALIAS stok_engine)
 
 # include/ is the ONLY public include directory; src/ stays private to the engine
@@ -51,10 +71,12 @@ target_include_directories(stok_engine PRIVATE ${STB_INCLUDE_DIR})
 # JSON, the logging backend and Vulkan are implementation details: no public header includes them.
 # volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
-    volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator)
+    volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator xxHash::xxhash)
 
 # GLM is PUBLIC on purpose: stok/render/camera.hpp hands out glm::mat4 (CONVENTIONS: GLM math types are part of the API).
 target_link_libraries(stok_engine PUBLIC glm::glm)
+# EnTT is PUBLIC on purpose: stok/scene/world.hpp hands out the entt::registry (decision 026).
+target_link_libraries(stok_engine PUBLIC EnTT::EnTT)
 # imgui is PUBLIC on purpose: windows are built with ImGui::... calls in the editor, the player and game code (decision 021).
 # The public headers themselves never include imgui.h.
 target_link_libraries(stok_engine PUBLIC imgui::imgui)

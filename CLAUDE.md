@@ -8,8 +8,9 @@
 4. Build and run after every meaningful change. Never leave main in a broken state.
 5. Public API lives in engine/include/stok/. Editor, player, game modules and
    projects may include ONLY public headers.
-6. Dependency direction: core -> platform -> gpu -> render; scene/physics/audio/anim/script
-   depend on core only. The renderer never includes scene/ECS headers.
+6. Dependency direction: core -> platform -> gpu -> render -> asset; scene/physics/audio/anim/script
+   depend on core only; `runtime` is the only glue that may include scene together with render/asset
+   (decision 026). The renderer never includes scene/ECS headers.
 7. Library versions are pinned in vcpkg.json. Before using a library API, read its header
    or docs in the installed version. Do not write API calls from memory.
 8. Unsure about a design decision that is hard to reverse? Stop and ask. Otherwise decide,
@@ -64,8 +65,11 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 - Vulkan validation must report ZERO errors in every run
 
 ## Where the project stands (read this first in a new session)
-Phases 0 and 1 are done (core services, platform layer, input, tests); **Phase 2 (Vulkan) is done (2.1 to 2.13); only the 🧑 human gate after Phase 2 (real-GPU RenderDoc capture, sync validation) is open, then Phase 3**. The phase report, deviations and open
-issues are at the end of Phase 1 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
+Phases 0 to 4 are done (core, platform, input, Vulkan renderer, asset pipeline: cooker, materials, async asset manager, hot reload, Sponza,
+a player-only fly camera, and Phase 4: EnTT world with stages, transforms/hierarchy, render list + `runtime` module, reflection, `.scene` files, prefabs,
+event bus, game-defined components).
+**Open: the 🧑 human gates after Phase 2, 3 and 4 (docs/HUMAN_CHECKS.md 6c, 6d, 6e), then Phase 5** (lighting, materials, render graph).
+The phase reports, deviations and open issues are at the end of Phase 1, 3 and 4 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write
   the real `%APPDATA%\Stokbrot` in a test.

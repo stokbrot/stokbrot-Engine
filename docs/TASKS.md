@@ -102,38 +102,187 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 
 ### Phase 3: Assets and the cooker
 
-**3.1 GUIDs and `.meta` files; asset database.** Acceptance: rename/move tests keep references; deleted files detected.
-**3.2 Cooked file format and header.** Magic, version, type, GUID, size; reader/writer tests; version mismatch rejected.
-**3.3 Mesh importer.** glTF via fastgltf, meshoptimizer passes, bounds, LODs. Acceptance: tests with the glTF sample models; numeric checks (triangle counts, bounds); cooked mesh renders correctly (golden).
-**3.4 Texture importer.** Mipmaps and BC compression; sRGB flag. Acceptance: decode-back comparison within tolerance; formats verified. Struggle: choosing/building an encoder; depend on a library, don't write one.
-**3.5 Materials and glTF material conversion.**
-**3.6 Runtime asset manager.** Handles, refcounts, states, fallbacks, async loading on the job system. Acceptance: stress test with random load/unload; TSan clean.
-**3.7 Hot reload.** Watcher → cook → reload into the same handle. Acceptance: scripted test modifies a texture; screenshot before/after differs.
-**3.8 Load the Sponza test scene.** Acceptance: loads from cooked data under a target time (report measured value); golden image from a fixed camera. 🧑 compare to a reference render.
+**Read first for every Phase 3 task:** the roadmap chapter "Phase 3" (`docs/engine_roadmap_v2.pdf`, pp. 21–22) and decision 023 (module `asset`,
+DirectXTex + own `.stok` texture payload, Sponza fetched not committed). Planned 2026-10-21: 3.3, 3.4 and 3.6 of the first draft were each split in two
+(too big for one session), and 3.3b/3.4a add the renderer/GPU work the importers need (`MeshVertex` was position + colour only, `GpuFormat` had no BC formats).
+Every task: Tracy zones, log category (`asset` / `cooker`), stats entries, ARCHITECTURE.md and the CONVENTIONS.md file-format table updated,
+full `ctest --preset dev` and `check_deps`. Importer libraries (fastgltf, meshoptimizer, DirectXTex, stb_image decoding) link to `stok_cooker` only.
+
+**3.1 GUIDs, `.meta` files, asset database.** ✅ done 2026-10-21 (decision 023; see ARCHITECTURE "Assets"; `scan` exits 1 on duplicate GUIDs, invalid metas and I/O errors, orphan and missing metas only warn) New module `asset` (in `tools/check_deps.py`: may include core, platform, gpu, render). `stok/asset/guid.hpp`
+(128-bit, hex text, random, parse); `<file>.meta` JSON sidecar (guid, importer, settings, metaVersion); `AssetDatabase::scan("project://assets")`: GUID↔path,
+type by extension, xxhash of source + settings. `stok_cooker scan --project P [--fix]` prints a JSON report (the cooker mounts `project://` writable; the player never
+writes there). Adds xxhash; writes decision 023. Acceptance: rename/move keeps the GUID; a deleted source is reported as an orphan `.meta`; a copied file with its meta
+is reported as a duplicate GUID (never re-assigned silently); a missing meta is created once with `--fix` and a second scan changes nothing; `scan` on sandbox exits 0.
+**3.2 Cooked `.stok` format.** ✅ done 2026-10-21 (decision 023; engine bumped to 0.2.0, which also covers the `.meta` files of 3.1; the project files and tests that named 0.1.0 were updated; `needsCook` reads the whole cooked file for now) Fixed 64-byte header (magic, format version, asset type + type version, GUID, payload size, source+settings hash, importer version),
+16-byte payload alignment, reader/writer in `asset`; cooked files at `cache://cooked/<guid>.stok`; `AssetDatabase::needsCook()` compares stored hashes and versions.
+Engine minor version bump (CONVENTIONS "File formats"). Acceptance: round-trip tests; wrong magic, format or type version rejected with a message; every truncation
+of a valid file rejected (loop over all lengths); the stale/up-to-date matrix is tested.
+**3.3a Mesh importer (cooker).** ✅ done 2026-10-21 (tests `Model: ...`, ctest `cooker_cook`, `importer_link_check`; see ARCHITECTURE "Model importer") fastgltf + meshoptimizer. The engine vertex format is defined once (`stok/asset/mesh_format.hpp`: position, normal, uv, tangent,
+float32; quantization later). Cooked model: meshes → submeshes (index range, material slot), flattened node instances (world matrices), AABB + sphere per mesh and
+submesh, LOD chain (vertex cache / overdraw / fetch passes, `meshopt_simplify` with ratios from the meta). Missing tangents: zero + flag (generation is Phase 5).
+Small glTF models go in `test_assets/` with their licences (THIRD_PARTY_NOTICES.md). Acceptance: triangle counts == glTF accessor counts, bounds == accessor min/max,
+LOD triangle counts strictly decreasing and near the ratios, cooking twice gives byte-identical files, a ctest check fails if `stok_engine`/`stok_player` link an importer library.
+**3.3b Renderer draws cooked meshes.** ✅ done 2026-10-21 (ctest `golden_models`; see ARCHITECTURE "Cooked meshes in the renderer"; the cube test counts changed from 720 to 1296 upload bytes, images unchanged) `MeshData` and `shaders/mesh.slang` move to the engine vertex format; submesh draws with a per-draw base-colour factor and
+texture index (unlit); camera cvars `render.camera_position` / `render.camera_target`; a player debug cvar loads one cooked model synchronously by GUID; `render.debug_view=normals`.
+Acceptance: all existing goldens pass unchanged; new goldens of a cooked box and a multi-node model (base colour and normals view).
+**3.4a BC formats on the GPU.** ✅ done 2026-10-21 (tests `BC: ...`, `BC1: ...`, `BC4: ...`; see ARCHITECTURE "BC formats on the GPU") `GpuFormat` += BC1/BC3/BC4/BC5/BC6H/BC7 (sRGB/UNORM where they exist), block-aware sizes, `textureCompressionBC` in
+`gpuRequiredFeatures()`, `createTexture` accepts a precomputed mip chain. Acceptance: hand-built BC1/BC4 blocks with known colours read back exactly; invalid sizes and
+mip counts refused before Vulkan; zero validation errors.
+**3.4b Texture importer (cooker).** ✅ done 2026-10-21 (tests `Texture ...`, `Cooked texture: ...`, ctest `cooker_cook`; see ARCHITECTURE "Texture importer"; glTF image sub-assets with their own GUIDs come with the materials in 3.5) Decode (stb_image) → mips (DirectXTex, good filter) → compress by meta `kind`: color = BC7 sRGB, normal = BC5, mask = BC4,
+hdr = BC6H; payload is the raw mip chain. Images used by a glTF get their own GUIDs. Acceptance: decode-back error within a per-format tolerance (report PSNR / max
+error); header format checked; GPU readback of a cooked texture matches the source within tolerance; cook time of one 2048² BC7 texture reported.
+**3.5 Materials and glTF material conversion.** ✅ done 2026-10-21 (tests `Material: ...`, `Guid::derive: ...`, `Material import: ...`, ctest `cooker_cook`, `golden_models` with `cutout_front`/`cutout_back`; see ARCHITECTURE "Materials", decision 024) `.mat` JSON (shader, baseColorFactor, alphaMode opaque/mask/blend, alphaCutoff, doubleSided, texture GUIDs for
+baseColor/normal/metallicRoughness/occlusion/emissive), cooked like the others; glTF import emits materials as sub-assets with GUIDs derived from (model GUID, index).
+The renderer uses base colour, alpha mask (discard) and double-sided (pipeline variants); PBR is Phase 5. Acceptance: `.mat` round-trip; GUIDs stable across re-import;
+golden of a committed alpha-cutout model.
+**3.6a Runtime asset manager (synchronous).** ✅ done 2026-10-21 (tests `AssetManager: ...`; ARCHITECTURE "Asset manager") `AssetManager`: `load(Guid)` → typed handle with refcount (RAII reference), states queued/loading/ready/failed,
+fallbacks (checker texture, cube, default material, generated in code) while not ready or failed, unload at refcount 0 through `destroyMesh/destroyTexture`.
+Stats per state and type, GPU bytes per asset type. Acceptance: unknown GUID → failed + fallback + one warning; refcount/unload tests; stale handles harmless; `gpu.leaks == 0`.
+**3.6b Async loading.** ✅ done 2026-10-21 (tests `AssetManager async: ...`; ARCHITECTURE "Async loading", decision 025) File read and payload validation on the job system; GPU uploads on the main thread with a per-frame budget (cvar); a frame never waits on a load.
+Acceptance: seeded stress test (≥ 10,000 random load/unload operations) ends in the same state threaded and with `jobs.single_threaded=true`; repeated 30 times in
+`dev` and under ASan. TSan: 🧑/CI (decision 007).
+**3.7 Hot reload.** ✅ done 2026-10-21 (ctest `hot_reload`, tests `AssetManager reload: ...`; ARCHITECTURE "Hot reload") Polling watcher on `project://assets` (cvars `asset.hot_reload`, `asset.watch_interval_ms`; dev builds) → runs `stok_cooker cook --only <guid>`
+as a subprocess → reloads into the same handle, old GPU resource retired. Acceptance: an end-to-end python test changes a source PNG while the player runs, waits for
+the "reloaded" log line (no sleeps as synchronisation), screenshot before differs from after; a broken source keeps the old asset and logs an error.
+**3.8 Load the Sponza test scene.** ✅ done 2026-10-21 (ctest `golden_sponza`, label `slow`, skipped with exit 77 when the data is missing; ARCHITECTURE "Sponza test scene"; cook 212 s, load about 0.85 s for the whole player run; the shader bug it exposed also changed the `multi_node` and `cutout` goldens) `tools/fetch_test_assets.py` downloads Sponza (KhronosGroup/glTF-Sample-Assets, pinned commit, SHA-256) into gitignored
+`test_assets/external/`. Acceptance: cook time and load time from cooked data reported (roadmap target: about a second); golden from a fixed camera (unlit base colour +
+alpha mask, with tolerance); the test is skipped with a clear message when the data is missing. 🧑 compare to the glTF Sample Viewer; check BC formats in RenderDoc.
+**3.9 Fly camera in the player (added 2026-10-21 at the user's request, so the sandbox is not just a picture).** ✅ done 2026-10-21 (ctest `fly_camera`; ARCHITECTURE "Fly camera")
+Player-only (`player/src/fly_camera.{hpp,cpp}`, no engine API): right mouse button + mouse to look, WASD, E/Q up/down, Shift 4x, wheel scales the speed, gamepad sticks;
+cvars `camera.fly_speed`, `camera.look_sensitivity`; drives the debug model camera or the test scene camera. Replaced by entity cameras (Phase 4) and the editor
+camera (6.2). Acceptance: scripted input with `--fixed-dt` moves exact distances (W 10 frames = 3 m, Shift 4x, wheel 1.25x, diagonals not faster), mouse look only
+with the right button, pitch clamped; without input every existing golden is unchanged. 🧑 feel with a real mouse and keyboard.
+🧑 **Gate after Phase 3:** hot reload by hand in a real window (save a PNG from an image editor), RenderDoc format check, review of the `asset` module API.
+
+#### Phase 3 report (finished 2026-10-21)
+
+All of 3.1–3.8 pass their acceptance commands. Final runs on the finished tree: `ctest --preset dev` 351 tests, `debug` (ASan) 351 with 2 skipped
+(`golden_sponza`, `hot_reload`, see below), `release` 349 with 1 skipped (`hot_reload`; two assert-only cases are compiled out). The first full run found
+3 stale pipeline-count checks (the double-sided mesh pipeline of 3.5 makes 4) and the two skips were added. After the fix, the pipeline, Sponza and hot
+reload tests were rerun in all three presets: 8 of 8 passed or were skipped in each. `check_deps`: "OK: 139 files checked, no dependency violations".
+`ctest --preset debug -R "AssetManager async" --repeat until-fail:30`: 4 of 4 tests passed, 30 times each, under ASan. Acceptance evidence:
+3.1 rename keeps the GUID, orphan/duplicate/missing-meta cases reported; 3.2 every truncation of a valid `.stok` rejected; 3.3a triangle counts and bounds equal the
+glTF accessors, byte-identical recook; 3.4b PSNR / max error per format, one 2048² BC7 texture cook time reported; 3.5 `.mat` round trip, stable sub-asset
+GUIDs, cut-out golden; 3.6a/b refcount, fallbacks, stale handles, 10,000-operation seeded stress equal threaded and single-threaded; 3.7 `hot_reload` passed
+10 runs in a row in `dev`; 3.8 Sponza: cook 212 s (70 assets, nearly all BC7 compression), load in 0.85 s for the whole player run (start, device, load,
+3 frames, exit), 103 draws / 262,267 triangles per frame, 25 materials, zero validation messages, zero leaks, two goldens.
+
+**Deviations from the plan (and why)**
+- **Bug found by Sponza, fixed in `shaders/mesh.slang`:** Slang gives `SV_VertexID` the D3D meaning (`gl_VertexIndex - BaseVertex`), so every submesh after the
+  first read the wrong vertices. The 3.3b/3.5 goldens `multi_node_*` and `cutout_*` had the bug baked in. They were regenerated and checked by eye
+  (box goldens unchanged). The tiny test models were too small to show it clearly.
+- **`golden_sponza` is skipped in `debug`:** the unoptimized cooker needs more than 15 minutes for 69 BC7 textures. **`hot_reload` is skipped outside `dev`:**
+  hot reload is compiled only with `STOK_DEVELOPMENT`. Both skip with exit code 77 and a message, so ctest shows them as skipped, not passed.
+- **Sponza cook time is 3.5 minutes**, not "about a second". The roadmap's second is the load time from cooked data, which is met. Textures are cooked
+  one after another; cooking in parallel is not in the plan.
+- **Added beyond the plan, as test aids:** cvars `render.debug_texture` and `asset.exit_after_reloads`, `tools/test_assets_manifest.json` (hashes kept
+  outside the script, with `--update-manifest` for maintainers).
+
+**Decisions** (docs/decisions/): 023 asset pipeline (module `asset`, `.meta`/`.stok`, DirectXTex, Sponza fetched), 024 material sub-assets and derived GUIDs,
+025 async loading (decode on jobs, upload on the main thread under a byte budget).
+
+**Known issues / open items**
+- **🧑 Phase 3 gate:** hot reload by hand in a real window, Sponza next to the glTF Sample Viewer, BC7 formats in RenderDoc, review of the `asset` API.
+  Steps: `docs/HUMAN_CHECKS.md` 6d.
+- TSan for the async loader was never run (MSVC has none, decision 007).
+- The debug-build player is the only path never run against Sponza (its cooker is too slow); the dev/release player and the ASan asset tests cover the code.
+- Only the base colour texture of a material is loaded at runtime; normal/metallic-roughness/occlusion/emissive are cooked but unused until PBR (Phase 5).
+- The 🧑 Phase 2 gate (RenderDoc capture, synchronization validation) is still open as well.
 
 ### Phase 4: Scene, entities, reflection
 
-**4.1 World, EnTT, stage schedule** with Tracy zones per stage.
-**4.2 Transform and hierarchy** with dirty propagation and previous matrices. Acceptance: tests for nested transforms, re-parenting, dirty flags (no recompute when unchanged).
-**4.3 Render extraction and renderer switch to render list.** Acceptance: renderer headers no longer include scene headers (dependency check passes); golden image unchanged.
-**4.4 Reflection registry with attributes.** Acceptance: registering a component exposes names, fields, ranges.
-**4.5 Scene serialization (JSON) and prefabs.** Acceptance: round-trip tests (save → load → structural equality) including entity references via GUID.
-**4.6 Event bus.**
-**4.7 Game-defined component test.** A component defined in `projects/fps_game` appears in a saved scene (prepares Phase 8).
+**Read first for every Phase 4 task:** the roadmap chapter "Phase 4" (`docs/engine_roadmap_v2.pdf`, pp. 23–25) and decisions 026 (module `scene` stays
+core-only, new module `runtime` glues scene to render/asset; EnTT is a public dependency) and 027 (own reflection registry, not entt::meta). Planned 2026-10-21:
+4.3 and 4.5 of the first draft were each split in two; `Guid` moves from `asset` to `core` (scenes need it). Every task: Tracy zones, log category (`scene` /
+`runtime`), stats, ARCHITECTURE.md and CONVENTIONS.md updated, full `ctest --preset dev` and `check_deps`. While the user works on this PC nothing opens a window
+(all runs `--headless`); window checks go to the gate.
+
+**4.1 ✅ World, EnTT, stage schedule.** EnTT in vcpkg.json (read the installed headers first), `Guid` moved to `stok/core/guid.hpp`, `runtime` row in `tools/check_deps.py`
+and CLAUDE.md rule 6. `stok/scene/world.hpp`: `World` owns the `entt::registry`; stages PreSimulation, Physics, PostSimulation (fixed tick) and Presentation,
+Extraction (every frame); systems added by name in an explicit order; Tracy zone per stage and per system, stats per stage. The player owns a World and runs it
+from its loop. Acceptance: tests record the call order; fixed stages run exactly `step.ticks` times and frame stages once per frame; entity counts in stats.
+**4.2 ✅ Transform and hierarchy.** `Name`, `IdComponent` (GUID), `Transform` (position, quaternion, scale), `WorldTransform` (world + previous), `Hierarchy`, tags `Static`
+and `TransformDirty`. `setParent(child, parent, keepWorld)` refuses cycles; destroying a parent destroys its children; the update runs top-down over dirty branches only,
+copies `previous` at each fixed tick and skips static entities. Acceptance: nested transforms numerically right; re-parenting with and without keepWorld; an unchanged
+frame recomputes nothing; moving a parent updates exactly its subtree; 100k-entity benchmark (slow) reported.
+**4.3a ✅ Render list.** In `render` only: `RenderList` (camera with previous viewProjection, draws with world + previous matrix and visibility flags owner-only /
+hidden-from-owner / shadow-only / casts-shadow, lights stored for Phase 5) replaces the mesh part of `RenderView`. Acceptance: every existing golden unchanged;
+no scene header reachable from render (`check_deps`).
+**4.3b ✅ `runtime` module and extraction.** Components `MeshRenderer` (model GUID, flags), `Camera`, `Light`; `stok/runtime/`: MeshRenderer GUIDs resolved to `ModelRef`s
+through the `AssetManager`, the Extraction stage builds the `RenderList` with matrices interpolated by `alpha` (`parallelFor`). The player's debug model and camera
+become entities; the fly camera drives the camera entity. Acceptance: `golden_models`, `golden_sponza`, `fly_camera` unchanged; a parent/child golden; interpolation test
+(alpha 0 / 0.5 / 1).
+**4.4 ✅ Reflection registry.** `stok/scene/reflection.hpp`: `registerComponent<T>("Name").field("x", &T::x).range(0, 10)...`; closed field-type set
+(bool, int, float, vec3, quat, colour, string, Guid, entity reference, enum); attributes display name, tooltip, range, step, hidden, read-only, asset type.
+Acceptance: names, fields, types, ranges queryable; duplicate names and unsupported types refused with a message; get/set a field on a live entity through the registry.
+**4.5a Scene serialization (JSON). ✅** Driven only by reflection (decision 028: format/version header, entities sorted by GUID, deterministic output, unknown components
+kept verbatim); entity references saved as GUIDs. Player `--scene PATH`, else the project's `startScene`; the sandbox gets `scenes/main.scene` and a CC0 model.
+Acceptance: save → load → structural equality incl. hierarchy and references; a second save is byte-identical; unknown components survive; broken files fail with
+file, entity and field in the message.
+**4.5b Prefabs and the "done when" run. ✅** `.prefab` (same format, one root), instantiate as a copy with fresh GUIDs and remapped internal references. Acceptance: a test
+builds a scene in code and saves it, a new player process loads, renders and re-saves it: files byte-identical, screenshot equal to the golden.
+**4.6 Event bus. ✅** In `core` (physics, audio and script depend on core only): typed publish/subscribe with RAII subscriptions, immediate and queued (flushed between
+stages); the World publishes `EntityDestroyed`. Acceptance: delivery order, unsubscribe during dispatch, queued events arrive at the stage boundary and not before.
+**4.7 Game-defined component test. ✅** `projects/fps_game/code/` builds a static library registering `fps_game.Health`; a test saves a scene with it, and the plain player
+(without the library) loads and re-saves that scene with the component unchanged (prepares Phase 8).
+#### Phase 4 report (finished 2026-10-21)
+
+All of 4.1–4.7 pass their acceptance commands. Final runs on the finished tree: `ctest --preset dev` 404 of 404 passed, `debug` (ASan) 404 with 2 skipped
+(`golden_sponza`, `hot_reload`, as in Phase 3), `release` 402 with 1 skipped (`hot_reload`). `check_deps`: "OK: 164 files checked, no dependency violations"
+in all three. Roadmap "done when": a scene built in code is saved, a new player process loads, renders and re-saves it with byte-identical files and a
+golden screenshot (`scene_roundtrip`); moving a parent moves its children and unchanged frames recompute nothing (transform and runtime tests); the renderer
+draws only from the render list; `fps_game.Health` from the game project appears in saved scenes and survives the plain player.
+
+**Deviations from the plan (and why)**
+- The sandbox got `assets/crate.gltf` (a hand-written box) instead of a copy from `test_assets`; `cooker_scan`, `cooker_cook` and `hot_reload` had to be adapted
+  to the new sandbox content, and the player skips the start scene when `render.debug_texture` is set.
+- Added beyond the plan: player option `--save-scene PATH` (needed by the round-trip test); a reference to an entity that is not saved is written as null
+  (found by the prefab test).
+- Prefabs have no nesting or per-instance overrides (later).
+
+**Decisions:** 026 scene/runtime layering, 027 own reflection registry, 028 scene file format.
+
+**Known issues / open items**
+- **🧑 Phase 4 gate:** steps in `docs/HUMAN_CHECKS.md` 6e (windowed sandbox scene, file format and public API review, interpolation by eye).
+  Nothing in Phase 4 was run in a visible window; all runs were headless.
+- The Phase 2 and Phase 3 gates are still open.
+
+🧑 **Gate after Phase 4:** open the sandbox scene in a real window and fly around; review the public `scene`/`runtime` API and the scene file format (the editor builds on them).
 
 ### Phase 5: Lighting, materials, render graph
 
-**5.1 Material types/instances and material buffer.**
-**5.2 Light buffer and PBR shading (single light).** Acceptance: metal/roughness sphere grid golden image compared against a stored reference; sRGB handling test.
-**5.3 Depth pre-pass.** Acceptance: pixel-identical result to the single-pass version; overdraw count lower in stats.
-**5.4 Cascaded shadow maps.** Acceptance: golden images; **shimmer test**: move camera by sub-texel amounts and assert shadow edge pixels don't change more than tolerance. 🧑 look for acne/peter-panning.
-**5.5 Spot/point shadows in an atlas.**
-**5.6 IBL precompute (compute shaders) and sky.** Acceptance: furnace test (white sphere in uniform white environment ≈ uniform).
-**5.7 Post chain: exposure, bloom, tonemapping.**
-**5.8 Render graph v1.** Passes declare reads/writes; automatic ordering and barriers; no aliasing. Acceptance: all existing passes ported; synchronization validation clean; a synthetic-graph unit test checks emitted barriers. Struggle: the most error-prone task in the project; give it extra review time. 🧑
-**5.9 Visibility flags and view-model pass.** Acceptance: a test scene with arms-like mesh against a wall never clips (golden); shadows still cast by hidden-from-owner mesh.
-**5.10 Debug views.**
-🧑 **Gate after Phase 5:** compare against the glTF Sample Viewer; test on a real GPU; review render graph code.
+**Read first for every Phase 5 task:** the roadmap chapter "Phase 5" (`docs/engine_roadmap_v2.pdf`, pp. 26-28; text via `pdftotext -layout`), and the Phase 5 plan decisions (2026-10-21): the render graph comes early (after PBR and the depth pre-pass) so shadows, IBL,
+post and the view-model pass are written once as graph passes; the old goldens stay byte-identical through the unlit debug view `render.debug_view=base_color`
+and lit goldens are added next to them; the environment is a procedural sky plus a fetched CC0 HDRI (test skips with 77 without it); PBR is checked against a CPU
+reference of the same BRDF plus a golden. Every task: Tracy zones, log category `render`, stats, docs, zero validation messages, `check_deps`, full `ctest`.
+**5.1 Material buffer and per-draw data.** `MaterialGpu` storage buffer (factors, 5 bindless texture slots), per-frame per-draw storage buffer, push constants shrink;
+`AssetManager` loads all 5 material textures (fallbacks: flat normal, white, black); `MeshDraw::material`; new `render.debug_view=base_color` (today's unlit output).
+Material types stay few and known up front (opaque, alpha mask, blend, emissive as a factor). Acceptance: all existing goldens byte-identical through `base_color`; stats `render.materials`, `render.materialBufferBytes`; 10,000-op material churn without leaks; the GPU pass timer cap of 8 (decision 021) is raised so every pass of this phase shows `gpu.pass.<name>.us`.
+**5.2 Light buffer and PBR shading.** Light storage buffer (directional/point/spot), `shaders/pbr.slang` + `shaders/lib/brdf.slang` (GGX, Smith, Schlick, Lambert,
+normal maps, occlusion, emissive), `render.test_scene=spheres` (7x7 metal x roughness). Lights in physical units. Also: opaque draws sorted by pipeline then front to back, blend draws back to front (a transparent test scene). Acceptance: CPU reference of the BRDF on ~20 sample pixels vs `readLastHdrCapture`
+(1%); golden `spheres_256x256.png`; the glTF NormalTangentTest model (fetched like Sponza) renders with correct normal-map orientation (golden, green channel convention); sRGB test (0.5 linear albedo reads back as the predicted byte); stat `render.lights.shaded`.
+**5.3 Depth pre-pass.** Depth-only pass (mask materials discard), main pass EQUAL without depth write; overdraw counter (`render.overdraw`). Acceptance: goldens
+pixel-identical with and without `render.depth_prepass`; `render.overdraw.fragments` lower with it on; `gpu.pass.depth_prepass.us`.
+**5.4a GPU-layer prerequisites.** Compute pipelines and dispatch, image arrays and cube images, per-mip/per-layer views, storage images, comparison sampler, depth
+bias, extra formats. Acceptance: real-GPU unit tests (compute fills buffer and image read back exact, cube written per face and sampled, depth-bias shift).
+**5.4b Render graph v1 (two sessions).** `render_graph.*` private to render: declared reads/writes, culling, ordering, exact barriers, cached transients, no aliasing;
+all existing passes ported. Acceptance: all goldens unchanged; synthetic-graph unit test of the emitted barriers (about 10 graphs, cycles refused); ctest with
+synchronization validation (`gpu.sync_validation`) reports zero hazards; stats `render.graph.passes/.barriers/.transients/.culled`; decision 029. Struggle: the most
+error-prone task in the project; give it extra review time. 🧑
+**5.5 Cascaded shadow maps.** 4 stabilised cascades, bias cvars, PCF, shadow-only draws honoured. Acceptance: goldens; **shimmer test** (sub-texel camera moves, shadow
+edge pixels change <= tolerance); stats `render.shadow.draws`, `gpu.pass.shadow.us`. 🧑 look for acne/peter-panning.
+**5.6 Spot and point shadows in an atlas.** One D32 atlas, spot = 1 tile, point = 6, priority by screen size, budget cvar. Acceptance: golden with a spot and a point light;
+atlas debug view; `render.shadow.atlas_dropped`. Static-geometry shadow caching for local lights (re-render only when something moves in range) only if the budget needs it; otherwise noted as open.
+**5.7 Sky and IBL precompute (compute).** Procedural sky cube, optional equirect HDRI (`render.environment`), irradiance, prefiltered specular mips, BRDF LUT, recomputed
+only on change (`render.ibl.recomputes`); a CC0 HDRI joins `tools/fetch_test_assets.py`. Acceptance: **furnace test** (white sphere in a white environment within 2%,
+every roughness, metallic 0 and 1); BRDF LUT vs CPU; goldens spheres+sky and spheres+HDRI (skipped without the file).
+**5.8 Post chain: exposure, bloom, tonemapping.** Manual EV and auto exposure (luminance histogram), bloom chain, tonemapper (`render.tonemap`), replaces the blit.
+Acceptance: curves vs CPU values; auto exposure converges; bloom energy check; `base_color` goldens unchanged; lit goldens re-shot once.
+**5.9 Visibility flags and view-model pass.** Owner concept in `RenderView`/draws, view-model pass with its own FOV and depth range, runtime mapping of `MeshRenderer`
+flags. The view-model pass keeps correct previous-frame matrices (motion vectors, for TAA in Phase 11), uses the scene lighting and receives shadows. Acceptance: an arms-like mesh against a wall never clips (golden); a hidden-from-owner mesh still casts its shadow (golden + `render.shadow.draws`).
+**5.10 Debug views.** One `render.debug_view` list (base_color, normals, roughness, metallic, ao, emissive, cascades in colour, shadow atlas, overdraw, light count, wireframe, lighting only, IBL only,
+depth); overlay dropdown. Acceptance: every view renders with zero validation messages on spheres and Sponza; one golden per view on the spheres; every pass of the frame shows its GPU time in the stats (roadmap done-when); a synthetic pass added to the graph in a test needs no hand-written barrier (roadmap done-when).
+🧑 **Gate after Phase 5:** compare against the glTF Sample Viewer (Sponza, MetalRoughSpheres, same HDRI); acne/peter-panning and shimmer by eye; a RenderDoc capture; synchronization validation in a window; review render graph code.
 
 ### Phase 6: Editor
 

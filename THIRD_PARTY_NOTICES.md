@@ -12,11 +12,22 @@ Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`
 | [SDL3](https://libsdl.org/) | 3.4.18 | zlib | engine (private): windows and events (`platform` module); built with the vcpkg `vulkan` feature for Vulkan window surfaces | yes (`SDL3.dll`) |
 | [enkiTS](https://github.com/dougbinks/enkiTS) | 1.12 | zlib | engine (private): the thread pool behind `JobSystem` | yes (`enkiTS.dll`) |
 | [Tracy](https://github.com/wolfpld/tracy) (client) | 0.14.1 | BSD 3-clause | engine (public, optional `STOK_TRACY`): profiling zones | development builds only (off in `release`) |
-| [stb](https://github.com/nothings/stb) (`stb_image`, `stb_image_write`) | 2026-08-02 port | MIT or public domain | engine (private): PNG read/write for screenshots and golden images | yes |
+| [stb](https://github.com/nothings/stb) (`stb_image`, `stb_image_write`) | 2026-08-02 port | MIT or public domain | engine (private): PNG read/write for screenshots and golden images; `stok_importers` (private, its own static copy): decoding png/jpg/tga/hdr sources | yes |
+| [xxHash](https://github.com/Cyan4973/xxHash) | 0.8.4 | BSD 2-clause (library) | engine (private): XXH3 content hashes of source assets (`asset` module) | yes |
+| [fastgltf](https://github.com/spnda/fastgltf) | 0.9.1 | MIT | `stok_importers` / `stok_cooker` only: glTF parsing (brings simdjson, Apache 2.0) | no |
+| [meshoptimizer](https://github.com/zeux/meshoptimizer) | 1.3 | MIT | `stok_importers` / `stok_cooker` only: vertex cache / overdraw / fetch optimisation and LOD simplification | no |
+| [DirectXTex](https://github.com/microsoft/DirectXTex) | 2026-05-07 | MIT | `stok_importers` / `stok_cooker` only: mip chains and BC1-BC7 compression of textures (brings DirectXMath, MIT) | no |
 | [doctest](https://github.com/doctest/doctest) | 2.5.3 | MIT | tests only | no |
 | [GLFW](https://www.glfw.org/) | 3.5.1 | zlib/libpng-style license | `samples/hello_triangle` only | no |
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.92.9 | MIT | engine (public link: windows are built with `ImGui::` calls), UI overlay in `renderer.cpp` | yes (static) |
+| [EnTT](https://github.com/skypjack/entt) | 4.0.0 | MIT | engine (public: `entt::registry` in `stok/scene/world.hpp`) | no (header-only) |
 | [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | engine (public: `glm::mat4` in `stok/render/camera.hpp`), also `samples/hello_triangle` | no (header-only) |
+
+## Test content (downloaded on demand, never committed or redistributed)
+
+| Content | Source | License | Used by |
+|---|---|---|---|
+| Sponza (Crytek Sponza by Frank Meinl, glTF conversion) | [KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) `Models/Sponza`, commit 15cd02d304e54cb42a4db4eefe719f76190f4b68, fetched by `tools/fetch_test_assets.py` into the git-ignored `test_assets/external/` | CC BY 3.0 (credit: Frank Meinl, Crytek; glTF conversion by Khronos / Morgan McGuire) | ctest `golden_sponza` (Task 3.8); the golden images in `tests/golden/sponza_*` are renderings of it |
 
 ## Tools (not redistributed)
 

@@ -1,6 +1,6 @@
 {
   "name": "Sandbox",
-  "engineVersion": "0.1.0",
+  "engineVersion": "0.2.0",
   "startScene": "scenes/main.scene",
   "settings": {
     "fixedTickRate": 60

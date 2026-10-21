@@ -1,0 +1,365 @@
+#include "importers/model_importer.hpp"
+#include "stok/asset/model_asset.hpp"
+#include "stok/core/vfs.hpp"
+
+#include <doctest/doctest.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+// The model importer reads glTF through the Vfs, so every test mounts test_assets/ as project:// (read-only).
+
+namespace {
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+using stok::ModelData;
+using stok::ModelImportSettings;
+using stok::ModelImportStats;
+
+struct Assets {
+    stok::Vfs vfs;
+    Assets() {
+        std::string error;
+        REQUIRE_MESSAGE(vfs.mountFolder("project", fs::path(STOK_TEST_ASSETS_DIR), 0, false, &error), error);
+    }
+};
+
+ModelData importOk(const Assets &assets, const std::string &path, const ModelImportSettings &settings = {},
+                   ModelImportStats *stats = nullptr) {
+    ModelData model;
+    std::string error;
+    REQUIRE_MESSAGE(stok::importModel(assets.vfs, path, settings, &model, stats, &error), path << ": " << error);
+    return model;
+}
+
+json readJson(const std::string &relative) {
+    std::ifstream in(fs::path(STOK_TEST_ASSETS_DIR) / relative, std::ios::binary);
+    REQUIRE(in.good());
+    return json::parse(in);
+}
+
+bool near(float a, float b, float tolerance = 1e-5f) {
+    return std::fabs(a - b) <= tolerance;
+}
+
+glm::mat4 matrixOf(const stok::ModelInstance &instance) {
+    glm::mat4 m;
+    std::memcpy(&m[0][0], instance.world, sizeof(instance.world));
+    return m;
+}
+
+bool sameMatrix(const glm::mat4 &a, const glm::mat4 &b) {
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            if (!near(a[c][r], b[c][r])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// What the glTF itself says about each triangle primitive, in file order: triangle count and POSITION min/max.
+struct ExpectedPrimitive {
+    int64_t triangles = 0;
+    float min[3] = {};
+    float max[3] = {};
+};
+
+std::vector<ExpectedPrimitive> expectedPrimitives(const json &gltf) {
+    std::vector<ExpectedPrimitive> result;
+    for (const json &mesh : gltf["meshes"]) {
+        for (const json &primitive : mesh["primitives"]) {
+            const json &position = gltf["accessors"][primitive["attributes"]["POSITION"].get<int>()];
+            ExpectedPrimitive expected;
+            const int64_t indices = primitive.contains("indices") ? gltf["accessors"][primitive["indices"].get<int>()]["count"].get<int64_t>()
+                                                                  : position["count"].get<int64_t>();
+            expected.triangles = indices / 3;
+            for (int axis = 0; axis < 3; ++axis) {
+                expected.min[axis] = position["min"][axis].get<float>();
+                expected.max[axis] = position["max"][axis].get<float>();
+            }
+            result.push_back(expected);
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("Model: a box imports with the triangle count and bounds the glTF declares") {
+    Assets assets;
+    ModelImportStats stats;
+    const ModelData model = importOk(assets, "project://models/box.gltf", {}, &stats);
+    const auto expected = expectedPrimitives(readJson("models/box.gltf"));
+
+    REQUIRE(model.meshes.size() == 1);
+    REQUIRE(model.submeshes.size() == expected.size());
+    CHECK(model.instances.size() == 1);
+    CHECK(model.triangleCount(0) == 12);
+    CHECK(model.triangleCount(0) == expected[0].triangles);
+    CHECK(model.vertices.size() == 24); // 4 per face: normals differ, so nothing welds
+    CHECK(stats.sourceVertices == 24);
+    CHECK(stats.generatedNormals == 0);
+    CHECK(stats.missingTangents == 1);
+    CHECK((model.submeshes[0].flags & stok::SUBMESH_HAS_TANGENTS) == 0);
+    for (int axis = 0; axis < 3; ++axis) {
+        CHECK(near(model.submeshes[0].bounds.min[axis], expected[0].min[axis], 1e-6f));
+        CHECK(near(model.submeshes[0].bounds.max[axis], expected[0].max[axis], 1e-6f));
+        CHECK(near(model.meshes[0].bounds.min[axis], expected[0].min[axis], 1e-6f));
+        CHECK(near(model.meshes[0].bounds.max[axis], expected[0].max[axis], 1e-6f));
+        CHECK(near(model.submeshes[0].bounds.sphereCenter[axis], 0.0f));
+    }
+    CHECK(near(model.submeshes[0].bounds.sphereRadius, std::sqrt(0.75f)));
+    // unit-length normals, uvs inside the unit square
+    for (const stok::ModelVertex &v : model.vertices) {
+        CHECK(near(std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]), 1.0f, 1e-4f));
+        CHECK((v.uv[0] >= 0.0f && v.uv[0] <= 1.0f && v.uv[1] >= 0.0f && v.uv[1] <= 1.0f));
+    }
+}
+
+TEST_CASE("Model: nodes are flattened into instances with world matrices") {
+    Assets assets;
+    ModelImportStats stats;
+    const ModelData model = importOk(assets, "project://models/multi_node.gltf", {}, &stats);
+    const auto expected = expectedPrimitives(readJson("models/multi_node.gltf"));
+
+    REQUIRE(model.meshes.size() == 2);
+    REQUIRE(model.submeshes.size() == 3);
+    REQUIRE(expected.size() == 3);
+    CHECK(model.meshes[0].submeshCount == 2);
+    CHECK(model.meshes[1].submeshCount == 1);
+    CHECK(model.submeshes[0].materialSlot == 0);
+    CHECK(model.submeshes[1].materialSlot == 1);
+    CHECK(model.submeshes[2].materialSlot == stok::MODEL_NO_MATERIAL);
+    // triangle counts and bounds of every submesh equal what the accessors say (a non-indexed primitive included)
+    for (size_t s = 0; s < model.submeshes.size(); ++s) {
+        CHECK(model.lod(s, 0).indexCount / 3 == expected[s].triangles);
+        for (int axis = 0; axis < 3; ++axis) {
+            CHECK(near(model.submeshes[s].bounds.min[axis], expected[s].min[axis], 1e-6f));
+            CHECK(near(model.submeshes[s].bounds.max[axis], expected[s].max[axis], 1e-6f));
+        }
+    }
+    // the mesh bounds are the union of its submeshes
+    CHECK(near(model.meshes[0].bounds.max[2], 0.5f));
+    CHECK(near(model.meshes[0].bounds.min[2], 0.0f));
+    // tangents only where the source had them; normals are generated where it had none
+    CHECK((model.submeshes[0].flags & stok::SUBMESH_HAS_TANGENTS) != 0);
+    CHECK((model.submeshes[1].flags & stok::SUBMESH_HAS_TANGENTS) == 0);
+    CHECK(stats.generatedNormals == 1);
+    CHECK(stats.missingTangents == 2);
+    for (uint32_t i = 0; i < model.submeshes[1].vertexCount; ++i) {
+        const stok::ModelVertex &v = model.vertices[model.submeshes[1].vertexOffset + i];
+        CHECK(near(v.normal[0], 0.0f));
+        CHECK(near(v.normal[1], 0.0f));
+        CHECK(near(v.normal[2], 1.0f));
+        CHECK(v.tangent[0] == 0.0f);
+        CHECK(v.tangent[3] == 0.0f);
+    }
+
+    // instances in depth-first order: quad (child 1 of root), strip (child 2 of root), second quad (second root)
+    REQUIRE(model.instances.size() == 3);
+    const glm::mat4 root = glm::translate(glm::mat4(1.0f), glm::vec3(1, 2, 3))
+                           * glm::mat4_cast(glm::angleAxis(glm::half_pi<float>(), glm::vec3(0, 1, 0)))
+                           * glm::scale(glm::mat4(1.0f), glm::vec3(2.0f));
+    CHECK(model.instances[0].meshIndex == 0);
+    CHECK(model.instances[1].meshIndex == 1);
+    CHECK(model.instances[2].meshIndex == 0);
+    CHECK(sameMatrix(matrixOf(model.instances[0]), root * glm::translate(glm::mat4(1.0f), glm::vec3(0, 1, 0))));
+    CHECK(sameMatrix(matrixOf(model.instances[1]), root * glm::translate(glm::mat4(1.0f), glm::vec3(5, 0, 0))));
+    CHECK(sameMatrix(matrixOf(model.instances[2]), glm::translate(glm::mat4(1.0f), glm::vec3(-3, 0, 0))));
+}
+
+TEST_CASE("Model: the LOD chain shrinks strictly and lands near the requested ratios") {
+    Assets assets;
+    ModelImportStats stats;
+    const ModelData model = importOk(assets, "project://models/grid.glb", {}, &stats); // defaults: 0.5 and 0.25
+    REQUIRE(model.lodCount == 3);
+    REQUIRE(model.submeshes.size() == 1);
+    const int64_t full = model.triangleCount(0);
+    const int64_t half = model.triangleCount(1);
+    const int64_t quarter = model.triangleCount(2);
+    INFO("triangles per level: " << full << " " << half << " " << quarter);
+    CHECK(full == 2048); // 32 x 32 quads
+    CHECK(half < full);
+    CHECK(quarter < half);
+    CHECK(half >= 1024 * 0.8);
+    CHECK(half <= 1024 * 1.2);
+    CHECK(quarter >= 512 * 0.8);
+    CHECK(quarter <= 512 * 1.2);
+    CHECK(model.lod(0, 0).error == 0.0f);
+    CHECK(model.lod(0, 1).error >= 0.0f);
+    CHECK(stats.generatedNormals == 1); // the grid has no normals
+    CHECK(stats.trianglesPerLod[0] == full);
+    CHECK(stats.trianglesPerLod[2] == quarter);
+    // every level indexes into the submesh's own vertices
+    for (uint32_t level = 0; level < model.lodCount; ++level) {
+        const stok::ModelLod &lod = model.lod(0, level);
+        for (uint32_t i = 0; i < lod.indexCount; ++i) {
+            CHECK(model.indices[lod.firstIndex + i] < model.submeshes[0].vertexCount);
+        }
+    }
+    // generated normals of this height field point up
+    for (const stok::ModelVertex &v : model.vertices) {
+        CHECK(v.normal[1] > 0.5f);
+    }
+}
+
+TEST_CASE("Model: the lodRatios setting is parsed and validated") {
+    ModelImportSettings settings;
+    std::string error;
+    CHECK(ModelImportSettings::parse("", &settings, &error));
+    CHECK(settings.lodRatios == std::vector<float>{0.5f, 0.25f});
+    CHECK(ModelImportSettings::parse("{}", &settings, &error));
+    CHECK(settings.lodRatios == std::vector<float>{0.5f, 0.25f});
+    CHECK(ModelImportSettings::parse(R"({"lodRatios":[0.1]})", &settings, &error));
+    CHECK(settings.lodRatios == std::vector<float>{0.1f});
+    CHECK(ModelImportSettings::parse(R"({"lodRatios":[]})", &settings, &error));
+    CHECK(settings.lodRatios.empty());
+
+    for (const char *bad : {R"({"lodRatios":[0.5,0.6]})", R"({"lodRatios":[0.5,0.5]})", R"({"lodRatios":[1.0]})",
+                            R"({"lodRatios":[0]})", R"({"lodRatios":[-0.2]})", R"({"lodRatios":"half"})",
+                            R"({"lodRatios":[0.9,0.8,0.7,0.6,0.5,0.4,0.3,0.2]})", R"({"lodratios":[0.5]})", R"([0.5])",
+                            "not json"}) {
+        error.clear();
+        ModelImportSettings untouched;
+        untouched.lodRatios = {0.7f};
+        CHECK_MESSAGE(!ModelImportSettings::parse(bad, &untouched, &error), bad);
+        CHECK_MESSAGE(!error.empty(), bad);
+        CHECK(untouched.lodRatios == std::vector<float>{0.7f}); // a failed parse leaves the output alone
+    }
+}
+
+TEST_CASE("Model: custom ratios change the number of levels") {
+    Assets assets;
+    ModelImportSettings none;
+    none.lodRatios = {};
+    CHECK(importOk(assets, "project://models/grid.glb", none).lodCount == 1);
+
+    ModelImportSettings one;
+    one.lodRatios = {0.1f};
+    const ModelData model = importOk(assets, "project://models/grid.glb", one);
+    REQUIRE(model.lodCount == 2);
+    CHECK(model.triangleCount(1) < model.triangleCount(0) / 5);
+}
+
+TEST_CASE("Model: importing twice gives byte-identical payloads") {
+    Assets assets;
+    for (const char *path : {"project://models/box.gltf", "project://models/multi_node.gltf", "project://models/grid.glb"}) {
+        const std::vector<uint8_t> a = stok::writeModelPayload(importOk(assets, path));
+        const std::vector<uint8_t> b = stok::writeModelPayload(importOk(assets, path));
+        CHECK_MESSAGE(a == b, path);
+        CHECK(a.size() % 16 == 0);
+    }
+}
+
+TEST_CASE("Model: the payload round-trips") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/multi_node.gltf");
+    const std::vector<uint8_t> payload = stok::writeModelPayload(model);
+    std::string error;
+    const auto back = stok::readModelPayload(payload, &error);
+    REQUIRE_MESSAGE(back.has_value(), error);
+    CHECK(back->lodCount == model.lodCount);
+    CHECK(back->vertices.size() == model.vertices.size());
+    CHECK(back->indices == model.indices);
+    CHECK(back->meshes.size() == model.meshes.size());
+    CHECK(back->submeshes.size() == model.submeshes.size());
+    CHECK(back->lods.size() == model.lods.size());
+    CHECK(back->instances.size() == model.instances.size());
+    CHECK(std::memcmp(back->vertices.data(), model.vertices.data(), model.vertices.size() * sizeof(stok::ModelVertex)) == 0);
+    CHECK(stok::writeModelPayload(*back) == payload); // reading then writing changes nothing
+}
+
+TEST_CASE("Model: damaged payloads are rejected with a message") {
+    Assets assets;
+    const std::vector<uint8_t> good = stok::writeModelPayload(importOk(assets, "project://models/box.gltf"));
+    const auto rejection = [](const std::vector<uint8_t> &bytes) {
+        std::string error;
+        const auto model = stok::readModelPayload(bytes, &error);
+        return model ? std::string() : (error.empty() ? "<rejected without a message>" : error);
+    };
+    REQUIRE(rejection(good).empty());
+
+    // every shorter length and one extra byte
+    for (size_t length = 0; length < good.size(); ++length) {
+        const std::vector<uint8_t> cut(good.begin(), good.begin() + static_cast<std::ptrdiff_t>(length));
+        CHECK_MESSAGE(!rejection(cut).empty(), "length " << length);
+    }
+    std::vector<uint8_t> longer = good;
+    longer.push_back(0);
+    CHECK_FALSE(rejection(longer).empty());
+
+    auto patched = [&good](size_t offset, uint32_t value) {
+        std::vector<uint8_t> bytes = good;
+        std::memcpy(bytes.data() + offset, &value, sizeof(value));
+        return bytes;
+    };
+    CHECK_FALSE(rejection(patched(16, 0)).empty());                    // lodCount 0
+    CHECK_FALSE(rejection(patched(16, stok::MODEL_MAX_LODS + 1)).empty());
+    CHECK_FALSE(rejection(patched(0, 0xFFFFFFFFu)).empty());           // absurd vertex count
+    CHECK_FALSE(rejection(patched(4, 0xFFFFFFFFu)).empty());           // absurd index count
+    CHECK_FALSE(rejection(patched(24, 1)).empty());                    // reserved header bytes
+    CHECK_FALSE(rejection(patched(20, 0xFFFFFFFFu)).empty());          // absurd instance count
+
+    // an index past the submesh's vertices: the index section starts after the 64-byte header and 24 vertices
+    const size_t indexSection = 64 + ((24 * sizeof(stok::ModelVertex) + 15) & ~size_t(15));
+    CHECK_FALSE(rejection(patched(indexSection, 24)).empty());
+    CHECK_FALSE(rejection(patched(indexSection, 0xFFFFFFFFu)).empty());
+}
+
+TEST_CASE("Model: bad sources fail with a message instead of crashing") {
+    Assets assets;
+    ModelData model;
+    std::string error;
+    CHECK_FALSE(stok::importModel(assets.vfs, "project://models/missing.gltf", {}, &model, nullptr, &error));
+    CHECK_FALSE(error.empty());
+
+    const fs::path dir = fs::temp_directory_path() / "stok_tests" / "asset" / "model_import";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    stok::Vfs vfs;
+    REQUIRE(vfs.mountFolder("project", dir, 0, false, &error));
+    const auto expectFailure = [&](const std::string &name, const std::string &content, const std::string &mention) {
+        std::ofstream(dir / name, std::ios::binary) << content;
+        error.clear();
+        CHECK_MESSAGE(!stok::importModel(vfs, "project://" + name, {}, &model, nullptr, &error), name);
+        CHECK_MESSAGE(error.find(mention) != std::string::npos, name << ": '" << error << "' should mention '" << mention << "'");
+    };
+    expectFailure("garbage.gltf", "this is not json", "glTF");
+    expectFailure("empty.gltf", R"({"asset":{"version":"2.0"}})", "no triangle geometry");
+    // an external buffer that does not exist
+    expectFailure("nobuffer.gltf",
+                  R"({"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+                      "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+                      "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"gone.bin","byteLength":36}]})",
+                  "buffer 0");
+    // a buffer that is shorter than the glTF says
+    std::ofstream(dir / "short.bin", std::ios::binary) << "12345678";
+    expectFailure("shortbuffer.gltf",
+                  R"({"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+                      "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+                      "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"short.bin","byteLength":36}]})",
+                  "needs");
+    // a node cycle must not hang the importer
+    std::ofstream(dir / "tri.bin", std::ios::binary) << std::string(36, '\0');
+    expectFailure("cycle.gltf",
+                  R"({"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],
+                      "nodes":[{"mesh":0,"children":[1]},{"children":[0]}],
+                      "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+                      "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],
+                      "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"tri.bin","byteLength":36}]})",
+                  "twice");
+    fs::remove_all(dir, ec);
+}

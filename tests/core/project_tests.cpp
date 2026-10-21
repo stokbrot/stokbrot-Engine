@@ -27,14 +27,14 @@ struct TempFolder {
 
 const char *VALID = R"({
   "name": "Test Project",
-  "engineVersion": "0.1.0",
+  "engineVersion": "0.2.0",
   "startScene": "scenes/main.scene",
   "settings": { "fixedTickRate": 60, "gravity": 9.81, "vsync": true, "layers": "config/layers.json" }
 })";
 
 // VALID with one field replaced
 std::string withField(const std::string &key, const std::string &jsonValue) {
-    return "{ \"name\": \"P\", \"engineVersion\": \"0.1.0\", \"startScene\": \"s.scene\", \"" + key +
+    return "{ \"name\": \"P\", \"engineVersion\": \"0.2.0\", \"startScene\": \"s.scene\", \"" + key +
            "\": " + jsonValue + " }";
 }
 
@@ -53,7 +53,7 @@ TEST_CASE("Project: loads a valid .stokproj file") {
     CHECK(result.error.empty());
     const auto &project = *result.project;
     CHECK(project.name() == "Test Project");
-    CHECK(project.engineVersion() == "0.1.0");
+    CHECK(project.engineVersion() == "0.2.0");
     CHECK(project.startScene() == "scenes/main.scene");
     CHECK(project.rootDirectory() == fs::absolute(folder.path).lexically_normal());
     CHECK(project.projectFile().filename() == "test.stokproj");
@@ -74,7 +74,7 @@ TEST_CASE("Project: settings keep their types") {
 TEST_CASE("Project: settings are optional, nested values are rejected") {
     TempFolder folder("settings_optional");
     const auto without = stok::Project::load(folder.write(
-        "a.stokproj", R"({"name":"P","engineVersion":"0.1.0","startScene":"s.scene"})"));
+        "a.stokproj", R"({"name":"P","engineVersion":"0.2.0","startScene":"s.scene"})"));
     CHECK(without.project.has_value());
 
     const auto nested = stok::Project::load(folder.write("b.stokproj", withField("settings", R"({"a": {"b": 1}})")));
@@ -145,13 +145,13 @@ TEST_CASE("Project: missing or mistyped required fields name the field") {
         const char *expectedInError;
     };
     const Case cases[] = {
-        {R"({"engineVersion":"0.1.0","startScene":"s.scene"})", "missing required field \"name\""},
+        {R"({"engineVersion":"0.2.0","startScene":"s.scene"})", "missing required field \"name\""},
         {R"({"name":"P","startScene":"s.scene"})", "missing required field \"engineVersion\""},
-        {R"({"name":"P","engineVersion":"0.1.0"})", "missing required field \"startScene\""},
-        {R"({"name":5,"engineVersion":"0.1.0","startScene":"s.scene"})", "\"name\" must be a non-empty string"},
-        {R"({"name":"","engineVersion":"0.1.0","startScene":"s.scene"})", "\"name\" must be a non-empty string"},
+        {R"({"name":"P","engineVersion":"0.2.0"})", "missing required field \"startScene\""},
+        {R"({"name":5,"engineVersion":"0.2.0","startScene":"s.scene"})", "\"name\" must be a non-empty string"},
+        {R"({"name":"","engineVersion":"0.2.0","startScene":"s.scene"})", "\"name\" must be a non-empty string"},
         {R"({"name":"P","engineVersion":1,"startScene":"s.scene"})", "\"engineVersion\" must be a non-empty string"},
-        {R"({"name":"P","engineVersion":"0.1.0","startScene":["a"]})", "\"startScene\" must be a non-empty string"},
+        {R"({"name":"P","engineVersion":"0.2.0","startScene":["a"]})", "\"startScene\" must be a non-empty string"},
     };
     for (const auto &c : cases) {
         CAPTURE(c.json);
@@ -176,21 +176,22 @@ TEST_CASE("Project: malformed engineVersion strings are rejected") {
 }
 
 TEST_CASE("Project: version compatibility while the engine is 0.x") {
-    // this test documents the rule for engine 0.1.x; revisit it when the engine version changes
-    REQUIRE(std::string(stok::engineVersion()).rfind("0.1.", 0) == 0);
+    // this test documents the rule for engine 0.2.x; revisit it when the engine version changes
+    REQUIRE(std::string(stok::engineVersion()).rfind("0.2.", 0) == 0);
     TempFolder folder("compat");
     auto load = [&](const char *version) {
         return stok::Project::load(folder.write(
             "p.stokproj", std::string(R"({"name":"P","startScene":"s.scene","engineVersion":")") + version + "\"}"));
     };
 
-    CHECK(load("0.1.0").project.has_value());
-    CHECK(load("0.1.7").project.has_value()); // patch differences are accepted
-    CHECK(load("0.1.99").project.has_value());
+    CHECK(load("0.2.0").project.has_value());
+    CHECK(load("0.2.7").project.has_value()); // patch differences are accepted
+    CHECK(load("0.2.99").project.has_value());
 
-    const auto newer = load("0.2.0"); // different minor: rejected
+    const auto newer = load("0.3.0"); // different minor: rejected
     CHECK_FALSE(newer.project.has_value());
-    CHECK(contains(newer.error, "was made for engine 0.2.0"));
+    CHECK(contains(newer.error, "was made for engine 0.3.0"));
+    CHECK_FALSE(load("0.1.0").project.has_value());
     CHECK(contains(newer.error, std::string("this is engine ") + stok::engineVersion()));
 
     CHECK_FALSE(load("0.0.9").project.has_value());
@@ -205,12 +206,12 @@ TEST_CASE("Project: startScene must stay inside the project") {
                               R"("C:/abs.scene")", R"("C:\\abs.scene")"}) {
         CAPTURE(scene);
         const auto result = stok::Project::load(folder.write(
-            "p.stokproj", std::string(R"({"name":"P","engineVersion":"0.1.0","startScene":)") + scene + "}"));
+            "p.stokproj", std::string(R"({"name":"P","engineVersion":"0.2.0","startScene":)") + scene + "}"));
         CHECK_FALSE(result.project.has_value());
         CHECK(contains(result.error, "\"startScene\" must be a relative path inside the project"));
     }
     const auto ok = stok::Project::load(folder.write(
-        "q.stokproj", R"({"name":"P","engineVersion":"0.1.0","startScene":"a/../scenes/main.scene"})"));
+        "q.stokproj", R"({"name":"P","engineVersion":"0.2.0","startScene":"a/../scenes/main.scene"})"));
     CHECK(ok.project.has_value()); // normalizes to scenes/main.scene, still inside
 }
 

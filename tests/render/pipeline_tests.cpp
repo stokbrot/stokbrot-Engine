@@ -93,7 +93,7 @@ TEST_CASE("Pipeline: the triangle is drawn with its vertex colours and the clear
     CHECK(channel(30, 74, 2) > channel(30, 74, 0) + 60);
     CHECK(channel(64, 60, 3) == 255);
     CHECK(renderer->capturesTaken() == 1);
-    CHECK(device->pipelineStats().created == 3); // the triangle, the mesh and the textured quad pipeline
+    CHECK(device->pipelineStats().created == 4); // the triangle, the mesh (single and double sided) and the textured quad pipeline
     CHECK(device->pipelineStats().shaderModules == 3);
 }
 
@@ -134,7 +134,7 @@ TEST_CASE("Pipeline: the cache is saved at shutdown and the next run gets a cach
         auto device = makeDevice();
         auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
-        CHECK(device->pipelineStats().cacheHits == 0); // nothing was cached yet
+        CHECK(device->pipelineStats().cacheHits == 1); // only the double-sided mesh variant, from the single-sided one built just before
         CHECK(device->pipelineStats().cacheBytes > 0);
     } // the renderer writes cache://pipeline_cache.bin
     REQUIRE(fs::exists(cache.path / "pipeline_cache.bin"));
@@ -143,8 +143,8 @@ TEST_CASE("Pipeline: the cache is saved at shutdown and the next run gets a cach
         auto device = makeDevice();
         auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
-        CHECK(device->pipelineStats().created == 3);
-        CHECK(device->pipelineStats().cacheHits == 3);
+        CHECK(device->pipelineStats().created == 4);
+        CHECK(device->pipelineStats().cacheHits == 4);
     }
 }
 
@@ -157,8 +157,8 @@ TEST_CASE("Pipeline: a corrupt cache file is ignored by the driver and the pipel
     std::string error;
     auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
     REQUIRE_MESSAGE(renderer != nullptr, error);
-    CHECK(device->pipelineStats().created == 3);
-    CHECK(device->pipelineStats().cacheHits == 0);
+    CHECK(device->pipelineStats().created == 4);
+    CHECK(device->pipelineStats().cacheHits == 1); // the double-sided variant still hits what this run cached
     renderer->renderFrame({.drawTestTriangle = true}, false);
 }
 

@@ -13,3 +13,6 @@ vcpkg_installed/
 !.vscode/extensions.json
 .idea/
 CMakeUserPresets.json
+
+# fetched third-party test scenes (Task 3.8)
+/test_assets/external/

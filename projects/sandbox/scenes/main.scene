@@ -1,0 +1,143 @@
+{
+  "entities": [
+    {
+      "components": {
+        "MeshRenderer": {
+          "castsShadow": true,
+          "hiddenFromOwner": false,
+          "model": "d2982df29d5c995911d5a139b3ef07d3",
+          "ownerOnly": false,
+          "shadowOnly": false
+        },
+        "Name": {
+          "value": "Crate"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.5,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000001"
+    },
+    {
+      "components": {
+        "MeshRenderer": {
+          "castsShadow": true,
+          "hiddenFromOwner": false,
+          "model": "d2982df29d5c995911d5a139b3ef07d3",
+          "ownerOnly": false,
+          "shadowOnly": false
+        },
+        "Name": {
+          "value": "Small crate"
+        },
+        "Transform": {
+          "position": [
+            1.5,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.5,
+            0.5,
+            0.5
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000002",
+      "index": 0,
+      "parent": "00000000000000000000000000000001"
+    },
+    {
+      "components": {
+        "Camera": {
+          "active": true,
+          "farPlane": 100.0,
+          "fovY": 1.0471976,
+          "nearPlane": 0.1
+        },
+        "Name": {
+          "value": "Camera"
+        },
+        "Transform": {
+          "position": [
+            3.0,
+            2.5,
+            5.0
+          ],
+          "rotation": [
+            -0.158493,
+            0.263299,
+            0.0439001,
+            0.950593
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000003"
+    },
+    {
+      "components": {
+        "Light": {
+          "castsShadows": false,
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "intensity": 3.0,
+          "kind": "Directional",
+          "range": 10.0
+        },
+        "Name": {
+          "value": "Sun"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            5.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000004"
+    }
+  ],
+  "format": "stok.scene",
+  "version": 1
+}

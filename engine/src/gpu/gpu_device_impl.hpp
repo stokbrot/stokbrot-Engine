@@ -182,6 +182,9 @@ struct GpuDevice::Impl {
 struct GpuInternalAccess {
     static GpuDevice::Impl &get(GpuDevice &device) { return *device.impl_; }
 };
+// The Vulkan format of a GpuFormat (VK_FORMAT_UNDEFINED for an invalid value).
+VkFormat gpuFormatToVk(GpuFormat format);
+
 inline GpuDevice::Impl &gpuInternal(GpuDevice &device) { return GpuInternalAccess::get(device); }
 
 } // namespace stok

@@ -1,14 +1,18 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "stokbrot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "builtin-baseline": "469a0504e4a6ebf6173d1c0f51a7fa34c382fd43",
   "dependencies": [
+    { "name": "directxtex", "default-features": false },
     "doctest",
     "enkits",
+    "entt",
+    "fastgltf",
     "glfw3",
     "glm",
     "imgui",
+    "meshoptimizer",
     "nlohmann-json",
     { "name": "sdl3", "features": [ "vulkan" ] },
     "spdlog",
@@ -17,6 +21,7 @@
     "vulkan-memory-allocator",
     "volk",
     "vulkan-headers",
-    { "name": "tracy", "features": [ "on-demand" ] }
+    { "name": "tracy", "features": [ "on-demand" ] },
+    "xxhash"
   ]
 }

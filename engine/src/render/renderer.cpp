@@ -14,6 +14,8 @@
 #include "stok/render/test_scene.hpp"
 #include "stok/render/ui_theme.hpp"
 
+#include <glm/gtc/matrix_inverse.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
 
 #include <algorithm>
@@ -90,8 +92,8 @@ struct Renderer::Impl {
     Vfs *vfs = nullptr;
     VkPipelineLayout emptyLayout = VK_NULL_HANDLE; // no descriptors or push constants yet
     VkPipeline trianglePipeline = VK_NULL_HANDLE;
-    VkPipelineLayout meshLayout = VK_NULL_HANDLE; // push constants: MeshPushConstants
     VkPipeline meshPipeline = VK_NULL_HANDLE;
+    VkPipeline meshPipelineDoubleSided = VK_NULL_HANDLE; // same shader, no face culling
     size_t loadedCacheBytes = 0;
     HandlePool<MeshEntry, MeshTag> meshes{MemoryTag::Render};
     int64_t trianglesDrawn = 0;
@@ -113,6 +115,7 @@ struct Renderer::Impl {
     VkPipelineLayout quadLayout = VK_NULL_HANDLE;
     VkPipeline quadPipeline = VK_NULL_HANDLE;
     int64_t quadsDrawn = 0;
+    int64_t lightsSubmitted = 0; // lights in the render lists so far (stored, not shaded before Phase 5)
 
     // Dear ImGui overlay (Task 2.12b): drawn into the 8-bit target after the blit, through a UNORM view because ImGui colours are
     // already gamma-encoded. Vertex and index data live in one pair of upload buffers per frame slot.
@@ -146,12 +149,22 @@ struct Renderer::Impl {
 
 namespace {
 
-// What shaders/mesh.slang reads from the push constants: 72 bytes, inside the 128 every Vulkan 1.3 device guarantees.
+// The size of the push constant range shared by the mesh, quad and UI pipelines: the 128 bytes every Vulkan 1.3 device guarantees.
+constexpr uint32_t PUSH_CONSTANT_BYTES = 128;
+
+// What shaders/mesh.slang reads from the push constants.
+constexpr uint32_t MESH_FLAG_AXIS_COLORS = 1u << 16;
+constexpr uint32_t MESH_FLAG_NORMALS_VIEW = 1u << 17;
+constexpr uint32_t MESH_FLAG_ALPHA_MASK = 1u << 18; // bits 24..31 then hold the cutoff in 1/255 steps
+constexpr uint32_t MESH_ALPHA_CUTOFF_SHIFT = 24;
 struct MeshPushConstants {
     float mvp[16];
+    float baseColor[4];
     uint64_t vertexAddress;
+    uint32_t flags; // bits 0..15: texture slot + 1 (0 = none), then MESH_FLAG_*
+    float normalMatrix[9];
 };
-static_assert(sizeof(MeshPushConstants) == 72);
+static_assert(sizeof(MeshPushConstants) == PUSH_CONSTANT_BYTES);
 
 // out = a * b, all column-major 4x4
 void multiply(const float *a, const float *b, float *out) {
@@ -447,13 +460,10 @@ bool Renderer::Impl::createPipelines(std::string *error) {
         return fail(error, message);
     }
 
-    // The mesh pipeline: vertex pulling, so no vertex input; the matrix and the vertex buffer address are push constants.
-    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(MeshPushConstants)};
-    VkPipelineLayoutCreateInfo meshLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    meshLayoutInfo.pushConstantRangeCount = 1;
-    meshLayoutInfo.pPushConstantRanges = &pushRange;
-    if (const VkResult result = vkCreatePipelineLayout(gpu.device.device, &meshLayoutInfo, nullptr, &meshLayout); result != VK_SUCCESS) {
-        return fail(error, std::format("cannot create the mesh pipeline layout (VkResult {})", static_cast<int>(result)));
+    // The mesh pipeline: vertex pulling, so no vertex input; the matrix and the vertex buffer address are push constants. It shares
+    // the quad pipeline's layout (bindless textures, samplers, 128 bytes of push constants), so that is created first.
+    if (!createQuadPipeline(error)) {
+        return false;
     }
     const std::string meshPath = "engine://shaders/mesh.spv";
     const std::optional<std::vector<uint8_t>> meshSpirv = vfs->readFile(meshPath, &readError);
@@ -466,7 +476,7 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     }
     GpuGraphicsPipelineDesc meshDesc;
     meshDesc.name = "pipeline.mesh";
-    meshDesc.layout = meshLayout;
+    meshDesc.layout = quadLayout;
     meshDesc.vertex = module;
     meshDesc.fragment = module;
     meshDesc.colorFormats = {HDR_VK_FORMAT};
@@ -478,12 +488,14 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     // counter-clockwise on screen too, which is what frontFace is measured in.
     meshDesc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     meshPipeline = gpu.createGraphicsPipeline(meshDesc, message);
-    vkDestroyShaderModule(gpu.device.device, module, nullptr);
-    if (meshPipeline == VK_NULL_HANDLE) {
-        return fail(error, message);
+    if (meshPipeline != VK_NULL_HANDLE) {
+        meshDesc.name = "pipeline.mesh_double_sided";
+        meshDesc.cullMode = VK_CULL_MODE_NONE;
+        meshPipelineDoubleSided = gpu.createGraphicsPipeline(meshDesc, message);
     }
-    if (!createQuadPipeline(error)) {
-        return false;
+    vkDestroyShaderModule(gpu.device.device, module, nullptr);
+    if (meshPipeline == VK_NULL_HANDLE || meshPipelineDoubleSided == VK_NULL_HANDLE) {
+        return fail(error, message);
     }
     return !uiEnabled || createUiPipeline(error);
 }
@@ -618,7 +630,7 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     }
 
     const VkDescriptorSetLayout setLayouts[] = {textureSetLayout, samplerSetLayout};
-    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(QuadPushConstants)};
+    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_CONSTANT_BYTES};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 2;
     layoutInfo.pSetLayouts = setLayouts;
@@ -697,9 +709,9 @@ void Renderer::Impl::destroyPipelines() {
         vkDestroyPipeline(gpu.device.device, meshPipeline, nullptr);
         meshPipeline = VK_NULL_HANDLE;
     }
-    if (meshLayout != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(gpu.device.device, meshLayout, nullptr);
-        meshLayout = VK_NULL_HANDLE;
+    if (meshPipelineDoubleSided != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, meshPipelineDoubleSided, nullptr);
+        meshPipelineDoubleSided = VK_NULL_HANDLE;
     }
     if (emptyLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(gpu.device.device, emptyLayout, nullptr);
@@ -1006,6 +1018,7 @@ void Renderer::Impl::destroyUi() {
 }
 
 void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
+    impl_->lightsSubmitted += static_cast<int64_t>(view.list.lights.size());
     STOK_PROFILE_ZONE("Renderer renderFrame");
     GpuDevice &device = *impl_->device;
     device.beginFrame();
@@ -1082,15 +1095,23 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             vkCmdDraw(commands, 3, 1, 0, 0);
             ++impl_->drawCalls;
         }
-        if (!view.meshes.empty()) {
+        if (!view.list.draws.empty()) {
             STOK_PROFILE_ZONE("draw meshes");
             STOK_ASSERT(impl_->meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->meshPipeline);
             const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
             const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
-            vkCmdSetViewport(commands, 0, 1, &viewport);
-            vkCmdSetScissor(commands, 0, 1, &scissor);
-            for (const MeshDraw &draw : view.meshes) {
+            VkPipeline bound = VK_NULL_HANDLE;
+            for (const MeshDraw &draw : view.list.draws) {
+                if (draw.flags & DRAW_SHADOW_ONLY) {
+                    continue;
+                }
+                const VkPipeline wanted = draw.doubleSided ? impl_->meshPipelineDoubleSided : impl_->meshPipeline;
+                if (wanted != bound) {
+                    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+                    vkCmdSetViewport(commands, 0, 1, &viewport);
+                    vkCmdSetScissor(commands, 0, 1, &scissor);
+                    bound = wanted;
+                }
                 const MeshEntry *mesh = impl_->meshes.get(draw.mesh);
                 STOK_VERIFY(mesh != nullptr, "RenderView::meshes holds a null or destroyed mesh handle");
                 VkBuffer indexBuffer = VK_NULL_HANDLE;
@@ -1098,14 +1119,35 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     std::lock_guard lock(gpu.resourceMutex);
                     indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
                 }
-                MeshPushConstants constants;
-                multiply(view.viewProjection, draw.model, constants.mvp);
+                const uint32_t drawCount = draw.indexCount != 0 ? draw.indexCount : mesh->indexCount - draw.firstIndex;
+                STOK_VERIFY(draw.firstIndex <= mesh->indexCount && drawCount <= mesh->indexCount - draw.firstIndex && drawCount % 3 == 0,
+                            "MeshDraw index range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", draw.firstIndex,
+                            drawCount, mesh->name, mesh->indexCount);
+                uint32_t textureFlags = 0;
+                if (!draw.texture.isNull()) {
+                    const TextureEntry *texture = impl_->textures.get(draw.texture);
+                    STOK_VERIFY(texture != nullptr, "MeshDraw holds a destroyed texture handle");
+                    textureFlags = texture->slot + 1;
+                }
+                MeshPushConstants constants{};
+                multiply(view.list.camera.viewProjection, draw.model, constants.mvp);
+                std::copy(draw.baseColor, draw.baseColor + 4, constants.baseColor);
                 constants.vertexAddress = mesh->vertexAddress;
-                vkCmdPushConstants(commands, impl_->meshLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(constants), &constants);
+                constants.flags = textureFlags | (draw.axisColors ? MESH_FLAG_AXIS_COLORS : 0u) |
+                                  (view.debugView == DebugView::Normals ? MESH_FLAG_NORMALS_VIEW : 0u);
+                if (draw.alphaCutoff > 0.0f) {
+                    const uint32_t cutoff = static_cast<uint32_t>(std::lround(std::clamp(draw.alphaCutoff, 0.0f, 1.0f) * 255.0f));
+                    constants.flags |= MESH_FLAG_ALPHA_MASK | (cutoff << MESH_ALPHA_CUTOFF_SHIFT);
+                }
+                const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
+                std::memcpy(constants.normalMatrix, &normalMatrix[0][0], sizeof(constants.normalMatrix));
+                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+                vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
                 vkCmdBindIndexBuffer(commands, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(commands, mesh->indexCount, 1, 0, 0, 0);
+                vkCmdDrawIndexed(commands, drawCount, 1, draw.firstIndex, draw.vertexOffset, 0);
                 ++impl_->drawCalls;
-                impl_->trianglesDrawn += mesh->indexCount / 3;
+                impl_->trianglesDrawn += drawCount / 3;
             }
         }
         if (!view.quads.empty()) {
@@ -1123,7 +1165,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(draw.sampler)]};
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
                 QuadPushConstants constants{};
-                multiply(view.viewProjection, draw.model, constants.mvp);
+                multiply(view.list.camera.viewProjection, draw.model, constants.mvp);
                 constants.uvScale[0] = draw.uvScale[0];
                 constants.uvScale[1] = draw.uvScale[1];
                 constants.textureIndex = texture->slot;
@@ -1351,15 +1393,33 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
         fail(error, std::format("cannot create texture '{}': the size is {}x{}", name, data.width, data.height));
         return {};
     }
-    if (data.format != GpuFormat::Rgba8Srgb && data.format != GpuFormat::Rgba8Unorm) {
-        fail(error, std::format("cannot create texture '{}': format {} is not supported (use rgba8_srgb or rgba8_unorm)", name,
+    const bool compressed = gpuFormatIsCompressed(data.format);
+    if (data.format != GpuFormat::Rgba8Srgb && data.format != GpuFormat::Rgba8Unorm && !compressed) {
+        fail(error, std::format("cannot create texture '{}': format {} is not supported (use rgba8_srgb, rgba8_unorm or a BC format)", name,
                                 gpuFormatName(data.format)));
         return {};
     }
-    const uint64_t expected = static_cast<uint64_t>(data.width) * data.height * 4;
+    if (compressed && data.mipLevels == 0) {
+        fail(error, std::format("cannot create texture '{}': {} data needs a precomputed mip chain (TextureData::mipLevels >= 1)", name,
+                                gpuFormatName(data.format)));
+        return {};
+    }
+    if (compressed && (data.width % 4 != 0 || data.height % 4 != 0)) {
+        fail(error, std::format("cannot create texture '{}': {} needs a width and height that are multiples of 4 (got {}x{})", name,
+                                gpuFormatName(data.format), data.width, data.height));
+        return {};
+    }
+    if (data.mipLevels > GpuDevice::mipLevelCount(data.width, data.height)) {
+        fail(error, std::format("cannot create texture '{}': {} mip levels do not fit {}x{} (at most {})", name, data.mipLevels, data.width,
+                                data.height, GpuDevice::mipLevelCount(data.width, data.height)));
+        return {};
+    }
+    const uint32_t levels = data.mipLevels != 0 ? data.mipLevels : (data.generateMips ? GpuDevice::mipLevelCount(data.width, data.height) : 1);
+    const uint64_t expected = data.mipLevels != 0 ? gpuImageChainBytes(data.format, data.width, data.height, data.mipLevels)
+                                                  : static_cast<uint64_t>(data.width) * data.height * 4;
     if (data.pixels.size() != expected) {
-        fail(error, std::format("cannot create texture '{}': {}x{} needs {} bytes of pixels, got {}", name, data.width, data.height,
-                                expected, data.pixels.size()));
+        fail(error, std::format("cannot create texture '{}': {}x{} {} with {} mip level(s) needs {} bytes of pixels, got {}", name, data.width,
+                                data.height, gpuFormatName(data.format), levels, expected, data.pixels.size()));
         return {};
     }
     if (impl_->textures.size() >= MAX_TEXTURES) {
@@ -1372,7 +1432,7 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
     GpuImageDesc imageDesc;
     imageDesc.width = data.width;
     imageDesc.height = data.height;
-    imageDesc.mipLevels = data.generateMips ? GpuDevice::mipLevelCount(data.width, data.height) : 1;
+    imageDesc.mipLevels = levels;
     imageDesc.format = data.format;
     imageDesc.usage = GpuImageUsage::Sampled | GpuImageUsage::TransferDst | GpuImageUsage::TransferSrc;
     imageDesc.tag = GpuMemoryTag::Texture;
@@ -1384,7 +1444,10 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
     entry.height = data.height;
     entry.mipLevels = imageDesc.mipLevels;
     entry.image = device.createImage(imageDesc, &message);
-    if (entry.image.isNull() || !device.uploadToImage(entry.image, data.pixels.data(), data.pixels.size(), data.generateMips, &message)) {
+    const bool uploaded = !entry.image.isNull() && (data.mipLevels != 0
+                                                         ? device.uploadMipChain(entry.image, data.pixels.data(), data.pixels.size(), &message)
+                                                         : device.uploadToImage(entry.image, data.pixels.data(), data.pixels.size(), data.generateMips, &message));
+    if (!uploaded) {
         device.destroyImage(entry.image);
         fail(error, std::format("cannot create texture '{}': {}", name, message));
         return {};
@@ -1398,7 +1461,7 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
     VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     viewInfo.image = image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = data.format == GpuFormat::Rgba8Srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+    viewInfo.format = gpuFormatToVk(data.format);
     viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, imageDesc.mipLevels, 0, 1};
     if (vkCreateImageView(gpu.device.device, &viewInfo, nullptr, &entry.view) != VK_SUCCESS) {
         impl_->destroyTextureObjects(entry); // nothing has been drawn with it
@@ -1508,12 +1571,50 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.triangles", impl_->trianglesDrawn);
     stats.setCounter("render.textures", static_cast<int64_t>(impl_->textures.size()));
     stats.setCounter("render.quads", impl_->quadsDrawn);
+    stats.setCounter("render.lights", impl_->lightsSubmitted);
     stats.setCounter("render.targetBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->target)));
     stats.setCounter("render.depthBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->depth)));
     stats.setCounter("render.hdrBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->hdr)));
     stats.setCounter("render.ui", impl_->imgui != nullptr ? 1 : 0);
     stats.setCounter("render.uiDraws", impl_->uiDraws);
     stats.setCounter("render.uiVertices", impl_->uiVertices);
+}
+
+bool parseDebugView(const std::string &text, DebugView *out, std::string *error) {
+    if (text == "none" || text == "normals") {
+        *out = text == "none" ? DebugView::None : DebugView::Normals;
+        return true;
+    }
+    if (error != nullptr) {
+        *error = "unknown debug view '" + text + "' (none or normals)";
+    }
+    return false;
+}
+
+bool parseVec3(const std::string &text, float out[3], std::string *error) {
+    std::istringstream stream(text);
+    float values[3];
+    std::string token;
+    int count = 0;
+    while (stream >> token) {
+        char *end = nullptr;
+        const float value = std::strtof(token.c_str(), &end);
+        if (count == 3 || end == token.c_str() || *end != '\0' || !std::isfinite(value)) {
+            if (error != nullptr) {
+                *error = count == 3 ? "has more than 3 numbers" : "'" + token + "' is not a finite number";
+            }
+            return false;
+        }
+        values[count++] = value;
+    }
+    if (count != 3) {
+        if (error != nullptr) {
+            *error = "needs 3 numbers: x y z";
+        }
+        return false;
+    }
+    std::copy(values, values + 3, out);
+    return true;
 }
 
 bool parseClearColor(const std::string &text, float out[4], std::string *error) {
@@ -1576,6 +1677,33 @@ void registerRenderCVars(CVarRegistry &registry) {
                                   return (name.empty() || std::find(names.begin(), names.end(), name) != names.end())
                                              ? std::string()
                                              : "unknown test scene '" + name + "'";
+                              });
+    auto vec3 = [&](const char *name, const char *defaultValue, const char *description) {
+        registry.add<std::string>(name, defaultValue, description, CVAR_NONE, [](const CVarValue &value) -> std::string {
+            float ignored[3];
+            std::string reason;
+            return parseVec3(std::get<std::string>(value), ignored, &reason) ? std::string() : reason;
+        });
+    };
+    vec3("render.camera_position", "0 1 4", "Camera position \"x y z\" in metres for the debug model view (Task 3.3b; read when the player starts)");
+    vec3("render.camera_target", "0 0 0", "Point the camera looks at \"x y z\" for the debug model view (Task 3.3b; read when the player starts)");
+    registry.add<std::string>("render.debug_view", "none", "What meshes show: none (base colour) or normals (Task 3.3b; read when the player starts)",
+                              CVAR_NONE, [](const CVarValue &value) -> std::string {
+                                  DebugView ignored;
+                                  std::string reason;
+                                  return parseDebugView(std::get<std::string>(value), &ignored, &reason) ? std::string() : reason;
+                              });
+    registry.add<bool>("render.model_materials", true,
+                       "Draw the debug model with its cooked materials (colour, texture, alpha mask, double-sided) instead of the debug palette (Task 3.5)");
+    registry.add<std::string>("render.debug_model", "", "GUID of a cooked model to load synchronously and draw (Task 3.3b; read when the player starts)",
+                              CVAR_NONE, [](const CVarValue &value) -> std::string {
+                                  const std::string &text = std::get<std::string>(value);
+                                  return (text.empty() || text.size() == 32) ? std::string() : "a GUID is 32 hex digits";
+                              });
+    registry.add<std::string>("render.debug_texture", "", "GUID of a cooked texture to load and draw over the whole target (Task 3.7; read when the player starts)",
+                              CVAR_NONE, [](const CVarValue &value) -> std::string {
+                                  const std::string &text = std::get<std::string>(value);
+                                  return (text.empty() || text.size() == 32) ? std::string() : "a GUID is 32 hex digits";
                               });
     registry.add<std::string>(
         "render.clear_color", "0.02 0.02 0.04 1", "Colour the target is cleared to: linear \"r g b\" or \"r g b a\", each 0..1 (read when the player creates the renderer)",
