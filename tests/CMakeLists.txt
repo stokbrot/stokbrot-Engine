@@ -19,6 +19,7 @@ add_executable(stok_tests
     core/frame_stats_tests.cpp
     core/handle_tests.cpp
     core/image_tests.cpp
+    core/input_actions_tests.cpp
     core/input_script_tests.cpp
     core/input_tests.cpp
     core/input_trace_tests.cpp

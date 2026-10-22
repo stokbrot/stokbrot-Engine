@@ -323,7 +323,7 @@ Stats: `sim.frames`, `sim.ticks`, `sim.clampedFrames`, `sim.skippedFrames`, `sim
 
 ## Input device layer (`stok/platform/input.hpp`)
 
-The device layer turns keyboard, mouse and gamepad activity into state. (The action layer, "Jump" instead of "Space", is Task 7.1.)
+The device layer turns keyboard, mouse and gamepad activity into state. The action layer on top of it is below.
 
 - **Typed text (Task 6.1).** Characters are not events: with `WindowConfig::textInput` SDL's text input is started and `Window::pollEvents(&input)` appends each
   `SDL_EVENT_TEXT_INPUT` to `InputState::textInput()` (UTF-8; `endFrame()` clears it). Scripts and traces do not carry text. Only text fields read it
@@ -353,6 +353,15 @@ The device layer turns keyboard, mouse and gamepad activity into state. (The act
   `input.eventsApplied`, `input.gamepads`, `input.scriptEventsUnplayed` (events scheduled after the last frame are also warned about).
 - **Traces** (`--input-trace`, `stok/platform/input_trace.hpp`): per rendered frame the keys/mouse/gamepad state, the frame's edges, and one entry per
   tick with the edges that tick consumed (cut off after 200,000 frames, and says so).
+
+## Input actions (`stok/platform/input_actions.hpp`, Task 7.1, decision 046)
+
+- **Config:** JSON, version 1 (full grammar at the top of the header): `contexts` (name, priority, `blocking`, `enabled`) holding `actions` (name, type `button`/`axis1d`/`axis2d`, optional `clamp`, `bindings`). Binding forms: `key`, `mouse`, `gamepad` (buttons); `keys` (1D: negative/positive, 2D: up/down/left/right), `wheel`, `trigger`, `axis`, `stick`, `mouse` motion (axes), each with `scale` and, for 2D, `invert_y`. A bad file is rejected whole; the error names file, context, action and binding index. Action names are unique in a file.
+- **Evaluation:** `ActionState state(map); state.update(input)` once per rendered frame before `InputState::endFrame()`; then `down/pressed/released/value/vec2` by `ActionId` or by name (unknown names read as zero and warn once). Button edges are the raw device edges, so a tap inside one frame gives pressed and released; a second binding going down while the first is held is not a new press. Axis bindings add up; the sum is clamped to -1..1 (2D: length 1, direction kept) unless `"clamp": false` (mouse look). Gamepad bindings use the pad with the largest reading, after the radial dead zone.
+- **Contexts:** walked from the highest priority down (stable for equal priorities); an enabled `blocking` context hides every lower one (its actions read as zero, a held button gets a `released`). `setContextEnabled(name, bool)` re-evaluates which actions are active at once; the next `update()` shows the effect. A press made while a context hides an action does not count as pressed when the context closes.
+- **Per tick:** `tickPressed/tickReleased(action, TickInput)` map the edges of `InputState::consumeForTick()` onto button actions with the contexts enabled now.
+- **Observability:** log category `input.actions`, Tracy zones `ActionMap::parse/load`, `ActionState::update`, `ActionState::stats()` (`updates`, `buttonPresses`, `activeBindings`, `blockedActions`, `contextChanges`); not yet written to the player stats because nothing in the player uses actions yet.
+- **Tests:** `Actions: ...` (13, `tests/core/input_actions_tests.cpp`) play input scripts frame by frame through `InputState` and check the actions each frame. Not done: runtime rebinding and saving overrides, chords, hold/double-tap triggers.
 
 ## GPU device (`stok/gpu/gpu_device.hpp`)
 

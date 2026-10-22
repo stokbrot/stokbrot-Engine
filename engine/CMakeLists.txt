@@ -48,6 +48,7 @@ add_library(stok_engine STATIC
     src/gpu/gpu_upload.cpp
     src/gpu/vma_impl.cpp
     src/platform/input.cpp
+    src/platform/input_actions.cpp
     src/platform/input_script.cpp
     src/platform/input_trace.cpp
     src/platform/sdl_input.cpp
