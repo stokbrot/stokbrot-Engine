@@ -216,9 +216,8 @@ std::unique_ptr<NavMesh> NavMesh::build(std::span<const float> vertices, std::sp
     const auto step = [&](bool ok, const char *what) -> bool {
         if (!ok) {
             std::string message = std::string("navigation mesh build failed in ") + what;
-            for (const std::string &problem : log.problems) {
-                message += ": " + problem;
-                break;
+            if (!log.problems.empty()) {
+                message += ": " + log.problems.front(); // the first problem Recast logged says the most
             }
             fail(error, message);
         }

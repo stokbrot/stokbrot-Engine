@@ -1,0 +1,156 @@
+#pragma once
+
+#include "stok/core/export.hpp"
+#include "stok/core/project.hpp"
+#include "stok/platform/dynamic_library.hpp"
+#include "stok/scene/reflection.hpp"
+#include "stok/scene/world.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// Game modules (Task 8.2, decision 061): game code in its own shared library, built against the public headers only. The engine owns all
+// state (the World, the TypeRegistry, assets, physics); a module owns code: it registers components (reflection) and systems and nothing else.
+//
+//   // projects/mygame/code/module.cpp
+//   static void registerTypes(stok::TypeRegistry &types) { types.registerComponent<Health>("mygame.Health").field(...); }
+//   static void registerSystems(stok::SystemRegistrar &systems) { systems.add(stok::Stage::PostSimulation, "regen", [](stok::World &w, const stok::StageContext &c) { ... }); }
+//   STOK_DEFINE_GAME_MODULE("mygame", registerTypes, registerSystems, nullptr)
+//
+// The project file names it: "settings": { "gameModule": "mygame" } -> mygame.dll next to the player / editor executable. The player and the
+// editor open it at startup, check it against the engine (below), then call registerTypes and registerSystems. A module that does not match
+// is refused with a message and the program carries on without it. Rules for modules: the same compiler and dynamic C++ runtime as the engine
+// (a debug module does not load into a release engine), only public headers, no raw engine pointers kept across frames (use handles).
+
+namespace stok {
+
+// Bumped when GameModuleApi or the meaning of its functions changes.
+inline constexpr uint32_t GAME_MODULE_API_VERSION = 1;
+
+// What kind of binary this is, as far as mixing with the engine matters: debug and release runtimes, and AddressSanitizer, have different STL
+// layouts and heaps. Computed in the header, so a module records how IT was built.
+#if defined(__SANITIZE_ADDRESS__)
+#define STOK_MODULE_ASAN_SUFFIX "+asan"
+#else
+#define STOK_MODULE_ASAN_SUFFIX ""
+#endif
+#if defined(_DEBUG)
+#define STOK_MODULE_BUILD_CONFIG "debug" STOK_MODULE_ASAN_SUFFIX
+#else
+#define STOK_MODULE_BUILD_CONFIG "release" STOK_MODULE_ASAN_SUFFIX
+#endif
+
+#ifndef STOK_ENGINE_VERSION
+#error "STOK_ENGINE_VERSION is defined by CMake for every target that links stok::engine"
+#endif
+
+// Registers systems of one module, so they are named after it ("mygame.regen") and can be found again (hot reload, Task 8.3).
+class STOK_API SystemRegistrar {
+  public:
+    SystemRegistrar(World &world, std::string moduleName);
+
+    // Like World::addSystem; the name is prefixed with the module's. False (and nothing added) for a duplicate name.
+    bool add(Stage stage, std::string_view name, SystemFunction function);
+
+    const std::string &moduleName() const { return moduleName_; }
+    const std::vector<std::pair<Stage, std::string>> &added() const { return added_; } // stage and full name
+    size_t refused() const { return refused_; }                                      // add() calls that were refused
+
+  private:
+    World &world_;
+    std::string moduleName_;
+    std::vector<std::pair<Stage, std::string>> added_;
+    size_t refused_ = 0;
+};
+
+// The table a module hands to the engine. Plain function pointers and C strings only: it is read before anything else is trusted.
+struct GameModuleApi {
+    uint32_t structSize;               // sizeof(GameModuleApi) as the module was built (the engine refuses a smaller one)
+    uint32_t apiVersion;               // GAME_MODULE_API_VERSION the module was built with
+    const char *name;                  // "fps_game": prefix of the module's systems
+    const char *engineVersion;         // STOK_ENGINE_VERSION the module was built against
+    const char *buildConfig;           // STOK_MODULE_BUILD_CONFIG
+    void (*registerTypes)(TypeRegistry &);   // components and other reflected types; may be null
+    void (*registerSystems)(SystemRegistrar &); // systems into the stage schedule; may be null
+    void (*onShutdown)();              // before the program (or, with hot reload, the library) goes away; may be null
+};
+
+#define STOK_GAME_MODULE_ENTRY_NAME "stokGetGameModule"
+
+#if defined(_WIN32)
+#define STOK_GAME_MODULE_EXPORT extern "C" __declspec(dllexport)
+#else
+#define STOK_GAME_MODULE_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+// Defines the one exported entry point of a module. Use exactly once in a module's .cpp.
+#define STOK_DEFINE_GAME_MODULE(NAME, REGISTER_TYPES, REGISTER_SYSTEMS, ON_SHUTDOWN)                                                        \
+    STOK_GAME_MODULE_EXPORT const ::stok::GameModuleApi *stokGetGameModule() {                                                              \
+        static const ::stok::GameModuleApi api{sizeof(::stok::GameModuleApi), ::stok::GAME_MODULE_API_VERSION, NAME, STOK_ENGINE_VERSION,   \
+                                               STOK_MODULE_BUILD_CONFIG, REGISTER_TYPES, REGISTER_SYSTEMS, ON_SHUTDOWN};                    \
+        return &api;                                                                                                                         \
+    }
+
+// Engine side -------------------------------------------------------------------------------------------------------------------------
+
+// The build flavour the ENGINE was built as (what a module's `buildConfig` must equal).
+STOK_API const char *engineBuildConfig();
+
+// Checks a module's table against this engine: the struct is big enough, the API version is the engine's, the engine versions are compatible
+// (while 0.x: major.minor equal, as for projects), the build configs are equal, a name is given. False and a message that says what differs.
+STOK_API bool validateGameModuleApi(const GameModuleApi &api, std::string *error);
+
+// One opened module. open() loads the library and validates it; nothing is registered until registerTypes / registerSystems.
+class STOK_API GameModule {
+  public:
+    ~GameModule();
+    GameModule(const GameModule &) = delete;
+    GameModule &operator=(const GameModule &) = delete;
+
+    // nullptr and a message (naming the file) if the library cannot be loaded, has no entry point, or does not match the engine.
+    static std::unique_ptr<GameModule> open(const std::filesystem::path &file, std::string *error);
+
+    const std::string &name() const { return name_; }
+    const std::filesystem::path &path() const { return library_.path(); }
+    const GameModuleApi &api() const { return *api_; }
+
+    // Calls the module's registration. registerTypes is false (with a message) when the registry refused something the module added.
+    bool registerTypes(TypeRegistry &types, std::string *error);
+    // Adds the module's systems to `world` (before the first tick). False when a system name was refused.
+    bool registerSystems(World &world, std::string *error);
+
+    size_t componentCount() const { return componentCount_; }
+    size_t systemCount() const { return systems_.size(); }
+    const std::vector<std::pair<Stage, std::string>> &systems() const { return systems_; }
+
+    // Calls onShutdown once. Destroying a GameModule never unloads the library (systems and component functions in the World still point into
+    // it): it stays in the process until exit. Hot reload (Task 8.3) removes those first and then calls unload().
+    void shutdown();
+
+    void publishStats(FrameStats &out) const; // game.module.loaded, .components, .systems
+
+  private:
+    GameModule() = default;
+
+    DynamicLibrary library_;
+    const GameModuleApi *api_ = nullptr;
+    std::string name_;
+    size_t componentCount_ = 0;
+    std::vector<std::pair<Stage, std::string>> systems_;
+    bool shutDown_ = false;
+};
+
+// The module a project asks for: settings.gameModule "fps_game" -> <directory>/fps_game.dll (.so), searched in `directories` in order (the
+// executable's folder first). Empty path if the project names none; the first directory's candidate (which will fail to open, with a message
+// naming it) if none of them has the file.
+STOK_API std::filesystem::path findGameModuleFile(const Project &project, const std::vector<std::filesystem::path> &directories);
+
+// Counters over the whole run: game.module.opened, game.module.refused.
+STOK_API void publishGameModuleStats(FrameStats &out);
+
+} // namespace stok

@@ -33,6 +33,7 @@ ALLOWED = {
     "nav": {"core", "nav"},
     "anim": {"core", "anim"},
     "script": {"core", "script"},
+    "game": {"core", "platform", "scene", "game"},  # game modules: loader, system registrar, the module API (decision 061)
 }
 
 # Vulkan stays inside the engine (decision 013/016): no public header and no client file includes these, and the way

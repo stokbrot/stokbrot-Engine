@@ -302,5 +302,17 @@ with tempfile.TemporaryDirectory() as tmp:
     c = counters(stats)
     check("the click on the sky picks nothing", skied.returncode == EXIT_OK and c.get("editor.pick.requests") == 1 and c.get("editor.pick.hits") == 0 and c.get("editor.selection") == 0, str(c))
 
+    # Task 8.2: a project that names a game module (fps_game.dll next to the editor) loads it, and its component is known to the scene
+    module_dir = projects / "ModuleProject"
+    shutil.copytree(projects / "CubeProject", module_dir, ignore=shutil.ignore_patterns(".cache"))
+    (module_dir / "CubeProject.stokproj").rename(module_dir / "ModuleProject.stokproj")
+    module_settings = json.loads((module_dir / "ModuleProject.stokproj").read_text(encoding="utf-8"))
+    module_settings.setdefault("settings", {})["gameModule"] = "fps_game"
+    (module_dir / "ModuleProject.stokproj").write_text(json.dumps(module_settings), encoding="utf-8")
+    with_module = run(*common, "--project", str(module_dir / "ModuleProject.stokproj"), "--frames", "4")
+    c = counters(stats)
+    check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
+          and c.get("game.module.components") == 1 and c.get("game.module.systems") == 1 and c.get("game.module.refused") == 0, str(c))
+
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

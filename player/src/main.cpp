@@ -18,6 +18,7 @@
 #include "stok/asset/asset_watcher.hpp"
 #include "stok/asset/model_loader.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/game/game_module.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
@@ -169,6 +170,7 @@ int main(int argc, char **argv) {
     stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
     std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
+    std::unique_ptr<stok::GameModule> gameModule;   // the project's game module (Task 8.2); null without one or when it was refused
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -219,6 +221,10 @@ int main(int argc, char **argv) {
         if (typeRegistry) {
             typeRegistry->publishStats(stats);
         }
+        if (gameModule) {
+            gameModule->publishStats(stats);
+        }
+        stok::publishGameModuleStats(stats);
         if (useGpu) {
             if (assets) {
                 const stok::AssetManagerStats assetStats = assets->stats();
@@ -339,6 +345,23 @@ int main(int argc, char **argv) {
         std::printf("stok_player: project: %s (engine %s, start scene %s)\n", project->name().c_str(),
                     project->engineVersion().c_str(), project->startScene().c_str());
         stats.setRunValue("project", project->name());
+
+        // Task 8.2: the game module the project names. Its components go into the registry scene files are read with, its systems into the
+        // world before the first tick. A module that is missing or does not match is a logged error; the player carries on without it.
+        const fs::path moduleFile = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+        if (!moduleFile.empty()) {
+            std::string moduleError;
+            gameModule = stok::GameModule::open(moduleFile, &moduleError);
+            if (gameModule) {
+                typeRegistry.emplace();
+                stok::registerBuiltinComponents(*typeRegistry);
+                if (!gameModule->registerTypes(*typeRegistry, &moduleError) || !gameModule->registerSystems(world, &moduleError)) {
+                    STOK_LOG_ERROR(Player, "game module: {}", moduleError);
+                }
+                std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n", gameModule->name().c_str(),
+                            gameModule->componentCount(), gameModule->systemCount());
+            }
+        }
     }
 
     // Mount the four schemes. A failed mount is a warning; whatever needs it fails later with a clear message.

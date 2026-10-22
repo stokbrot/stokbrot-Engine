@@ -63,7 +63,7 @@ struct FieldInfo {
     std::function<bool(void *component, const FieldValue &value, std::string *error)> set;
 };
 
-struct ComponentInfo {
+struct STOK_API ComponentInfo {
     std::string name;
     std::vector<FieldInfo> fields;
     bool isTag = false; // no data (Static)

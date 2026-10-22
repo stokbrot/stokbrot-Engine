@@ -2,6 +2,15 @@ find_package(doctest CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED) # tests parse the JSON files the engine writes
 find_package(SDL3 CONFIG REQUIRED)          # window tests push synthetic SDL events
 
+# a second DLL against the public headers only, standing in for a game module (Task 8.1, decision 060)
+if(STOK_SHARED_ENGINE)
+    add_library(stok_probe_module SHARED shared_engine/probe_module.cpp)
+    target_include_directories(stok_probe_module PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_compile_definitions(stok_probe_module PRIVATE PROBE_MODULE_BUILD=1)
+    target_link_libraries(stok_probe_module PUBLIC stok::engine)
+    stok_target_defaults(stok_probe_module)
+endif()
+
 add_executable(stok_tests
     main.cpp
     support/alloc_counter.cpp
@@ -83,6 +92,15 @@ add_executable(stok_tests
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/editor/src)
 target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
+if(STOK_SHARED_ENGINE)
+    target_sources(stok_tests PRIVATE core/shared_engine_tests.cpp)
+    target_link_libraries(stok_tests PRIVATE stok_probe_module)
+    # game modules (Task 8.2): the real fps_game module and a DLL that is no module
+    target_sources(stok_tests PRIVATE game/game_module_tests.cpp)
+    add_dependencies(stok_tests fps_game)
+    target_compile_definitions(stok_tests PRIVATE STOK_TEST_FPS_GAME_MODULE="$<TARGET_FILE:fps_game>"
+                                                  STOK_TEST_NOT_A_MODULE="$<TARGET_FILE:stok_probe_module>")
+endif()
 # the committed glTF test models (tools/make_test_models.py) the importer tests read
 target_compile_definitions(stok_tests PRIVATE STOK_TEST_ASSETS_DIR="${CMAKE_SOURCE_DIR}/test_assets")
 # the engine shaders and assets the renderer tests load through engine://
@@ -119,6 +137,14 @@ add_test(NAME player_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_smoke.py
             $<TARGET_FILE:stok_player>)
 set_tests_properties(player_smoke PROPERTIES LABELS fast)
+
+# end-to-end: the player opens the project's game module (Task 8.2); a missing module or a library that is none is refused and the run goes on
+if(STOK_SHARED_ENGINE)
+    add_test(NAME game_module_smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/game_module_smoke.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> $<TARGET_FILE:stok_probe_module>)
+    set_tests_properties(game_module_smoke PROPERTIES LABELS fast TIMEOUT 120)
+endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)
 add_test(NAME cooker_scan

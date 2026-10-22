@@ -60,7 +60,7 @@ class STOK_API Skeleton {
 };
 
 // Per joint weight 0..1: how much of a layer reaches each joint.
-struct AnimationMask {
+struct STOK_API AnimationMask {
     std::vector<float> weights;
 
     static AnimationMask all(const Skeleton &skeleton, float weight = 1.0f);

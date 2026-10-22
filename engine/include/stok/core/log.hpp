@@ -85,7 +85,10 @@ STOK_API LogCounts logCounts(); // lines written since startup, for the stats fi
 
 } // namespace stok
 
+// A category defined in the same binary that declares it (a game module's own); the engine's own categories use the _ENGINE form so they are
+// imported from the engine DLL (Task 8.1).
 #define STOK_DECLARE_LOG_CATEGORY(Name) extern ::stok::LogCategory stokLogCategory##Name;
+#define STOK_DECLARE_ENGINE_LOG_CATEGORY(Name) extern STOK_API ::stok::LogCategory stokLogCategory##Name;
 #define STOK_DEFINE_LOG_CATEGORY(Name, text) ::stok::LogCategory stokLogCategory##Name(text);
 
 #define STOK_LOG(Name, level, ...)                                                                 \
@@ -104,5 +107,5 @@ STOK_API LogCounts logCounts(); // lines written since startup, for the stats fi
 #define STOK_LOG_CRITICAL(Name, ...) STOK_LOG(Name, ::stok::LogLevel::Critical, __VA_ARGS__)
 
 // Built-in categories.
-STOK_DECLARE_LOG_CATEGORY(Core)   // "core": engine core services
-STOK_DECLARE_LOG_CATEGORY(Assert) // "assert": failed STOK_ASSERT / STOK_VERIFY
+STOK_DECLARE_ENGINE_LOG_CATEGORY(Core)   // "core": engine core services
+STOK_DECLARE_ENGINE_LOG_CATEGORY(Assert) // "assert": failed STOK_ASSERT / STOK_VERIFY

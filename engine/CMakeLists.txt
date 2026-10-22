@@ -13,7 +13,12 @@ find_package(xxHash CONFIG REQUIRED)          # asset content hashes (src/asset,
 find_package(RecastNavigation CONFIG REQUIRED) # navmesh build and queries (src/nav, Task 7.10, decision 057); private
 find_package(Jolt CONFIG REQUIRED)            # the physics world (src/physics, Task 7.3, decision 048); private: no public header includes Jolt
 
-add_library(stok_engine STATIC
+if(STOK_SHARED_ENGINE)
+    set(STOK_ENGINE_LIBRARY_TYPE SHARED)
+else()
+    set(STOK_ENGINE_LIBRARY_TYPE STATIC)
+endif()
+add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/asset/asset_database.cpp
     src/asset/asset_manager.cpp
     src/asset/asset_watcher.cpp
@@ -26,6 +31,7 @@ add_library(stok_engine STATIC
     src/asset/model_loader.cpp
     src/asset/texture_asset.cpp
     src/asset/texture_loader.cpp
+    src/core/alloc_hook.cpp
     src/core/assert.cpp
     src/core/core_cvars.cpp
     src/core/crash.cpp
@@ -49,6 +55,7 @@ add_library(stok_engine STATIC
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp
+    src/game/game_module.cpp
     src/gpu/gpu_compute.cpp
     src/gpu/gpu_device.cpp
     src/gpu/gpu_frames.cpp
@@ -60,6 +67,7 @@ add_library(stok_engine STATIC
     src/gpu/vma_impl.cpp
     src/physics/physics_world.cpp
     src/platform/audio_output.cpp
+    src/platform/dynamic_library.cpp
     src/platform/input.cpp
     src/platform/input_actions.cpp
     src/platform/input_script.cpp
@@ -114,6 +122,20 @@ if(STOK_TRACY)
     target_link_libraries(stok_engine PUBLIC Tracy::TracyClient)
     target_compile_definitions(stok_engine PUBLIC STOK_TRACY=1)
 endif()
+
+# Shared library (Task 8.1, decision 060): STOK_API means dllexport inside the engine and dllimport everywhere else.
+if(STOK_SHARED_ENGINE)
+    target_compile_definitions(stok_engine PUBLIC STOK_SHARED=1)
+    target_compile_definitions(stok_engine PRIVATE STOK_ENGINE_BUILD=1)
+endif()
+
+# Only in the DLL: in a static engine the test executable's replacement already sees every allocation.
+if(STOK_SHARED_ENGINE AND STOK_COUNT_ALLOCATIONS)
+    target_compile_definitions(stok_engine PRIVATE STOK_COUNT_ALLOCATIONS_IN_ENGINE=1)
+endif()
+
+# The engine version a game module records at build time (stok/game/game_module.hpp): every target that links the engine gets it.
+target_compile_definitions(stok_engine PUBLIC STOK_ENGINE_VERSION="${PROJECT_VERSION}")
 
 target_compile_definitions(stok_engine PRIVATE
     STOK_VERSION_STRING="${PROJECT_VERSION}")

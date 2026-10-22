@@ -3,6 +3,7 @@
   "engineVersion": "0.2.0",
   "startScene": "scenes/main_menu.scene",
   "settings": {
-    "fixedTickRate": 60
+    "fixedTickRate": 60,
+    "gameModule": "fps_game"
   }
 }

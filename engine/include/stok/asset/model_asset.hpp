@@ -107,7 +107,7 @@ static_assert(sizeof(ModelBounds) == 40 && sizeof(ModelLod) == 16 && sizeof(Mode
                   && sizeof(ModelInstance) == 80,
               "these structs are written to disk as they are");
 
-struct ModelData {
+struct STOK_API ModelData {
     std::vector<ModelVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<ModelMesh> meshes;

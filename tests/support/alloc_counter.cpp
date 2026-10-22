@@ -1,5 +1,7 @@
 #include "support/alloc_counter.hpp"
 
+#include "stok/core/memory.hpp"
+
 #include <cstdlib>
 #include <new>
 
@@ -44,7 +46,7 @@ void freeAligned(void *memory) {
 } // namespace
 
 namespace stok::test {
-int64_t threadAllocationCount() { return t_allocations; }
+int64_t threadAllocationCount() { return t_allocations + stok::engineThreadAllocationCount(); }
 } // namespace stok::test
 
 // Every form of global operator new/delete, so no allocation can bypass the counter.

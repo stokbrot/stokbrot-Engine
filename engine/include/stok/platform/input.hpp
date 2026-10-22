@@ -117,7 +117,7 @@ struct StickValue {
 };
 
 // The edges since the previous consumeForTick().
-struct TickInput {
+struct STOK_API TickInput {
     std::bitset<KEY_COUNT> keysPressed, keysReleased;
     std::bitset<MOUSE_BUTTON_COUNT> mousePressed, mouseReleased;
     std::array<std::bitset<GAMEPAD_BUTTON_COUNT>, MAX_GAMEPADS> gamepadPressed, gamepadReleased;

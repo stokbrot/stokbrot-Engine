@@ -5,7 +5,8 @@ function(stok_target_defaults target)
             /W4 /WX            # warnings are errors in our own code
             /permissive-       # standard conformance
             /Zc:__cplusplus    # report the real C++ version in __cplusplus
-            /utf-8)
+            /utf-8
+            /wd4251 /wd4275)   # STL members in exported classes: engine, player and modules share one compiler and CRT (decision 060)
     else()
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
     endif()

@@ -51,7 +51,7 @@ struct DuplicateGuid {
 };
 
 // The result of one scan. Lists are sorted by path so two scans of the same tree compare equal.
-struct ScanReport {
+struct STOK_API ScanReport {
     std::string root;
     bool fix = false;
     std::vector<AssetRecord> assets;           // valid, unique GUIDs only

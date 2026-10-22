@@ -17,6 +17,7 @@
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/game/game_module.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/platform/input_script.hpp"
@@ -174,6 +175,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<stok::GpuDevice> gpu;
     std::unique_ptr<stok::Renderer> renderer; // destroyed before the device
     std::unique_ptr<EditorScene> scene; // the open project's start scene; destroyed before the renderer
+    std::unique_ptr<stok::GameModule> gameModule; // Task 8.2: the open project's module; one per process, a library is never unloaded
     EditorCamera editorCamera;
     stok::RenderLight defaultSun = {.type = stok::LightType::Directional, .direction = {0.35f, -0.55f, -0.75f}, .intensity = 3.0f}; // a scene with no light
     const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory();
@@ -199,6 +201,10 @@ int main(int argc, char **argv) {
         editorCamera.publishStats(stats);
         console.publishStats(stats);
         projectSettings.publishStats(stats);
+        if (gameModule) {
+            gameModule->publishStats(stats);
+        }
+        stok::publishGameModuleStats(stats);
         if (scene) {
             scene->publishStats(stats);
         }
@@ -270,6 +276,17 @@ int main(int argc, char **argv) {
         }
         scene = std::make_unique<EditorScene>(*renderer, vfs);
         std::string error;
+        // the project's game module: its components must be known before the scene file is read. A module that is missing or does not match is
+        // a logged error; the project opens without it.
+        const fs::path moduleFile = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+        if (!moduleFile.empty()) {
+            if (!gameModule || gameModule->path() != moduleFile) {
+                gameModule = stok::GameModule::open(moduleFile, &error);
+            }
+            if (gameModule && !scene->useGameModule(*gameModule, &error)) {
+                STOK_LOG_ERROR(Editor, "game module: {}", error);
+            }
+        }
         const fs::path file = project->rootDirectory() / project->startScene();
         if (!scene->load(file, &error)) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);

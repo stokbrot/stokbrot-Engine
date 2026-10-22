@@ -10,7 +10,7 @@
    projects may include ONLY public headers.
 6. Dependency direction: core -> platform -> gpu -> render -> asset; scene/physics/audio/anim/script
    depend on core only; `runtime` is the only glue that may include scene together with render/asset
-   (decision 026). The renderer never includes scene/ECS headers.
+   (decision 026). The renderer never includes scene/ECS headers. `game` (module host, decision 061) may include core, platform and scene.
 7. Library versions are pinned in vcpkg.json. Before using a library API, read its header
    or docs in the installed version. Do not write API calls from memory.
 8. Unsure about a design decision that is hard to reverse? Stop and ask. Otherwise decide,

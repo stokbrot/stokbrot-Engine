@@ -42,7 +42,7 @@ struct NavMeshConfig {
 };
 
 // Level geometry as an indexed triangle list. `addBox` appends the 12 triangles of an axis-aligned box with outward normals (floors, walls, stairs).
-struct NavGeometry {
+struct STOK_API NavGeometry {
     std::vector<float> vertices;    // x y z per vertex
     std::vector<uint32_t> indices;  // three per triangle
     uint32_t addVertex(const glm::vec3 &position);

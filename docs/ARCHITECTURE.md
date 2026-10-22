@@ -34,9 +34,10 @@ Not there yet (created by their tasks): `.cache/`, modules other than `core`, `p
 
 | Target | Kind | Links | Notes |
 |---|---|---|---|
-| `stok_engine` (`stok::engine`) | static library | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap, VMA, stb, xxHash (PRIVATE); GLM (PUBLIC: `glm::mat4` is in `camera.hpp`); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. Becomes a shared library in Task 8.4 (`STOK_API` is already on every public symbol). |
+| `stok_engine` (`stok::engine`) | shared library (DLL; static with `-DSTOK_SHARED_ENGINE=OFF`, decision 060) | nlohmann_json, spdlog, enkiTS, SDL3, volk, vk-bootstrap, VMA, stb, xxHash (PRIVATE); GLM (PUBLIC: `glm::mat4` is in `camera.hpp`); Tracy client (PUBLIC, only if `STOK_TRACY`) | `include/` is the only PUBLIC include dir; `src/` is PRIVATE. `STOK_API` is dllexport inside the engine and dllimport outside (Task 8.1); `stok_probe_module` (tests) is a second DLL that proves the state is shared. Dear ImGui is a DLL too (vcpkg overlay port `vcpkg-overlay/imgui`), so there is one ImGui context per process. |
 | `stok_player` | executable | `stok::engine` | depends on `stok_shaders` |
 | `stok_editor` | executable | `stok::engine` (and through it Dear ImGui with docking) | depends on `stok_shaders`, `stok_engine_assets`, `stok_templates` |
+| `fps_game` | module (DLL) | `fps_game_components`, `stok::engine` | the game module (Task 8.2, decision 061): loaded by the player and the editor, lands in `build/<preset>/bin` |
 | `stok_cooker` | executable | `stok::engine` | importer libraries (fastgltf, meshoptimizer, DirectXTex) will link here and nowhere else (decision 023) |
 | `stok_tests` | executable | `stok::engine`, doctest, nlohmann_json | one ctest entry per test case |
 | `stok_shaders` | custom target (ALL) | | compiles `shaders/*.slang` |
@@ -698,6 +699,10 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - `NavCrowd::create(mesh, config)`, `addAgent` / `removeAgent` (generation-checked `NavAgentId`), `setPosition` (the real position, every tick), `setTarget` (finds the path now, returns its `NavPathStatus`), `stop`, `update(dt)`, `desiredVelocity` (horizontal m/s for `PhysicsCharacterInput::velocity`), `state` (`Idle Moving Arrived Unreachable Stuck OffMesh`), `path`. The crowd steers only; the character controller moves the body.
 - Observability: log category `nav`, Tracy zones `NavCrowd::create/update`, stats `navcrowd.agents/updates/agentSteps/repaths/arrivals/unreachable/stuck`.
 - Tests: `Crowd: ...` (10 cases in `tests/nav/nav_crowd_tests.cpp`, a physics world and a navmesh from the same boxes: wall gap, unreachable cage, off mesh, two agents passing, a group at one point, retarget and repath, stuck, determinism, ids, stats).
+
+## Game modules (`stok/game/game_module.hpp`, `stok/platform/dynamic_library.hpp`, Task 8.2, decision 061)
+
+Game code lives in a DLL that exports `stokGetGameModule()` (`STOK_DEFINE_GAME_MODULE`), a table with API version, engine version, build config and the callbacks `registerTypes`, `registerSystems`, `onShutdown`. The project names it in `settings.gameModule` (`fps_game` -> `fps_game.dll` next to the executable). `GameModule::open` loads the library and refuses (log category `game`, `game.module.refused`, a message naming the file) a missing file, a library without the entry point, another API version or struct size, an incompatible engine version (0.x: major.minor equal) and a different build config (debug/release, +asan). The player opens it right after the project (types into the registry scene files are read with, systems into the World before the first tick); the editor does the same per opened project (`EditorScene::useGameModule`, systems run during Play). A refused module never stops the program. Systems are named `<module>.<name>` (`fps_game.clamp_health`). A library is never unloaded in 8.2 (the World holds code pointers into it); hot reload is Task 8.3. Stats: `game.module.loaded/.components/.systems/.opened/.refused`. Tests: `GameModule: ...` (5 doctests, validation and the real fps_game module), `game_module_smoke` (player end to end: a scene with over-max health is clamped by the module's system; missing module and non-module library are refused), `editor_smoke` (the editor loads the module).
 
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 

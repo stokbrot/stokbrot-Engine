@@ -7,6 +7,7 @@
 
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/frame_clock.hpp"
+#include "stok/game/game_module.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/scene/reflection.hpp"
@@ -36,6 +37,10 @@ class EditorScene {
   public:
     // `renderer` and `vfs` must outlive the scene.
     EditorScene(Renderer &renderer, Vfs &vfs);
+
+    // Task 8.2: registers a game module's components (so scene files with them load) and systems (they run during Play). Call before load().
+    // False and a message if the registry or the schedule refused something. The module must outlive the scene.
+    bool useGameModule(GameModule &module, std::string *error);
 
     // Loads a .scene file into the (empty) world and the models it names; false and a message if the file cannot be read (the world stays empty).
     bool load(const std::filesystem::path &sceneFile, std::string *error);

@@ -11,6 +11,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(STOK_ASAN "Build own targets with AddressSanitizer" OFF)
 option(STOK_TRACY "Link the Tracy profiler client (STOK_PROFILE_ZONE becomes real)" ON)
+option(STOK_SHARED_ENGINE "Build stok_engine as a shared library (game modules need one copy of the engine state)" ON)
+option(STOK_COUNT_ALLOCATIONS "The engine replaces operator new to count allocations per thread (tests: zero-allocation checks of engine code)" ON)
 option(STOK_BUILD_SAMPLES "Build samples/ (hello_triangle)" ON)
 
 include(cmake/StokTargetDefaults.cmake)

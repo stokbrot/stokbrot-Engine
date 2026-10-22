@@ -26,6 +26,11 @@ enum class MemoryTag : int { Core, Platform, Render, Physics, Audio, Assets, Scr
 inline constexpr int MEMORY_TAG_COUNT = static_cast<int>(MemoryTag::Count_);
 STOK_API const char *memoryTagName(MemoryTag tag); // "core", "render", ...
 
+// Test hook: heap allocations (global operator new) made by the calling thread INSIDE the engine library, when the engine replaces
+// operator new for itself (CMake STOK_COUNT_ALLOCATIONS, decision 060). The count of the program using the engine is separate; a test adds both.
+STOK_API int64_t engineThreadAllocationCount();
+STOK_API bool engineCountsAllocations(); // false: the engine's operator new is the standard one (the count above stays 0)
+
 struct MemoryTagStats {
     int64_t currentBytes = 0;
     int64_t peakBytes = 0;       // highest currentBytes seen

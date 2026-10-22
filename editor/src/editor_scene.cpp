@@ -18,6 +18,10 @@ EditorScene::EditorScene(Renderer &renderer, Vfs &vfs) : assets_(renderer, vfs),
     tools_.setPlayControls({[this] { return static_cast<int>(playState_); }, [this] { play(); }, [this] { pause(); }, [this] { stop(); }});
 }
 
+bool EditorScene::useGameModule(GameModule &module, std::string *error) {
+    return module.registerTypes(types_, error) && module.registerSystems(world_, error);
+}
+
 bool EditorScene::load(const std::filesystem::path &sceneFile, std::string *error) {
     STOK_PROFILE_ZONE("editor scene load");
     if (!loadSceneFromFile(world_, types_, sceneFile, {}, nullptr, error)) {

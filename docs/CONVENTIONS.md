@@ -57,6 +57,9 @@ Formatting is `.clang-format` (4 spaces, 100 columns); do not hand-format around
 
 - Public API: `engine/include/stok/<module>/`, included as `#include "stok/core/project.hpp"`. Everything the
   editor, player, cooker, tests and game modules may use goes here, and every public class or function carries `STOK_API`.
+  The engine is a DLL (decision 060): a struct with out-of-line member functions needs `struct STOK_API Name` (a link error "unresolved external" in a
+  test or module means it is missing), and engine log categories are declared with `STOK_DECLARE_ENGINE_LOG_CATEGORY`. Identity of a type across
+  binaries is its name (hash or `typeid`), never a counter (`entt::type_index`).
 - Private code: `engine/src/<module>/`, mirroring the public layout. Never included from outside the engine.
 - Modules and their allowed dependencies (CLAUDE.md rule 6) are enforced by `tools/check_deps.py`; the table lives
   in that script. Adding a module means adding it there.
