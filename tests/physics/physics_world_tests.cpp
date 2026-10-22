@@ -1,0 +1,370 @@
+// The physics world (Task 7.3): scenario tests with numeric assertions. No GPU, no window.
+#include "stok/core/debug_draw.hpp"
+#include "stok/core/frame_stats.hpp"
+#include "stok/physics/physics_world.hpp"
+
+#include <doctest/doctest.h>
+
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace stok;
+
+constexpr float DT = 1.0f / 60.0f;
+
+std::unique_ptr<PhysicsWorld> makeWorld(PhysicsConfig config = {}) {
+    std::string error;
+    auto world = PhysicsWorld::create(config, &error);
+    REQUIRE_MESSAGE(world != nullptr, error);
+    return world;
+}
+
+PhysicsBodyId make(PhysicsWorld &world, const PhysicsBodyDesc &desc) {
+    std::string error;
+    const PhysicsBodyId id = world.createBody(desc, &error);
+    REQUIRE_MESSAGE(id.valid(), error);
+    return id;
+}
+
+// a big static floor whose top face is at y = 0
+PhysicsBodyId makeFloor(PhysicsWorld &world) {
+    PhysicsBodyDesc floor;
+    floor.type = PhysicsBodyType::Static;
+    floor.shape = PhysicsShapeDesc::box({50.0f, 0.5f, 50.0f});
+    floor.position = {0.0f, -0.5f, 0.0f};
+    return make(world, floor);
+}
+
+PhysicsBodyDesc box(const glm::vec3 &position, float half = 0.5f) {
+    PhysicsBodyDesc desc;
+    desc.shape = PhysicsShapeDesc::box(glm::vec3(half));
+    desc.position = position;
+    return desc;
+}
+
+void run(PhysicsWorld &world, float seconds) {
+    const int steps = static_cast<int>(std::lround(seconds / DT));
+    for (int i = 0; i < steps; ++i) {
+        REQUIRE(world.step(DT));
+    }
+}
+
+// the scenario of the determinism test: a floor, a tower of three boxes and a sphere rolling into it
+std::vector<float> scenario() {
+    auto world = makeWorld();
+    makeFloor(*world);
+    std::vector<PhysicsBodyId> ids;
+    for (int i = 0; i < 3; ++i) {
+        ids.push_back(make(*world, box({0.0f, 0.5f + static_cast<float>(i) * 1.01f, 0.0f})));
+    }
+    PhysicsBodyDesc ball;
+    ball.shape = PhysicsShapeDesc::sphere(0.4f);
+    ball.position = {-4.0f, 0.4f, 0.1f};
+    ball.linearVelocity = {5.0f, 0.0f, 0.0f};
+    ids.push_back(make(*world, ball));
+    run(*world, 4.0f);
+    std::vector<float> out;
+    for (const PhysicsBodyId id : ids) {
+        const glm::vec3 p = world->position(id);
+        const glm::quat q = world->rotation(id);
+        out.insert(out.end(), {p.x, p.y, p.z, q.x, q.y, q.z, q.w});
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("Physics: a box dropped on the floor comes to rest on its surface") {
+    auto world = makeWorld();
+    makeFloor(*world);
+    const PhysicsBodyId dropped = make(*world, box({0.0f, 5.0f, 0.0f}));
+    CHECK(world->awake(dropped));
+    run(*world, 4.0f);
+    const glm::vec3 p = world->position(dropped);
+    CHECK(std::abs(p.y - 0.5f) < 0.03f); // rests within the penetration slop (0.02 m)
+    CHECK(std::abs(p.x) < 1e-3f);
+    CHECK(std::abs(p.z) < 1e-3f);
+    CHECK(glm::length(world->linearVelocity(dropped)) < 0.01f);
+    CHECK_FALSE(world->awake(dropped)); // asleep after half a second of rest
+    CHECK(world->stats().activeBodies == 0);
+}
+
+TEST_CASE("Physics: free fall follows the constant acceleration") {
+    PhysicsConfig config;
+    auto world = makeWorld(config);
+    PhysicsBodyDesc ball;
+    ball.shape = PhysicsShapeDesc::sphere(0.25f);
+    ball.position = {0.0f, 100.0f, 0.0f};
+    ball.linearDamping = 0.0f;
+    const PhysicsBodyId id = make(*world, ball);
+    run(*world, 2.0f); // 120 steps
+    const glm::vec3 v = world->linearVelocity(id);
+    CHECK(v.y == doctest::Approx(-9.81f * 2.0f).epsilon(0.001));
+    // semi-implicit Euler: y = y0 - g * dt^2 * n (n + 1) / 2
+    CHECK(world->position(id).y == doctest::Approx(100.0f - 9.81f * DT * DT * 120.0f * 121.0f / 2.0f).epsilon(0.001));
+    world->setGravity({0.0f, 0.0f, 0.0f});
+    CHECK(world->gravity() == glm::vec3(0.0f));
+    const float before = world->position(id).y;
+    run(*world, 1.0f);
+    CHECK(world->position(id).y == doctest::Approx(before + v.y * 1.0f).epsilon(0.001)); // keeps its speed, no more acceleration
+}
+
+TEST_CASE("Physics: a stack of boxes stays standing") {
+    auto world = makeWorld();
+    makeFloor(*world);
+    std::vector<PhysicsBodyId> ids;
+    for (int i = 0; i < 6; ++i) {
+        ids.push_back(make(*world, box({0.0f, 0.5f + static_cast<float>(i) * 1.0f, 0.0f})));
+    }
+    run(*world, 6.0f);
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const glm::vec3 p = world->position(ids[i]);
+        CAPTURE(i);
+        CHECK(std::abs(p.x) < 0.03f); // the solver lets a tall stack drift a little sideways, a toppling stack is metres off
+        CHECK(std::abs(p.z) < 0.03f);
+        // each box sinks a little into the one below (slop 0.02 m), so the top of a 6 stack is within ~0.1 m of ideal
+        CHECK(std::abs(p.y - (0.5f + static_cast<float>(i))) < 0.02f * static_cast<float>(i + 1) + 0.01f);
+        CHECK(glm::length(world->linearVelocity(ids[i])) < 0.02f);
+        const glm::quat q = world->rotation(ids[i]);
+        CHECK(std::abs(q.w) > 0.9999f);
+    }
+}
+
+TEST_CASE("Physics: the same scenario twice gives bit-identical results") {
+    const std::vector<float> a = scenario();
+    const std::vector<float> b = scenario();
+    REQUIRE(a.size() == b.size());
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+    // and it is a real simulation: the ball hit the tower, which is no longer exactly where it started
+    CHECK(a[4 * 7 + 0] != -4.0f);
+}
+
+TEST_CASE("Physics: layers decide who collides") {
+    PhysicsConfig config;
+    config.layers = {{"ground", true, {"solid"}}, {"solid", false, {"solid"}}, {"ghost", false, {}}};
+    auto world = makeWorld(config);
+    CHECK(world->layerCount() == 3);
+    CHECK(world->layersCollide("ground", "solid"));
+    CHECK(world->layersCollide("solid", "ground")); // symmetric, named on one side only
+    CHECK_FALSE(world->layersCollide("ghost", "ground"));
+    CHECK_FALSE(world->layersCollide("ghost", "ghost"));
+    CHECK_FALSE(world->layersCollide("nope", "ground"));
+
+    PhysicsBodyDesc floor;
+    floor.type = PhysicsBodyType::Static;
+    floor.layer = "ground";
+    floor.shape = PhysicsShapeDesc::box({50.0f, 0.5f, 50.0f});
+    floor.position = {0.0f, -0.5f, 0.0f};
+    make(*world, floor);
+
+    PhysicsBodyDesc solid = box({0.0f, 3.0f, 0.0f});
+    solid.layer = "solid";
+    PhysicsBodyDesc ghost = box({5.0f, 3.0f, 0.0f});
+    ghost.layer = "ghost";
+    const PhysicsBodyId s = make(*world, solid);
+    const PhysicsBodyId g = make(*world, ghost);
+    run(*world, 4.0f);
+    CHECK(std::abs(world->position(s).y - 0.5f) < 0.03f);
+    CHECK(world->position(g).y < -20.0f); // fell through the ground and keeps falling
+    CHECK(world->layerName(s) == "solid");
+
+    // two solid boxes land on top of each other, a ghost dropped through them does not stop
+    PhysicsBodyDesc upper = box({0.0f, 4.0f, 0.0f});
+    upper.layer = "solid";
+    const PhysicsBodyId u = make(*world, upper);
+    run(*world, 3.0f);
+    CHECK(std::abs(world->position(u).y - 1.5f) < 0.05f);
+    // moving a body to another layer changes what it hits
+    CHECK(world->setLayer(u, "ghost"));
+    CHECK(world->layerName(u) == "ghost");
+    run(*world, 3.0f);
+    CHECK(world->position(u).y < -10.0f);
+    CHECK_FALSE(world->setLayer(u, "ground")); // static layer for a moving body
+    CHECK_FALSE(world->setLayer(u, "nope"));
+}
+
+TEST_CASE("Physics: a kinematic body pushes dynamic bodies and is not pushed back") {
+    PhysicsConfig config;
+    config.gravity = {0.0f, 0.0f, 0.0f};
+    auto world = makeWorld(config);
+    PhysicsBodyDesc wall = box({-3.0f, 0.0f, 0.0f});
+    wall.type = PhysicsBodyType::Kinematic;
+    const PhysicsBodyId wallId = make(*world, wall);
+    const PhysicsBodyId crate = make(*world, box({-1.0f, 0.0f, 0.0f}));
+    for (int i = 0; i < 120; ++i) { // 2 s at 1 m/s: the wall goes from x = -3 to -1
+        const glm::vec3 target = world->position(wallId) + glm::vec3(DT, 0.0f, 0.0f);
+        CHECK(world->moveKinematic(wallId, target, glm::quat(1, 0, 0, 0), DT));
+        world->step(DT);
+    }
+    CHECK(world->position(wallId).x == doctest::Approx(-1.0f).epsilon(0.01));
+    CHECK(world->position(crate).x > -0.2f); // the crate was pushed away from -1 (touching at about wall + 1)
+    CHECK(world->position(wallId).x < world->position(crate).x);
+    CHECK(world->setLinearVelocity(crate, {0, 0, 0}));
+    CHECK_FALSE(world->moveKinematic(crate, {0, 0, 0}, glm::quat(1, 0, 0, 0), DT)); // dynamic
+    CHECK(world->bodyType(wallId) == PhysicsBodyType::Kinematic);
+}
+
+TEST_CASE("Physics: impulses, forces and velocities move a dynamic body") {
+    PhysicsConfig config;
+    config.gravity = {0.0f, 0.0f, 0.0f};
+    auto world = makeWorld(config);
+    PhysicsBodyDesc desc = box({0.0f, 0.0f, 0.0f});
+    desc.mass = 2.0f;
+    desc.angularDamping = 0.0f;
+    const PhysicsBodyId id = make(*world, desc);
+    CHECK(world->addImpulse(id, {4.0f, 0.0f, 0.0f}));
+    world->step(DT);
+    CHECK(world->linearVelocity(id).x == doctest::Approx(2.0f).epsilon(0.001)); // 4 N*s / 2 kg
+    CHECK(world->setLinearVelocity(id, {0, 0, 0}));
+    CHECK(world->addForce(id, {0.0f, 10.0f, 0.0f}));
+    world->step(DT);
+    CHECK(world->linearVelocity(id).y == doctest::Approx(10.0f / 2.0f * DT).epsilon(0.001));
+    CHECK(world->setAngularVelocity(id, {0.0f, 3.0f, 0.0f}));
+    CHECK(world->angularVelocity(id).y == doctest::Approx(3.0f));
+    CHECK(world->setPosition(id, {7, 8, 9}));
+    CHECK(world->position(id) == glm::vec3(7, 8, 9));
+    CHECK(world->setRotation(id, glm::angleAxis(glm::half_pi<float>(), glm::vec3(0, 1, 0))));
+    CHECK(world->rotation(id).y == doctest::Approx(std::sqrt(0.5f)));
+}
+
+TEST_CASE("Physics: a destroyed body is refused everywhere and counts stay right") {
+    auto world = makeWorld();
+    const PhysicsBodyId a = make(*world, box({0, 5, 0}));
+    const PhysicsBodyId b = make(*world, box({3, 5, 0}));
+    CHECK(world->stats().bodies == 2);
+    CHECK(world->alive(a));
+    CHECK(world->destroyBody(a));
+    CHECK_FALSE(world->destroyBody(a));
+    CHECK_FALSE(world->alive(a));
+    CHECK_FALSE(world->setPosition(a, {0, 0, 0}));
+    CHECK_FALSE(world->addImpulse(a, {1, 0, 0}));
+    CHECK(world->position(a) == glm::vec3(0.0f));
+    CHECK_FALSE(world->bodyType(a).has_value());
+    CHECK_FALSE(world->awake(a));
+    CHECK(world->layerName(a).empty());
+    CHECK_FALSE(world->destroyBody(PhysicsBodyId{}));
+    run(*world, 0.5f);
+    CHECK(world->alive(b));
+    const PhysicsStats stats = world->stats();
+    CHECK(stats.bodies == 1);
+    CHECK(stats.bodiesCreated == 2);
+    CHECK(stats.bodiesDestroyed == 1);
+    CHECK(stats.steps == 30);
+    // a new body never answers to the old id
+    const PhysicsBodyId c = make(*world, box({0, 5, 0}));
+    CHECK_FALSE(world->alive(a));
+    CHECK(world->alive(c));
+}
+
+TEST_CASE("Physics: bad input is refused with a message") {
+    std::string error;
+    PhysicsConfig bad;
+    bad.layers = {{"a", false, {"missing"}}};
+    CHECK(PhysicsWorld::create(bad, &error) == nullptr);
+    CHECK(error.find("unknown layer \"missing\"") != std::string::npos);
+    bad.layers = {{"a", false, {}}, {"a", false, {}}};
+    CHECK(PhysicsWorld::create(bad, &error) == nullptr);
+    CHECK(error.find("defined twice") != std::string::npos);
+    bad.layers.assign(17, PhysicsLayerDesc{});
+    for (size_t i = 0; i < bad.layers.size(); ++i) {
+        bad.layers[i].name = "l" + std::to_string(i);
+    }
+    CHECK(PhysicsWorld::create(bad, &error) == nullptr);
+    CHECK(error.find("at most 16") != std::string::npos);
+    PhysicsConfig zero;
+    zero.maxBodies = 0;
+    CHECK(PhysicsWorld::create(zero, &error) == nullptr);
+
+    auto world = makeWorld();
+    PhysicsBodyDesc desc = box({0, 0, 0});
+    desc.shape.halfExtents = {0.5f, 0.0f, 0.5f};
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    CHECK(error.find("half extents") != std::string::npos);
+    desc = box({0, 0, 0});
+    desc.position = {NAN, 0, 0};
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    desc = box({0, 0, 0});
+    desc.layer = "nope";
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    CHECK(error.find("unknown layer \"nope\"") != std::string::npos);
+    desc = box({0, 0, 0});
+    desc.layer = "static"; // a dynamic body in the static layer
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    CHECK(error.find("static layer") != std::string::npos);
+    desc = box({0, 0, 0});
+    desc.type = PhysicsBodyType::Static;
+    desc.layer = "dynamic";
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    desc = box({0, 0, 0});
+    desc.mass = -1.0f;
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    desc = {};
+    desc.shape = PhysicsShapeDesc::capsule(0.0f, 1.0f);
+    CHECK_FALSE(world->createBody(desc, &error).valid());
+    CHECK(world->stats().bodies == 0);
+    CHECK_FALSE(world->step(0.0f));
+    CHECK_FALSE(world->step(-1.0f));
+    CHECK_FALSE(world->step(NAN));
+    CHECK_FALSE(world->step(1.0f));
+    CHECK(world->stats().steps == 0);
+
+    PhysicsConfig tiny;
+    tiny.maxBodies = 2;
+    auto small = makeWorld(tiny);
+    make(*small, box({0, 0, 0}));
+    make(*small, box({3, 0, 0}));
+    CHECK_FALSE(small->createBody(box({6, 0, 0}), &error).valid());
+    CHECK(error.find("full") != std::string::npos);
+}
+
+TEST_CASE("Physics: spheres and capsules rest at the right height") {
+    auto world = makeWorld();
+    makeFloor(*world);
+    PhysicsBodyDesc ball;
+    ball.shape = PhysicsShapeDesc::sphere(0.3f);
+    ball.position = {0.0f, 2.0f, 0.0f};
+    ball.allowSleeping = false;
+    ball.friction = 1.0f;
+    const PhysicsBodyId s = make(*world, ball);
+    PhysicsBodyDesc cap;
+    cap.shape = PhysicsShapeDesc::capsule(0.3f, 0.6f); // 1.5 m tall
+    cap.position = {4.0f, 2.0f, 0.0f};
+    const PhysicsBodyId c = make(*world, cap);
+    run(*world, 4.0f);
+    CHECK(std::abs(world->position(s).y - 0.3f) < 0.03f);
+    CHECK(std::abs(world->position(c).y - 0.9f) < 0.03f);   // radius + halfHeight above the floor when standing upright
+    CHECK(world->awake(s)); // allowSleeping = false
+}
+
+TEST_CASE("Physics: stats, user data and the debug outlines") {
+    auto world = makeWorld();
+    makeFloor(*world);
+    PhysicsBodyDesc desc = box({0, 2, 0});
+    desc.userData = 0xABCDEF0123ull;
+    const PhysicsBodyId id = make(*world, desc);
+    PhysicsBodyDesc ball;
+    ball.shape = PhysicsShapeDesc::sphere(0.5f);
+    ball.position = {3, 2, 0};
+    make(*world, ball);
+    PhysicsBodyDesc cap;
+    cap.shape = PhysicsShapeDesc::capsule(0.3f, 0.5f);
+    cap.position = {-3, 2, 0};
+    make(*world, cap);
+    CHECK(world->userData(id) == 0xABCDEF0123ull);
+    run(*world, 0.1f);
+
+    DebugDraw draw;
+    world->debugDraw(draw, DebugDepth::Test);
+    // floor box 12 + box 12 + sphere 16*3 + capsule 16*4+4
+    CHECK(draw.lineCount() == 12 + 12 + 48 + 68);
+    FrameStats frame;
+    world->reportStats(frame);
+    CHECK(frame.counters().at("physics.bodies") == 4);
+    CHECK(frame.counters().at("physics.steps") == 6);
+    CHECK(frame.counters().at("physics.activeBodies") == 3);
+    CHECK(frame.counters().at("physics.updateErrors") == 0);
+}

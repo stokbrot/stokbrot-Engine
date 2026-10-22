@@ -10,6 +10,7 @@ find_package(glm CONFIG REQUIRED)             # math types in the public API (ca
 find_path(STB_INCLUDE_DIR stb_image.h REQUIRED) # header-only; PNG read/write in src/core/image.cpp
 find_package(EnTT CONFIG REQUIRED)            # the entity registry, public: systems iterate its views (Task 4.1, decision 026)
 find_package(xxHash CONFIG REQUIRED)          # asset content hashes (src/asset, Task 3.1)
+find_package(Jolt CONFIG REQUIRED)            # the physics world (src/physics, Task 7.3, decision 048); private: no public header includes Jolt
 
 add_library(stok_engine STATIC
     src/asset/asset_database.cpp
@@ -48,6 +49,7 @@ add_library(stok_engine STATIC
     src/gpu/gpu_swapchain.cpp
     src/gpu/gpu_upload.cpp
     src/gpu/vma_impl.cpp
+    src/physics/physics_world.cpp
     src/platform/input.cpp
     src/platform/input_actions.cpp
     src/platform/input_script.cpp
@@ -82,7 +84,7 @@ target_include_directories(stok_engine PRIVATE ${STB_INCLUDE_DIR})
 # JSON, the logging backend and Vulkan are implementation details: no public header includes them.
 # volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
-    volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator xxHash::xxhash)
+    volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator xxHash::xxhash Jolt::Jolt)
 
 # GLM is PUBLIC on purpose: stok/render/camera.hpp hands out glm::mat4 (CONVENTIONS: GLM math types are part of the API).
 target_link_libraries(stok_engine PUBLIC glm::glm)

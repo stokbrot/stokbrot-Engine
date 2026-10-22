@@ -22,6 +22,7 @@ add_executable(stok_tests
     core/image_tests.cpp
     core/input_actions_tests.cpp
     core/input_script_tests.cpp
+    physics/physics_world_tests.cpp
     core/input_tests.cpp
     core/input_trace_tests.cpp
     core/jobs_tests.cpp

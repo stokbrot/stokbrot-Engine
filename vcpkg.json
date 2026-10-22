@@ -11,6 +11,7 @@
     "fastgltf",
     "glfw3",
     "glm",
+    "joltphysics",
     { "name": "imgui", "features": [ "docking-experimental" ] },
     "meshoptimizer",
     "nlohmann-json",
