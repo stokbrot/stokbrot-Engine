@@ -48,7 +48,8 @@ enum class GpuFormat {
     Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc6hUfloat, Bc7Unorm, Bc7Srgb,
     // Task 5.4a, appended so the values above stay as they are: render-target and compute formats for the Phase 5 passes
     // (shadow and IBL maps, BRDF LUT, post chain, histograms).
-    R8Unorm, R16Float, Rg16Float, R32Float, Rg32Float, Rgba32Float, Rg11B10Float
+    R8Unorm, R16Float, Rg16Float, R32Float, Rg32Float, Rgba32Float, Rg11B10Float,
+    R32Uint // Task 5.8: the exposure histogram (a storage image with atomic adds)
 };
 STOK_API const char *gpuFormatName(GpuFormat format);
 STOK_API bool gpuFormatIsCompressed(GpuFormat format);

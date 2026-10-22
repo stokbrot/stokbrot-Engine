@@ -4,6 +4,7 @@
 
 #include "gpu/gpu_device_impl.hpp"
 #include "render/environment.hpp"
+#include "render/post.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_stats.hpp"
@@ -320,6 +321,15 @@ struct Renderer::Impl {
     // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
     // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
     Environment environment;
+    // Task 5.8: the post chain (replaces the blit when it exists), its long-lived images' graph states, the sRGB view of the target it draws into
+    Post post;
+    RgState bloomState;
+    RgState histogramState;
+    RgState exposureState;
+    VkImageView targetView = VK_NULL_HANDLE;
+    bool postThisFrame = false; // the last frame ran exposure, bloom and the tonemapper (lit view with PostSettings::enabled)
+    Post::Params postParams;
+    int64_t postFrames = 0;
     EnvironmentSettings envThisFrame;  // what the last prepared frame's maps and shader use (an HDRI that failed to load is Off here)
     RgState environmentState;
     RgState irradianceState;
@@ -597,10 +607,9 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     imageDesc.width = newWidth;
     imageDesc.height = newHeight;
     imageDesc.format = TARGET_FORMAT;
-    imageDesc.usage = GpuImageUsage::TransferDst | GpuImageUsage::TransferSrc; // the blit from the scene target writes it
+    imageDesc.usage = GpuImageUsage::TransferDst | GpuImageUsage::TransferSrc | GpuImageUsage::ColorTarget; // the tonemap pass draws it (the blit without vfs)
     if (uiEnabled) {
-        imageDesc.usage = imageDesc.usage | GpuImageUsage::ColorTarget; // the UI is drawn on top
-        imageDesc.mutableFormat = true;                                   // through a UNORM view of the sRGB image
+        imageDesc.mutableFormat = true; // the UI is drawn on top through a UNORM view of the sRGB image
     }
     imageDesc.tag = GpuMemoryTag::RenderTarget;
     imageDesc.name = "renderer.target";
@@ -639,7 +648,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     hdrDesc.width = newWidth;
     hdrDesc.height = newHeight;
     hdrDesc.format = GpuFormat::Rgba16Float;
-    hdrDesc.usage = GpuImageUsage::ColorTarget | GpuImageUsage::TransferSrc;
+    hdrDesc.usage = GpuImageUsage::ColorTarget | GpuImageUsage::TransferSrc | GpuImageUsage::Sampled; // the post chain reads it
     hdrDesc.tag = GpuMemoryTag::RenderTarget;
     hdrDesc.name = "renderer.hdr";
     GpuImageHandle newHdr = device->createImage(hdrDesc, error);
@@ -690,10 +699,12 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     VkImageView newDepthView = VK_NULL_HANDLE;
     VkImageView newHdrView = VK_NULL_HANDLE;
     VkImageView newUiView = VK_NULL_HANDLE;
+    VkImageView newTargetView = VK_NULL_HANDLE;
     if (!makeView(newDepthImage, DEPTH_VK_FORMAT, VK_IMAGE_ASPECT_DEPTH_BIT, "renderer.depth.view", &newDepthView) ||
+        !makeView(newImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.view", &newTargetView) ||
         !makeView(newHdrImage, HDR_VK_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.hdr.view", &newHdrView) ||
         (uiEnabled && !makeView(newImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.ui_view", &newUiView))) {
-        for (const VkImageView created : {newDepthView, newHdrView}) {
+        for (const VkImageView created : {newDepthView, newHdrView, newTargetView, newUiView}) {
             if (created != VK_NULL_HANDLE) {
                 vkDestroyImageView(gpu.device.device, created, nullptr);
             }
@@ -719,10 +730,17 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     hdrView = newHdrView;
     depthView = newDepthView;
     uiView = newUiView;
+    targetView = newTargetView;
     width = newWidth;
     height = newHeight;
     captureRecorded = false; // the new readback buffer is empty
     depthState = hdrState = targetState = readbackState = hdrReadbackState = {}; // new images: undefined layout, nothing to wait for
+    if (post.created()) { // the chain's images follow the size and its sets point at the new scene target
+        bloomState = histogramState = exposureState = {};
+        if (!post.resize(newWidth, newHeight, newHdrView, error)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1214,6 +1232,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!environment.create(*device, *vfs, error)) {
         return false;
     }
+    // Task 5.8: the post chain (its images are sized to the scene target)
+    if (!post.create(*device, *vfs, error) || !post.resize(width, height, hdrView, error)) {
+        return false;
+    }
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1305,6 +1327,7 @@ void Renderer::Impl::destroyPipelines() {
         skyPipeline = VK_NULL_HANDLE;
     }
     environment.destroy();
+    post.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
         atlasView = VK_NULL_HANDLE;
@@ -1426,15 +1449,18 @@ void Renderer::Impl::retireTarget() {
     const VkImageView oldHdrView = hdrView;
     const VkImageView oldDepthView = depthView;
     const VkImageView oldUiView = uiView;
+    const VkImageView oldTargetView = targetView;
     VkDevice vkDevice = gpu.device.device;
-    gpu.defer([vkDevice, oldHdrView, oldDepthView, oldUiView] {
+    gpu.defer([vkDevice, oldHdrView, oldDepthView, oldUiView, oldTargetView] {
         vkDestroyImageView(vkDevice, oldHdrView, nullptr);
         vkDestroyImageView(vkDevice, oldDepthView, nullptr);
+        vkDestroyImageView(vkDevice, oldTargetView, nullptr);
         if (oldUiView != VK_NULL_HANDLE) {
             vkDestroyImageView(vkDevice, oldUiView, nullptr);
         }
     });
     uiView = VK_NULL_HANDLE;
+    targetView = VK_NULL_HANDLE;
     device->retireImage(target);
     device->retireImage(depth);
     device->retireImage(hdr);
@@ -1457,6 +1483,10 @@ void Renderer::Impl::destroyTarget() {
     if (uiView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, uiView, nullptr);
         uiView = VK_NULL_HANDLE;
+    }
+    if (targetView != VK_NULL_HANDLE) {
+        vkDestroyImageView(gpu.device.device, targetView, nullptr);
+        targetView = VK_NULL_HANDLE;
     }
     device->destroyImage(target);
     device->destroyImage(depth);
@@ -1739,6 +1769,22 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
 
     impl_->prepareDraws(view);
 
+    // Task 5.8: the post chain runs for a lit view that asks for it; otherwise the tonemap pass (or the blit) only clamps and encodes
+    const bool hasPost = impl_->post.created();
+    Post::Params postParams;
+    impl_->postThisFrame = hasPost && view.post.enabled && impl_->litThisFrame;
+    if (impl_->postThisFrame) {
+        postParams.exposure = std::exp2(view.post.exposureEv);
+        postParams.bloomStrength = std::clamp(view.post.bloomStrength, 0.0f, 1.0f);
+        postParams.bloom = postParams.bloomStrength > 0.0f;
+        postParams.autoExposure = view.post.autoExposure;
+        postParams.deltaSeconds = std::max(view.post.deltaSeconds, 0.0f);
+        postParams.adaptationSpeed = std::max(view.post.adaptationSpeed, 0.0f);
+        postParams.tonemap = static_cast<uint32_t>(view.post.tonemap);
+    }
+    impl_->postParams = postParams;
+    const bool postCompute = impl_->postThisFrame && (postParams.bloom || postParams.autoExposure);
+
     const bool prepass = impl_->prepassThisFrame;
     const Impl::FrameData &meshFrame = impl_->frameData[gpu.currentSlot];
     const bool capturing = captureForReadback;
@@ -1788,6 +1834,17 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     resources.set(irradianceRes, environmentMaps.irradianceImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 6, 1);
     resources.set(specularRes, environmentMaps.specularImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 6, Environment::SPECULAR_MIPS);
     resources.set(brdfRes, environmentMaps.brdfImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    RgResource bloomRes = RG_NO_RESOURCE;
+    RgResource histogramRes = RG_NO_RESOURCE;
+    RgResource exposureRes = RG_NO_RESOURCE;
+    if (hasPost) {
+        bloomRes = graph.importImage("post_bloom", impl_->bloomState);
+        histogramRes = graph.importImage("post_histogram", impl_->histogramState);
+        exposureRes = graph.importImage("post_exposure", impl_->exposureState);
+        resources.set(bloomRes, impl_->post.bloomImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, impl_->post.bloomLevels());
+        resources.set(histogramRes, impl_->post.histogramImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+        resources.set(exposureRes, impl_->post.exposureImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
     const bool iblRuns = impl_->iblThisFrame;
     const RgPass iblPass = iblRuns ? graph.addPass("ibl", true) : 0;
     if (iblRuns) {
@@ -1826,15 +1883,40 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(scenePass, specularRes, RgAccess::SampledRead);
         graph.use(scenePass, brdfRes, RgAccess::SampledRead);
     }
-    const RgPass blitPass = graph.addPass("blit", true);
-    graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
-    if (capturing) {
-        graph.use(blitPass, hdrReadbackRes, RgAccess::TransferDst, true);
+    // Without the post chain (no vfs, so no shaders) the scene target is blitted; with it, `post` (compute) and `tonemap` (a full-screen draw) replace the blit
+    const RgPass blitPass = hasPost ? 0 : graph.addPass("blit", true);
+    const RgPass hdrCapturePass = (hasPost && capturing) ? graph.addPass("hdr_capture", true) : 0;
+    const RgPass postPass = (hasPost && postCompute) ? graph.addPass("post", true) : 0;
+    const RgPass tonemapPass = hasPost ? graph.addPass("tonemap", true) : 0;
+    if (!hasPost) {
+        graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
+        if (capturing) {
+            graph.use(blitPass, hdrReadbackRes, RgAccess::TransferDst, true);
+        }
+        graph.use(blitPass, targetRes, RgAccess::TransferDst, true);
+    } else {
+        if (capturing) {
+            graph.use(hdrCapturePass, hdrRes, RgAccess::TransferSrc);
+            graph.use(hdrCapturePass, hdrReadbackRes, RgAccess::TransferDst, true);
+        }
+        if (postCompute) {
+            graph.use(postPass, hdrRes, RgAccess::SampledRead);
+            if (postParams.bloom) {
+                graph.use(postPass, bloomRes, RgAccess::StorageWrite);
+            }
+            if (postParams.autoExposure) {
+                graph.use(postPass, histogramRes, RgAccess::StorageWrite);
+                graph.use(postPass, exposureRes, RgAccess::StorageWrite);
+            }
+        }
+        graph.use(tonemapPass, hdrRes, RgAccess::SampledRead);
+        graph.use(tonemapPass, bloomRes, RgAccess::SampledRead);    // bound, but only sampled when the chain made it (a never-written
+        graph.use(tonemapPass, exposureRes, RgAccess::SampledRead); // image is just moved to the read layout)
+        graph.use(tonemapPass, targetRes, RgAccess::ColorTarget, true);
     }
-    graph.use(blitPass, targetRes, RgAccess::TransferDst, true);
     const RgPass uiPass = hasUi ? graph.addPass("ui", true) : 0;
     if (hasUi) {
-        graph.use(uiPass, targetRes, RgAccess::ColorTarget); // the blit's output stays: the UI draws over it
+        graph.use(uiPass, targetRes, RgAccess::ColorTarget); // the picture stays: the UI draws over it
     }
     const RgPass copyPass = (capturing || presenting) ? graph.addPass("copy_out", true) : 0;
     if (capturing || presenting) {
@@ -2184,6 +2266,35 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.endPass();
     };
 
+    const auto recordHdrCapture = [&] {
+        device.beginPass("hdr_capture");
+        STOK_PROFILE_ZONE("hdr capture");
+        emit();
+        VkBufferImageCopy hdrRegion{};
+        hdrRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        hdrRegion.imageExtent = {impl_->width, impl_->height, 1};
+        vkCmdCopyImageToBuffer(commands, impl_->hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->hdrReadbackBuffer, 1, &hdrRegion);
+        device.endPass();
+    };
+
+    const auto recordPost = [&] {
+        // Task 5.8: luminance histogram and adapted exposure (auto exposure), then the bloom chain
+        device.beginPass("post");
+        STOK_PROFILE_ZONE("post pass");
+        emit();
+        impl_->post.recordCompute(commands, postParams);
+        device.endPass();
+    };
+
+    const auto recordTonemap = [&] {
+        device.beginPass("tonemap");
+        STOK_PROFILE_ZONE("tonemap pass");
+        emit();
+        impl_->post.recordTonemap(commands, impl_->targetView, postParams);
+        device.endPass();
+        ++impl_->postFrames;
+    };
+
     const auto recordUiPass = [&] {
         // built here, after the scene is recorded, so the overlay shows this frame's counters; the barrier into the colour layout is recorded
         // either way because the planner assumed the pass ran
@@ -2245,8 +2356,14 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPrepass();
         } else if (id == scenePass) {
             recordScene();
-        } else if (id == blitPass) {
+        } else if (!hasPost && id == blitPass) {
             recordBlit();
+        } else if (hasPost && capturing && id == hdrCapturePass) {
+            recordHdrCapture();
+        } else if (postCompute && id == postPass) {
+            recordPost();
+        } else if (hasPost && id == tonemapPass) {
+            recordTonemap();
         } else if (hasUi && id == uiPass) {
             recordUiPass();
         } else if ((capturing || presenting) && id == copyPass) {
@@ -2261,6 +2378,11 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     impl_->irradianceState = plan.finalStates[irradianceRes];
     impl_->specularState = plan.finalStates[specularRes];
     impl_->brdfState = plan.finalStates[brdfRes];
+    if (hasPost) {
+        impl_->bloomState = plan.finalStates[bloomRes];
+        impl_->histogramState = plan.finalStates[histogramRes];
+        impl_->exposureState = plan.finalStates[exposureRes];
+    }
     impl_->hdrState = plan.finalStates[hdrRes];
     impl_->targetState = plan.finalStates[targetRes];
     if (capturing) {
@@ -3078,6 +3200,15 @@ bool Renderer::readLastHdrCapture(std::vector<float> *rgba, std::string *error) 
     return true;
 }
 
+bool Renderer::readPostImage(PostImage image, uint32_t mip, std::vector<float> *rgba, uint32_t *width, uint32_t *height, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer readPostImage");
+    STOK_ASSERT(rgba != nullptr && width != nullptr && height != nullptr, "readPostImage needs output arguments");
+    if (!impl_->post.created()) {
+        return fail(error, "the renderer has no post chain (RendererConfig::vfs is not set)");
+    }
+    return impl_->post.readImage(image, mip, rgba, width, height, error);
+}
+
 bool Renderer::readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error) {
     STOK_PROFILE_ZONE("Renderer readEnvironmentMap");
     STOK_ASSERT(rgba != nullptr && size != nullptr, "readEnvironmentMap needs output arguments");
@@ -3138,6 +3269,12 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.shadow.atlas_draws", impl_->atlasDrawCalls);
     stats.setCounter("render.shadow.atlas_size", impl_->atlasSize);
     stats.setCounter("render.shadow.atlas_bytes", static_cast<int64_t>(impl_->atlasSize) * impl_->atlasSize * 4);
+    stats.setCounter("render.post.active", impl_->postThisFrame ? 1 : 0);
+    stats.setCounter("render.post.frames", impl_->postFrames);
+    stats.setCounter("render.post.bloom_levels", impl_->postThisFrame && impl_->postParams.bloom ? impl_->post.bloomLevels() : 0);
+    stats.setCounter("render.post.auto_exposure", impl_->postThisFrame && impl_->postParams.autoExposure ? 1 : 0);
+    stats.setCounter("render.post.tonemap", impl_->postThisFrame ? static_cast<int64_t>(impl_->postParams.tonemap) : 0);
+    stats.setCounter("render.post.bytes", static_cast<int64_t>(impl_->post.bytes()));
     stats.setCounter("render.ibl.recomputes", impl_->environment.recomputes());
     stats.setCounter("render.ibl.bytes", static_cast<int64_t>(impl_->environment.bytes()));
     stats.setCounter("render.ibl.active", Environment::effectiveMode(impl_->envThisFrame) != EnvironmentMode::Off ? 1 : 0);
@@ -3191,6 +3328,20 @@ bool parseEnvironment(const std::string &text, EnvironmentSettings *out, std::st
     }
     if (error != nullptr) {
         *error = "unknown environment '" + text + "' (off, sky, \"color r g b\" or the virtual path of a .hdr file)";
+    }
+    return false;
+}
+
+bool parseTonemap(const std::string &text, Tonemap *out, std::string *error) {
+    static const std::pair<const char *, Tonemap> NAMES[] = {{"none", Tonemap::None}, {"reinhard", Tonemap::Reinhard}, {"aces", Tonemap::Aces}, {"neutral", Tonemap::Neutral}};
+    for (const auto &[name, value] : NAMES) {
+        if (text == name) {
+            *out = value;
+            return true;
+        }
+    }
+    if (error != nullptr) {
+        *error = "unknown tonemapper '" + text + "' (none, reinhard, aces or neutral)";
     }
     return false;
 }
@@ -3311,6 +3462,30 @@ void registerRenderCVars(CVarRegistry &registry) {
                              return (v >= 0.0 && v <= 1e6) ? std::string() : "must be between 0 and 1000000";
                          });
     registry.add<bool>("render.environment.background", true, "Draw the environment behind the meshes of the lit view (Task 5.7; read when the player starts)");
+    // Task 5.8, the post chain (decision 037)
+    registry.add<bool>("render.post", true, "Exposure, bloom and the tonemapper on lit views (Task 5.8; unlit views and debug views are never tonemapped; read when the player starts)");
+    registry.add<std::string>("render.tonemap", "neutral", "Tonemapper: none (clamp), reinhard, aces or neutral (Khronos PBR Neutral) (Task 5.8; read when the player starts)", CVAR_NONE,
+                              [](const CVarValue &value) -> std::string {
+                                  Tonemap ignored;
+                                  std::string reason;
+                                  return parseTonemap(std::get<std::string>(value), &ignored, &reason) ? std::string() : reason;
+                              });
+    registry.add<double>("render.exposure.ev", 0.0, "Exposure compensation in stops (Task 5.8; with the auto exposure it is added to it; read when the player starts)", CVAR_NONE,
+                         [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= -16.0 && v <= 16.0) ? std::string() : "must be between -16 and 16";
+                         });
+    registry.add<bool>("render.exposure.auto", false, "Auto exposure from a luminance histogram of the scene (Task 5.8; read when the player starts)");
+    registry.add<double>("render.exposure.speed", 2.0, "How fast the auto exposure adapts, 1/seconds (Task 5.8; read when the player starts)", CVAR_NONE,
+                         [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= 0.0 && v <= 100.0) ? std::string() : "must be between 0 and 100";
+                         });
+    registry.add<double>("render.bloom.strength", 0.04, "Fraction of the blurred picture mixed into the picture, 0 = no bloom (Task 5.8; read when the player starts)", CVAR_NONE,
+                         [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= 0.0 && v <= 1.0) ? std::string() : "must be between 0 and 1";
+                         });
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

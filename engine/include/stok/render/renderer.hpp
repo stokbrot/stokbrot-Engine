@@ -237,6 +237,22 @@ struct EnvironmentSettings {
 // (row 0 at the top of the face).
 enum class EnvironmentMap { Environment, Irradiance, Specular, BrdfLut };
 
+// Task 5.8: the post chain that turns the linear scene target into the 8-bit picture: exposure (manual EV, optionally the auto exposure of a
+// luminance histogram on top of it), bloom, tonemapper. It runs only for a lit view with `enabled`; unlit views (debug views, quads, the test
+// triangle) keep the plain clamp and sRGB encode.
+enum class Tonemap { None, Reinhard, Aces, Neutral }; // None clamps to 0..1 (what the blit did)
+struct PostSettings {
+    bool enabled = false;
+    Tonemap tonemap = Tonemap::Neutral; // the Khronos PBR Neutral operator, what the glTF Sample Viewer uses
+    float exposureEv = 0.0f;            // stops: the linear exposure is 2^EV (a compensation on top of the auto exposure when that is on)
+    bool autoExposure = false;          // the scene's geometric-mean luminance is brought to middle grey (0.18), adapting over time
+    float adaptationSpeed = 2.0f;       // 1/seconds
+    float bloomStrength = 0.04f;        // 0 = no bloom; the picture is mixed towards the blurred picture by this fraction (energy conserving)
+    float deltaSeconds = 0.0f;          // time since the last frame, for the adaptation; 0 jumps straight to the target
+};
+// The post chain's own images, for tests and tools: the bloom level `mip` (RGBA floats) or the adapted exposure (one float).
+enum class PostImage { Bloom, Exposure };
+
 struct RenderView {
     // Linear RGBA. The target is sRGB, so the stored 8-bit values are the sRGB encoding of this colour:
     // (0.5, 0.5, 0.5) reads back as 188.
@@ -248,6 +264,7 @@ struct RenderView {
     DebugView debugView = DebugView::None;
     ShadowSettings shadow; // Task 5.5
     EnvironmentSettings environment; // Task 5.7
+    PostSettings post;               // Task 5.8
     // Task 5.2: linear multiplier on the lit colour (the sun is ~100000 lux, so a physical scene needs a small one); manual EV and auto
     // exposure replace it in Task 5.8. The unlit views ignore it.
     float exposure = 1.0f;
@@ -318,6 +335,9 @@ class STOK_API Renderer {
     // Task 5.7: one mip level of a precomputed environment map (see EnvironmentMap), as linear floats; `size` gets its side in texels. Waits until the
     // GPU is idle. False and a message if the maps were never computed (no lit frame with an environment yet) or the mip does not exist.
     bool readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error);
+    // Task 5.8: an image of the post chain as linear floats (see PostImage); width and height get its size. Waits until the GPU is idle. False and a
+    // message if the chain never ran for that image (bloom: strength > 0; exposure: autoExposure on) or the mip does not exist.
+    bool readPostImage(PostImage image, uint32_t mip, std::vector<float> *rgba, uint32_t *width, uint32_t *height, std::string *error);
 
     uint32_t width() const;
     uint32_t height() const;
@@ -357,6 +377,8 @@ STOK_API bool parseDebugView(const std::string &text, DebugView *out, std::strin
 // Parses a render.environment value (Task 5.7): "off", "sky", "color r g b" or the virtual path of a .hdr file. Sets `out->mode` (and the colour);
 // for a path the mode is Hdri and `hdriPath` gets the path (the caller loads and decodes the file). False and a message in `error` otherwise.
 STOK_API bool parseEnvironment(const std::string &text, EnvironmentSettings *out, std::string *hdriPath, std::string *error);
+// Parses a render.tonemap value (Task 5.8): "none", "reinhard", "aces" or "neutral".
+STOK_API bool parseTonemap(const std::string &text, Tonemap *out, std::string *error);
 // Parses a vec3 cvar value ("x y z"); false and a message in `error` otherwise.
 STOK_API bool parseVec3(const std::string &text, float out[3], std::string *error);
 // Parses a render.clear_color value; false and a message in `error` when it is not 3 or 4 numbers in 0..1.

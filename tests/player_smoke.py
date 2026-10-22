@@ -536,8 +536,8 @@ with tempfile.TemporaryDirectory() as tmp:
           and g["run"].get("headless") is True, g.get("run"))
     # at report time only the renderer's offscreen target, depth buffer and HDR scene target (render targets) and its two readback buffers are alive and the two 1x1 fallback textures and the shadow map (Tasks 2.4, 2.8, 2.11, 5.1, 5.5)
     check("--headless-vulkan: no leaked GPU resources and a memory entry per tag (Task 2.2)",
-          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 11
-          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 9
+          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 14
+          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 12
           and g["counters"].get("gpu.memory.readback.count") == 2
           and g["counters"].get("gpu.memory.rendertarget.bytes") >= 1280 * 720 * 16
           and g["counters"].get("render.depthBytes") >= 1280 * 720 * 4
@@ -547,8 +547,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task 2.12a: GPU pass times (values only sanity-checked: not negative, below 10 s, total = sum of the passes)
     counters = g.get("counters", {})
     passes = {k.split(".")[2]: v for k, v in counters.items() if k.startswith("gpu.pass.") and k.endswith(".us") and k != "gpu.pass.total.us"}
-    check("--headless-vulkan: stats hold GPU pass times for scene and blit (Task 2.12a)",
-          counters.get("gpu.timestamps") == 1 and "scene" in passes and "blit" in passes
+    check("--headless-vulkan: stats hold GPU pass times for scene and tonemap (Task 2.12a)",
+          counters.get("gpu.timestamps") == 1 and "scene" in passes and "tonemap" in passes
           and all(0 <= v < 10_000_000 for v in passes.values())
           and counters.get("gpu.pass.total.us") == sum(passes.values()), {k: v for k, v in counters.items() if k.startswith("gpu.pass") or k == "gpu.timestamps"})
     check("--headless-vulkan: one GPU frame per player frame, nothing left to delete (Task 2.3)",

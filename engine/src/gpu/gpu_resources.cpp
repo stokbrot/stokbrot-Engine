@@ -107,6 +107,7 @@ VkFormat gpuFormatToVk(GpuFormat format) {
     case GpuFormat::Rg32Float: return VK_FORMAT_R32G32_SFLOAT;
     case GpuFormat::Rgba32Float: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case GpuFormat::Rg11B10Float: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case GpuFormat::R32Uint: return VK_FORMAT_R32_UINT;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -182,6 +183,7 @@ const char *gpuFormatName(GpuFormat format) {
     case GpuFormat::Rg32Float: return "rg32_float";
     case GpuFormat::Rgba32Float: return "rgba32_float";
     case GpuFormat::Rg11B10Float: return "rg11b10_float";
+    case GpuFormat::R32Uint: return "r32_uint";
     }
     return "invalid";
 }
@@ -195,6 +197,7 @@ uint32_t gpuFormatBytesPerPixel(GpuFormat format) {
     case GpuFormat::R32Float:
     case GpuFormat::Rg16Float:
     case GpuFormat::Rg11B10Float: return 4;
+    case GpuFormat::R32Uint: return 4;
     case GpuFormat::Rgba16Float:
     case GpuFormat::Rg32Float: return 8;
     case GpuFormat::Rgba32Float: return 16;

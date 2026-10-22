@@ -522,6 +522,13 @@ int main(int argc, char **argv) {
                              .atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value)),
                              .showAtlas = std::get<bool>(cvars.info("render.shadow.atlas_view")->value)};
         renderView.countOverdraw = std::get<bool>(cvars.info("render.overdraw")->value);
+        // Task 5.8: the post chain (exposure, bloom, tonemapper) on lit views; the frame loop sets the delta time
+        renderView.post.enabled = std::get<bool>(cvars.info("render.post")->value);
+        stok::parseTonemap(std::get<std::string>(cvars.info("render.tonemap")->value), &renderView.post.tonemap, nullptr);
+        renderView.post.exposureEv = static_cast<float>(std::get<double>(cvars.info("render.exposure.ev")->value));
+        renderView.post.autoExposure = std::get<bool>(cvars.info("render.exposure.auto")->value);
+        renderView.post.adaptationSpeed = static_cast<float>(std::get<double>(cvars.info("render.exposure.speed")->value));
+        renderView.post.bloomStrength = static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
         {
             // Task 5.7: the environment light; an HDRI is read and decoded here, once (a failure is logged and the player runs without it)
             std::string hdriPath;
@@ -760,6 +767,7 @@ int main(int argc, char **argv) {
             fixedDtNanoseconds > 0 ? fixedDtNanoseconds
                                    : std::chrono::duration_cast<std::chrono::nanoseconds>(frameStart - lastFrameTime).count();
         lastFrameTime = frameStart;
+        renderView.post.deltaSeconds = static_cast<float>(static_cast<double>(deltaNanoseconds) * 1e-9);
 
         frameArena->reset(); // everything allocated from the arena last frame is gone now
         if (script) { // the scripted events of this frame happen before its ticks, in file order
