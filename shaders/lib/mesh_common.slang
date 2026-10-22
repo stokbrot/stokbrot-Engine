@@ -40,7 +40,8 @@ struct LightGpu {
     float4 direction;          // xyz: the way the light travels (directional, spot)
     float4 radiance;           // xyz: colour * intensity: lux for a directional light, candela for point and spot
     float4 spot;               // x: angle scale, y: angle offset (glTF KHR_lights_punctual)
-    uint4 info;                // x: LIGHT_*, y: 1 = the light is shadowed by the cascades of the scene record (Task 5.5)
+    uint4 info;                // x: LIGHT_*, y: 1 = shadowed by the cascades of the scene record (Task 5.5), 2 = by tiles of the shadow atlas (Task 5.6),
+                               // z: first atlas tile, w: number of atlas tiles (1 spot, 6 point)
 };
 
 struct SceneGpu {
@@ -54,6 +55,9 @@ struct SceneGpu {
     float4 cascadeTexel;       // world size of one texel of cascade i
     float4 cascadeDepthRange;  // metres between depth 0 and depth 1 of cascade i
     column_major float4x4 cascadeViewProj[4]; // world -> shadow clip
+    // Task 5.6, the shadow atlas of spot and point lights (engine/include/stok/render/shadow_atlas.hpp)
+    float4 atlasParams;        // x: tiles per row, y: 1 / tiles per row, z: 1 / atlas size in texels, w: tile size in texels
+    column_major float4x4 atlasViewProj[32]; // per tile: world -> shadow clip; tile i sits at cell (i % tilesPerRow, i / tilesPerRow)
 };
 
 struct PushConstants {

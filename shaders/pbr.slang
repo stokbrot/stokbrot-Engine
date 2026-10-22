@@ -10,6 +10,8 @@
 // Task 5.5: the cascades of the shadowed directional light, a D32 2D array (one layer per cascade) read with a comparison sampler (set 2).
 [[vk::binding(0, 2)]] Texture2DArray<float> shadowMap;
 [[vk::binding(1, 2)]] SamplerComparisonState shadowSampler;
+// Task 5.6: the atlas of spot and point lights (one D32 image, tiles in a grid), read with the same comparison sampler.
+[[vk::binding(2, 2)]] Texture2D<float> shadowAtlas;
 
 // 1 = lit, 0 = in shadow, filtered over (2 * pcfRadius + 1)^2 taps of the hardware's own 2x2 comparison filter. The cascade is picked by the
 // camera depth; the position is pushed along the normal by a few texels (more at grazing angles) and the reference depth pulled towards the light.
@@ -39,6 +41,58 @@ float cascadeShadow(SceneGpu scene, float3 worldPosition, float3 n, float3 l) {
     for (int y = -radius; y <= radius; ++y) {
         for (int x = -radius; x <= radius; ++x) {
             sum += shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * scene.shadowParams.w, float(cascade)), reference);
+        }
+    }
+    const float taps = float((2 * radius + 1) * (2 * radius + 1));
+    return sum / taps;
+}
+
+// Task 5.6: 1 = lit, 0 = in shadow, for a spot (one tile) or a point light (the tile of the face the surface lies in). The projection is a
+// perspective one, so the biases are applied to the world position: pushed along the normal by a few texels of the tile at that distance, and
+// pulled towards the light by the depth bias plus a slope term. The filter taps stay inside the tile (the neighbours belong to other lights).
+float atlasShadow(SceneGpu scene, LightGpu light, float3 worldPosition, float3 n, float3 l) {
+    uint tile = light.info.z;
+    if (light.info.x == LIGHT_POINT) {
+        const float3 d = worldPosition - light.positionRange.xyz;
+        const float3 a = abs(d);
+        uint face;
+        if (a.x >= a.y && a.x >= a.z) {
+            face = d.x >= 0.0 ? 0 : 1;
+        } else if (a.y >= a.z) {
+            face = d.y >= 0.0 ? 2 : 3;
+        } else {
+            face = d.z >= 0.0 ? 4 : 5;
+        }
+        tile += face;
+    }
+    const float tilesPerRow = scene.atlasParams.x;
+    const float tileSize = scene.atlasParams.w;
+    const float distanceToLight = length(light.positionRange.xyz - worldPosition);
+    // the first row of the matrix is the tile's x axis scaled by the projection (cot of half the fov): its length, not element [0][0], which is zero for some faces
+    const float texelWorld = 2.0 * distanceToLight / (length(scene.atlasViewProj[tile][0].xyz) * tileSize);
+    const float nDotL = saturate(dot(n, l));
+    const float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+    const int radius = int(scene.shadowParams.z);
+    const float tanTheta = min(sinTheta / max(nDotL, 0.1), 6.0);
+    const float3 biased = worldPosition + n * (scene.shadowParams.x * texelWorld * sinTheta)
+                        + l * (scene.shadowParams.y + float(radius + 1) * texelWorld * tanTheta);
+    const float4 clip = mul(scene.atlasViewProj[tile], float4(biased, 1.0));
+    if (clip.w <= 0.0) {
+        return 1.0;
+    }
+    const float3 ndc = clip.xyz / clip.w;
+    const float2 inTile = ndc.xy * 0.5 + 0.5;
+    if (ndc.z > 1.0 || any(inTile < 0.0) || any(inTile > 1.0)) {
+        return 1.0; // outside the light's frustum: nothing stored there
+    }
+    const float guard = float(radius + 1) / tileSize;
+    const float2 clamped = clamp(inTile, float2(guard, guard), float2(1.0 - guard, 1.0 - guard));
+    const float2 cell = float2(fmod(float(tile), tilesPerRow), floor(float(tile) / tilesPerRow));
+    const float2 uv = (cell + clamped) * scene.atlasParams.y;
+    float sum = 0.0;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            sum += shadowAtlas.SampleCmpLevelZero(shadowSampler, uv + float2(x, y) * scene.atlasParams.z, ndc.z);
         }
     }
     const float taps = float((2 * radius + 1) * (2 * radius + 1));
@@ -102,8 +156,10 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
                 attenuation *= cone * cone;
             }
         }
-        if (light.info.y != 0) {
+        if (light.info.y == 1) {
             attenuation *= cascadeShadow(scene, input.worldPosition, n, l);
+        } else if (light.info.y == 2 && attenuation > 0.0) {
+            attenuation *= atlasShadow(scene, light, input.worldPosition, n, l);
         }
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0) {

@@ -476,7 +476,9 @@ int main(int argc, char **argv) {
                                            .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
                                            .vfs = &vfs,
                                            .ui = std::get<bool>(cvars.info("render.ui")->value),
-                                           .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value))},
+                                           .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value)),
+                                           .shadowAtlasSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_size")->value)),
+                                           .shadowAtlasTile = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_tile")->value))},
                                           &error);
         if (!renderer) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
@@ -516,7 +518,9 @@ int main(int argc, char **argv) {
                              .normalBiasTexels = static_cast<float>(std::get<double>(cvars.info("render.shadow.normal_bias")->value)),
                              .depthBiasMeters = static_cast<float>(std::get<double>(cvars.info("render.shadow.depth_bias")->value)),
                              .pcfRadius = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value)),
-                             .stabilize = std::get<bool>(cvars.info("render.shadow.stabilize")->value)};
+                             .stabilize = std::get<bool>(cvars.info("render.shadow.stabilize")->value),
+                             .atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value)),
+                             .showAtlas = std::get<bool>(cvars.info("render.shadow.atlas_view")->value)};
         renderView.countOverdraw = std::get<bool>(cvars.info("render.overdraw")->value);
         float position[3], target[3];
         stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value), position, nullptr);

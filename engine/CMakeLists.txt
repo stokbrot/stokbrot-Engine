@@ -55,6 +55,7 @@ add_library(stok_engine STATIC
     src/render/camera.cpp
     src/render/render_graph.cpp
     src/render/renderer.cpp
+    src/render/shadow_atlas.cpp
     src/render/shadow_cascades.cpp
     src/render/test_scene.cpp
     src/render/ui_theme.cpp

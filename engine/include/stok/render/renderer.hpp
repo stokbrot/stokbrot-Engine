@@ -41,6 +41,10 @@ struct RendererConfig {
     bool ui = false;
     // Task 5.5: texels per side of one cascade of the sun's shadow map (a 4-layer D32 array, 64 MiB at 2048); 256..8192.
     uint32_t shadowMapSize = 2048;
+    // Task 5.6: the atlas of spot and point light shadows, a D32 image of shadowAtlasSize^2 texels cut into square tiles of shadowAtlasTile texels
+    // (a spot takes one tile, a point light six; 16 MiB at 2048). Size 256..8192, tile 64..size, the size a multiple of the tile.
+    uint32_t shadowAtlasSize = 2048;
+    uint32_t shadowAtlasTile = 512;
 };
 
 // A mesh for the renderer (Task 2.7, vertex format since Task 3.3b): the engine vertex of stok/asset/mesh_format.hpp (ModelVertex, the
@@ -202,6 +206,11 @@ struct ShadowSettings {
     float depthBiasMeters = 0.01f;   // the stored depth is pulled this far towards the light
     int pcfRadius = 1;               // taps either side of the filter, each a 2x2 hardware comparison: 0 = 2x2, 1 = 3x3 taps, ...
     bool stabilize = true;           // snap the cascades to the texel grid (off: the edges shimmer when the camera moves)
+    // Task 5.6: spot and point lights with castsShadows share the atlas, the ones that are biggest on screen first; this many tiles at most
+    // (0 = no local shadows; at most 32 and the atlas's own tile count). Lights that do not fit are lit without a shadow
+    // (render.shadow.atlas_dropped). The normal and depth biases and the PCF radius above apply to them too.
+    int atlasBudget = 16;
+    bool showAtlas = false;          // draw the atlas as an inset in the bottom left corner of the picture (debug view)
 };
 
 struct RenderView {
@@ -296,7 +305,9 @@ class STOK_API Renderer {
     // pre-pass), render.overdraw.fragments (lit fragment invocations of the last counted frame whose slot was reused; 0 until then),
     // render.overdraw.pixels (target pixels), render.depthPrepass.draws (draws of the last pre-pass), render.graph.passes / .barriers /
     // .transients / .culled (Task 5.4b, the last frame's render graph), render.shadow.cascades (0 = no shadow pass in the last frame),
-    // render.shadow.casters (draws that cast), render.shadow.draws (casters x cascades recorded), render.shadow.size, render.shadow.mapBytes (Task 5.5).
+    // render.shadow.casters (draws that cast), render.shadow.draws (casters x cascades recorded), render.shadow.size, render.shadow.mapBytes (Task 5.5),
+    // render.shadow.atlas_lights (lights shadowed through the atlas), .atlas_tiles (tiles drawn), .atlas_dropped (lights that did not fit), .atlas_draws
+    // (casters x tiles recorded), .atlas_size, .atlas_bytes and gpu.pass.shadow_atlas.us (Task 5.6).
     void reportStats(FrameStats &stats) const;
 
     struct Impl;
@@ -309,7 +320,8 @@ class STOK_API Renderer {
 // render.width and render.height (the offscreen target size the player uses, read at startup), render.clear_color
 // (string "r g b" or "r g b a", linear) and render.test_triangle (bool) and render.test_cube (bool), render.camera_position and
 // render.camera_target ("x y z", Task 3.3b), render.debug_view (none|normals|base_color), render.exposure and render.ambient (Task 5.2),
-// render.shadow, render.shadow.size, .distance, .lambda, .normal_bias, .depth_bias, .pcf and .stabilize (Task 5.5).
+// render.shadow, render.shadow.size, .distance, .lambda, .normal_bias, .depth_bias, .pcf and .stabilize (Task 5.5),
+// render.shadow.atlas_size, .atlas_tile, .atlas_budget and .atlas_view (Task 5.6).
 // Safe to call twice.
 STOK_API void registerRenderCVars(CVarRegistry &registry);
 // Parses a render.debug_view value ("none", "normals" or "base_color").

@@ -37,6 +37,7 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //                checker cells), drawn in scrambled order: the fragment shader picks the texture by the index in the push constants.
 //   spheres      (Task 5.2) 7 x 7 spheres: metallic 0..1 left to right, roughness 0.05..1 bottom to top, lit by a sun and a point light.
 //   shadows      (Task 5.5) a long ground with boxes, a pole and spheres at growing distances under a sun that casts cascaded shadows.
+//   local_shadows (Task 5.6) a ground, boxes and a sphere lit by a spot and a point light that both cast shadows through the atlas.
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,

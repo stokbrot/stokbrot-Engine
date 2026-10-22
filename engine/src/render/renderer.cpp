@@ -12,6 +12,7 @@
 #include "stok/core/memory.hpp"
 #include "stok/core/vfs.hpp"
 #include "stok/render/render_graph.hpp"
+#include "stok/render/shadow_atlas.hpp"
 #include "stok/render/shadow_cascades.hpp"
 #include "stok/render/test_scene.hpp"
 #include "stok/render/ui_theme.hpp"
@@ -91,7 +92,7 @@ struct LightGpu {
     float direction[4];
     float radiance[4];      // colour * intensity
     float spot[4];          // x: angle scale, y: angle offset
-    uint32_t info[4];       // x: LIGHT_GPU_*, y: 1 = shadowed by the cascades
+    uint32_t info[4];       // x: LIGHT_GPU_*, y: 1 = shadowed by the cascades, 2 = by atlas tiles; z: first tile, w: tile count
 };
 static_assert(sizeof(LightGpu) == 80);
 constexpr uint32_t LIGHT_GPU_DIRECTIONAL = 0;
@@ -109,8 +110,11 @@ struct SceneGpu {
     float cascadeTexel[4];
     float cascadeDepthRange[4];
     float cascadeViewProjection[MAX_SHADOW_CASCADES][16];
+    float atlasParams[4];    // x tiles per row, y 1 / tiles per row, z 1 / atlas size, w tile size (Task 5.6)
+    float atlasViewProjection[MAX_ATLAS_TILES][16];
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 32 * 64);
+static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
     MaterialDesc desc;
@@ -296,6 +300,20 @@ struct Renderer::Impl {
     int64_t shadowDrawCalls = 0;             // casters x cascades recorded into the last shadow pass
     int64_t shadowCasterCount = 0;           // casters of the last frame
     int64_t shadowCascadeCount = 0;          // cascades of the last frame (0 = no shadow pass)
+    // Task 5.6, the atlas of spot and point light shadows (decision 035): one D32 image cut into square tiles, written by the `shadow_atlas` pass
+    // (one render pass, a viewport per tile), read by the lit shader through set 2 binding 2. Created once with the pipelines.
+    uint32_t atlasSize = 2048;
+    uint32_t atlasTile = 512;
+    GpuImageHandle atlasMap;
+    VkImage atlasImage = VK_NULL_HANDLE;
+    VkImageView atlasView = VK_NULL_HANDLE;
+    VkPipeline atlasViewPipeline = VK_NULL_HANDLE; // the inset that shows the atlas (RenderView::shadow.showAtlas)
+    RgState atlasState;
+    AtlasPlan atlasPlan;
+    bool atlasThisFrame = false;                   // the last prepared frame renders the atlas pass
+    int64_t atlasLightCount = 0;                   // lights shadowed through the atlas in the last frame
+    int64_t atlasDropped = 0;                      // lights that asked and did not fit
+    int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
 
     bool createTarget(uint32_t newWidth, uint32_t newHeight, std::string *error);
@@ -870,6 +888,33 @@ bool Renderer::Impl::createPipelines(std::string *error) {
             return fail(error, message);
         }
     }
+    // Task 5.6: the inset that shows the shadow atlas (a full-screen triangle into a corner viewport, no depth test)
+    {
+        const std::string viewPath = "engine://shaders/atlas_view.spv";
+        const std::optional<std::vector<uint8_t>> viewSpirv = vfs->readFile(viewPath, &readError);
+        if (!viewSpirv) {
+            return fail(error, std::format("cannot load shader {}: {}", viewPath, readError));
+        }
+        const VkShaderModule viewModule = gpu.createShaderModule(viewSpirv->data(), viewSpirv->size(), "atlas_view.spv", message);
+        if (viewModule == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+        GpuGraphicsPipelineDesc viewDesc = meshDesc;
+        viewDesc.name = "pipeline.atlas_view";
+        viewDesc.vertex = viewModule;
+        viewDesc.fragment = viewModule;
+        viewDesc.vertexEntry = "vsAtlasView";
+        viewDesc.fragmentEntry = "fsAtlasView";
+        viewDesc.blend = false;
+        viewDesc.depthTest = false;
+        viewDesc.depthWrite = false;
+        viewDesc.cullMode = VK_CULL_MODE_NONE;
+        atlasViewPipeline = gpu.createGraphicsPipeline(viewDesc, message);
+        vkDestroyShaderModule(gpu.device.device, viewModule, nullptr);
+        if (atlasViewPipeline == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+    }
     return !uiEnabled || createUiPipeline(error);
 }
 
@@ -931,7 +976,7 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     }
 
     // + 1 sampled image and sampler and a set for the shadow map (Task 5.5)
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 1}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 1}};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 2}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 1}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
@@ -1097,12 +1142,37 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         return fail(error, message);
     }
 
-    const VkDescriptorSetLayoutBinding bindings[2] = {
+    // Task 5.6: the atlas, a plain 2D depth image with one view (attachment and sampled)
+    {
+        GpuImageDesc atlasDesc;
+        atlasDesc.width = atlasDesc.height = atlasSize;
+        atlasDesc.format = GpuFormat::Depth32Float;
+        atlasDesc.usage = GpuImageUsage::DepthTarget | GpuImageUsage::Sampled;
+        atlasDesc.tag = GpuMemoryTag::RenderTarget;
+        atlasDesc.name = "renderer.shadow_atlas";
+        atlasMap = device->createImage(atlasDesc, error);
+        if (atlasMap.isNull()) {
+            return false;
+        }
+        {
+            std::lock_guard lock(gpu.resourceMutex);
+            atlasImage = gpu.images.get(atlasMap)->image;
+        }
+        GpuImageViewDesc atlasViewDesc;
+        atlasViewDesc.name = "renderer.shadow_atlas.view";
+        atlasView = gpu.createImageView(atlasMap, atlasViewDesc, message);
+        if (atlasView == VK_NULL_HANDLE) {
+            return fail(error, message.empty() ? "cannot create the shadow atlas view" : message);
+        }
+    }
+
+    const VkDescriptorSetLayoutBinding bindings[3] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutInfo.bindingCount = 2;
+    layoutInfo.bindingCount = 3;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1120,7 +1190,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     VkDescriptorImageInfo samplerInfo{};
     samplerInfo.sampler = shadowSampler;
-    VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    VkDescriptorImageInfo atlasInfo{};
+    atlasInfo.imageView = atlasView;
+    atlasInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet writes[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     writes[0].dstSet = shadowSet;
     writes[0].dstBinding = 0;
     writes[0].descriptorCount = 1;
@@ -1131,8 +1204,15 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     writes[1].descriptorCount = 1;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     writes[1].pImageInfo = &samplerInfo;
-    vkUpdateDescriptorSets(vkDevice, 2, writes, 0, nullptr);
-    shadowState = {};
+    writes[2].dstSet = shadowSet;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[2].pImageInfo = &atlasInfo;
+    vkUpdateDescriptorSets(vkDevice, 3, writes, 0, nullptr);
+    shadowState = atlasState = {};
+    STOK_LOG_INFO(Render, "shadow atlas {} x {}, tiles of {} ({} tiles, {} MiB)", atlasSize, atlasSize, atlasTile,
+                  (atlasSize / atlasTile) * (atlasSize / atlasTile), static_cast<uint64_t>(atlasSize) * atlasSize * 4 / (1024 * 1024));
     STOK_LOG_INFO(Render, "shadow map {} x {} x {} cascades ({} MiB)", shadowSize, shadowSize, MAX_SHADOW_CASCADES,
                   static_cast<uint64_t>(shadowSize) * shadowSize * 4 * MAX_SHADOW_CASCADES / (1024 * 1024));
     return true;
@@ -1143,6 +1223,19 @@ void Renderer::Impl::destroyPipelines() {
     if (shadowPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, shadowPipeline, nullptr);
         shadowPipeline = VK_NULL_HANDLE;
+    }
+    if (atlasViewPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, atlasViewPipeline, nullptr);
+        atlasViewPipeline = VK_NULL_HANDLE;
+    }
+    if (atlasView != VK_NULL_HANDLE) {
+        vkDestroyImageView(gpu.device.device, atlasView, nullptr);
+        atlasView = VK_NULL_HANDLE;
+    }
+    if (!atlasMap.isNull()) {
+        device->destroyImage(atlasMap);
+        atlasMap = {};
+        atlasImage = VK_NULL_HANDLE;
     }
     if (shadowSampler != VK_NULL_HANDLE) {
         vkDestroySampler(gpu.device.device, shadowSampler, nullptr);
@@ -1315,6 +1408,14 @@ std::unique_ptr<Renderer> Renderer::create(GpuDevice &device, const RendererConf
         return nullptr;
     }
     impl->shadowSize = config.shadowMapSize;
+    if (config.shadowAtlasSize < 256 || config.shadowAtlasSize > 8192 || config.shadowAtlasSize > gpu.device.physical_device.properties.limits.maxImageDimension2D ||
+        config.shadowAtlasTile < 64 || config.shadowAtlasTile > config.shadowAtlasSize || config.shadowAtlasSize % config.shadowAtlasTile != 0) {
+        fail(error, std::format("cannot create the shadow atlas: a size of {} with tiles of {} is not valid (size 256..8192, tile 64.., size a multiple of the tile)",
+                                config.shadowAtlasSize, config.shadowAtlasTile));
+        return nullptr;
+    }
+    impl->atlasSize = config.shadowAtlasSize;
+    impl->atlasTile = config.shadowAtlasTile;
     if (config.ui && config.vfs == nullptr) {
         fail(error, "RendererConfig::ui needs RendererConfig::vfs (the UI shader is loaded from engine://)");
         return nullptr;
@@ -1598,11 +1699,19 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         resources.set(swapchainRes, swapchainImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
     }
 
+    const RgResource atlasRes = graph.importImage("shadow_atlas", impl_->atlasState);
+    resources.set(atlasRes, impl_->atlasImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT);
     const bool shadows = impl_->shadowsThisFrame;
     const RgPass shadowPass = shadows ? graph.addPass("shadow", true) : 0;
     if (shadows) {
         graph.use(shadowPass, shadowRes, RgAccess::DepthTarget, true); // every cascade is cleared and redrawn each frame
     }
+    const bool atlasPassRuns = impl_->atlasThisFrame;
+    const RgPass atlasPass = atlasPassRuns ? graph.addPass("shadow_atlas", true) : 0;
+    if (atlasPassRuns) {
+        graph.use(atlasPass, atlasRes, RgAccess::DepthTarget, true); // all tiles are cleared and redrawn each frame
+    }
+    const bool showAtlas = view.shadow.showAtlas && impl_->atlasViewPipeline != VK_NULL_HANDLE;
     const RgPass prepassPass = prepass ? graph.addPass("depth_prepass", true) : 0;
     if (prepass) {
         graph.use(prepassPass, depthRes, RgAccess::DepthTarget, true);
@@ -1612,6 +1721,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
     if (impl_->litThisFrame) {
         graph.use(scenePass, shadowRes, RgAccess::SampledRead); // the lit shader reads the cascades (never-written ones are not sampled: no light uses them)
+    }
+    if (impl_->litThisFrame || showAtlas) {
+        graph.use(scenePass, atlasRes, RgAccess::SampledRead); // ... and the atlas tiles (the inset shows all of it)
     }
     const RgPass blitPass = graph.addPass("blit", true);
     graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
@@ -1692,6 +1804,58 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             }
             vkCmdEndRendering(commands);
         }
+        device.endPass();
+    };
+
+    const auto recordShadowAtlas = [&] {
+        // Task 5.6: one render pass over the whole atlas (cleared to the far side), then every tile is the casters seen from one light face
+        device.beginPass("shadow_atlas");
+        STOK_PROFILE_ZONE("shadow atlas pass");
+        emit();
+        const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
+        const VkRect2D whole{{0, 0}, {impl_->atlasSize, impl_->atlasSize}};
+        VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depthAttachment.imageView = impl_->atlasView;
+        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depthAttachment.clearValue.depthStencil = {1.0f, 0};
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = whole;
+        rendering.layerCount = 1;
+        rendering.pDepthAttachment = &depthAttachment;
+        vkCmdBeginRendering(commands, &rendering);
+        if (!impl_->shadowCasters.empty()) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->shadowPipeline);
+            vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+            const uint32_t tilesPerRow = impl_->atlasSize / impl_->atlasTile;
+            for (uint32_t tileIndex = 0; tileIndex < impl_->atlasPlan.tiles.size(); ++tileIndex) {
+                const AtlasTile &tile = impl_->atlasPlan.tiles[tileIndex];
+                const VkViewport viewport{static_cast<float>(tile.x * impl_->atlasTile), static_cast<float>(tile.y * impl_->atlasTile),
+                                          static_cast<float>(impl_->atlasTile), static_cast<float>(impl_->atlasTile), 0.0f, 1.0f};
+                const VkRect2D scissor{{static_cast<int32_t>(tile.x * impl_->atlasTile), static_cast<int32_t>(tile.y * impl_->atlasTile)},
+                                       {impl_->atlasTile, impl_->atlasTile}};
+                STOK_ASSERT(tile.x < tilesPerRow && tile.y < tilesPerRow, "atlas tile {} is outside the atlas", tileIndex);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                uint32_t casterIndex = 0;
+                for (const PreparedDraw &draw : impl_->shadowCasters) {
+                    MeshPushConstants constants{};
+                    constants.drawAddress = meshFrame.drawAddress;
+                    constants.materialAddress = meshFrame.materialAddress;
+                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.sceneAddress = meshFrame.sceneAddress;
+                    constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
+                    constants.viewFlags = 0x100u | tileIndex; // the shadow vertex shader takes the atlas matrix of this tile
+                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
+                    ++impl_->drawCalls;
+                    ++impl_->atlasDrawCalls;
+                }
+            }
+        }
+        vkCmdEndRendering(commands);
         device.endPass();
     };
 
@@ -1838,6 +2002,19 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     impl_->trianglesDrawn += 2;
                 }
             }
+            if (showAtlas) {
+                STOK_PROFILE_ZONE("atlas inset");
+                const float side = static_cast<float>(std::max<uint32_t>(std::min(impl_->width, impl_->height) / 2, 1));
+                const VkViewport viewport{0.0f, static_cast<float>(impl_->height) - side, side, side, 0.0f, 1.0f};
+                const VkRect2D scissor{{0, static_cast<int32_t>(impl_->height - static_cast<uint32_t>(side))}, {static_cast<uint32_t>(side), static_cast<uint32_t>(side)}};
+                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->atlasViewPipeline);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdDraw(commands, 3, 1, 0, 0);
+                ++impl_->drawCalls;
+            }
             vkCmdEndRendering(commands);
         }
         device.endPass();
@@ -1925,6 +2102,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         const RgPass id = passPlan.pass;
         if (shadows && id == shadowPass) {
             recordShadow();
+        } else if (atlasPassRuns && id == atlasPass) {
+            recordShadowAtlas();
         } else if (prepass && id == prepassPass) {
             recordPrepass();
         } else if (id == scenePass) {
@@ -2156,9 +2335,11 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     drawsOpaque = drawsBlend = 0;
     prepassThisFrame = false;
     countingThisFrame = false;
-    litThisFrame = shadowsThisFrame = false;
+    litThisFrame = shadowsThisFrame = atlasThisFrame = false;
     shadowCasters.clear();
     shadowCasterCount = shadowCascadeCount = shadowDrawCalls = 0;
+    atlasLightCount = atlasDropped = atlasDrawCalls = 0;
+    atlasPlan.tiles.clear();
     GpuDevice::Impl &gpu = gpuInternal(*device);
     FrameData &frame = frameData[gpu.currentSlot];
     if (frame.overdrawPending) { // the frame that used this slot is finished (beginFrame waited for it)
@@ -2235,7 +2416,48 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             }
         }
     }
-    if (shadowLight >= 0) {
+    // Task 5.6: the spot and point lights that ask for shadows share the atlas; the planner gives tiles to the biggest on screen first
+    std::vector<size_t> atlasLightIndex; // RenderList::lights index of each light that asked
+    std::vector<AtlasLightInput> atlasInputs;
+    if (view.debugView == DebugView::None && view.shadow.enabled && view.shadow.atlasBudget > 0 && shadowPipeline != VK_NULL_HANDLE) {
+        const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        for (size_t i = 0; i < lightCount; ++i) {
+            const RenderLight &light = view.list.lights[i];
+            if (light.type == LightType::Directional || !light.castsShadows) {
+                continue;
+            }
+            AtlasLightInput input;
+            input.point = light.type == LightType::Point;
+            std::copy(light.position, light.position + 3, input.position);
+            std::copy(light.direction, light.direction + 3, input.direction);
+            input.range = light.range;
+            input.outerConeDegrees = light.outerConeDegrees;
+            atlasInputs.push_back(input);
+            atlasLightIndex.push_back(i);
+        }
+    }
+    bool atlasWanted = false;
+    if (!atlasInputs.empty()) {
+        STOK_PROFILE_ZONE("plan shadow atlas");
+        AtlasPlanInput plan;
+        plan.lights = atlasInputs;
+        std::copy(view.list.camera.position, view.list.camera.position + 3, plan.cameraPosition);
+        plan.tilesPerRow = atlasSize / atlasTile;
+        plan.budget = static_cast<uint32_t>(std::clamp(view.shadow.atlasBudget, 0, static_cast<int>(MAX_ATLAS_TILES)));
+        std::string why;
+        if (planShadowAtlas(plan, &atlasPlan, &why)) {
+            atlasWanted = !atlasPlan.tiles.empty();
+            atlasDropped = atlasPlan.dropped;
+        } else {
+            atlasPlan.tiles.clear();
+            atlasPlan.lights.clear();
+            if (!shadowWarned) {
+                shadowWarned = true;
+                STOK_LOG_WARN(Render, "no local light shadows: {}", why);
+            }
+        }
+    }
+    if (shadowLight >= 0 || atlasWanted) {
         STOK_PROFILE_ZONE("collect shadow casters");
         for (const MeshDraw &draw : view.list.draws) {
             if ((draw.flags & (DRAW_CASTS_SHADOW | DRAW_SHADOW_ONLY)) == 0) {
@@ -2424,6 +2646,24 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             shadowCascadeCount = cascades.count;
             shadowCasterCount = static_cast<int64_t>(shadowCasters.size());
         }
+        if (atlasWanted) {
+            const uint32_t tilesPerRow = atlasSize / atlasTile;
+            scene->atlasParams[0] = static_cast<float>(tilesPerRow);
+            scene->atlasParams[1] = 1.0f / static_cast<float>(tilesPerRow);
+            scene->atlasParams[2] = 1.0f / static_cast<float>(atlasSize);
+            scene->atlasParams[3] = static_cast<float>(atlasTile);
+            scene->shadowParams[0] = view.shadow.normalBiasTexels;
+            scene->shadowParams[1] = view.shadow.depthBiasMeters;
+            scene->shadowParams[2] = static_cast<float>(std::clamp(view.shadow.pcfRadius, 0, 3));
+            for (size_t t = 0; t < atlasPlan.tiles.size(); ++t) {
+                std::copy(atlasPlan.tiles[t].viewProjection, atlasPlan.tiles[t].viewProjection + 16, scene->atlasViewProjection[t]);
+            }
+            atlasThisFrame = true;
+            for (const AtlasLightPlan &lightPlan : atlasPlan.lights) {
+                atlasLightCount += lightPlan.tileCount != 0 ? 1 : 0;
+            }
+            shadowCasterCount = static_cast<int64_t>(shadowCasters.size());
+        }
         auto *gpuLights = reinterpret_cast<LightGpu *>(scene + 1);
         for (size_t i = 0; i < count; ++i) {
             const RenderLight &light = view.list.lights[i];
@@ -2443,6 +2683,17 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             out.info[0] = light.type == LightType::Directional ? LIGHT_GPU_DIRECTIONAL : light.type == LightType::Spot ? LIGHT_GPU_SPOT : LIGHT_GPU_POINT;
             out.info[1] = haveCascades && static_cast<int>(i) == shadowLight ? 1u : 0u;
             gpuLights[i] = out;
+        }
+        if (atlasWanted) {
+            for (size_t k = 0; k < atlasLightIndex.size(); ++k) {
+                const AtlasLightPlan &lightPlan = atlasPlan.lights[k];
+                if (lightPlan.tileCount != 0 && atlasLightIndex[k] < count) {
+                    LightGpu &out = gpuLights[atlasLightIndex[k]];
+                    out.info[1] = 2;
+                    out.info[2] = lightPlan.firstTile;
+                    out.info[3] = lightPlan.tileCount;
+                }
+            }
         }
         flush(frame.sceneBuffer, bytes);
 
@@ -2716,6 +2967,12 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.shadow.draws", impl_->shadowDrawCalls);
     stats.setCounter("render.shadow.size", impl_->shadowSize);
     stats.setCounter("render.shadow.mapBytes", static_cast<int64_t>(impl_->shadowSize) * impl_->shadowSize * 4 * MAX_SHADOW_CASCADES);
+    stats.setCounter("render.shadow.atlas_lights", impl_->atlasLightCount);
+    stats.setCounter("render.shadow.atlas_tiles", static_cast<int64_t>(impl_->atlasPlan.tiles.size()));
+    stats.setCounter("render.shadow.atlas_dropped", impl_->atlasDropped);
+    stats.setCounter("render.shadow.atlas_draws", impl_->atlasDrawCalls);
+    stats.setCounter("render.shadow.atlas_size", impl_->atlasSize);
+    stats.setCounter("render.shadow.atlas_bytes", static_cast<int64_t>(impl_->atlasSize) * impl_->atlasSize * 4);
     stats.setCounter("render.graph.passes", impl_->graphPasses);
     stats.setCounter("render.graph.barriers", impl_->graphBarriers);
     stats.setCounter("render.graph.transients", impl_->graphTransients);
@@ -2858,6 +3115,22 @@ void registerRenderCVars(CVarRegistry &registry) {
                               const int64_t v = std::get<int64_t>(value);
                               return (v >= 0 && v <= 3) ? std::string() : "must be between 0 and 3, got " + std::to_string(v);
                           });
+    registry.add<int64_t>("render.shadow.atlas_size", 2048, "Texels per side of the spot and point light shadow atlas, 256..8192 (Task 5.6; read when the renderer is created)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 256 && v <= 8192) ? std::string() : "must be between 256 and 8192, got " + std::to_string(v);
+                          });
+    registry.add<int64_t>("render.shadow.atlas_tile", 512, "Texels per side of one atlas tile, 64..8192, the atlas size a multiple of it (Task 5.6; read when the renderer is created)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 64 && v <= 8192) ? std::string() : "must be between 64 and 8192, got " + std::to_string(v);
+                          });
+    registry.add<int64_t>("render.shadow.atlas_budget", 16, "Most atlas tiles used per frame, 0..32; a spot light takes 1, a point light 6 (Task 5.6; read when the player starts)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 0 && v <= 32) ? std::string() : "must be between 0 and 32, got " + std::to_string(v);
+                          });
+    registry.add<bool>("render.shadow.atlas_view", false, "Draw the shadow atlas as an inset in the bottom left corner (Task 5.6; read when the player starts)");
     registry.add<bool>("render.shadow.stabilize", true, "Snap the cascades to the shadow texel grid so edges do not shimmer when the camera moves (Task 5.5; read when the player starts)");
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
     registry.add<std::string>("render.debug_view", "none", "What meshes show: none (lit), normals or base_color (the unlit base colour; Task 3.3b, 5.1, 5.2; read when the player starts)",

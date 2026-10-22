@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows"};
     return NAMES;
 }
 
@@ -382,6 +382,74 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.05f;
         scene.ambient[1] = 0.05f;
         scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
+    } else if (name == "local_shadows") {
+        // a ground, a box, a pillar and a sphere lit by a spot light and a point light that both cast shadows (the shadow atlas); no sun
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "local_shadows_box", error);
+        const MeshHandle sphere = box.isNull() ? MeshHandle{} : renderer.createMesh(makeUvSphere(0.5f), "local_shadows_sphere", error);
+        if (box.isNull() || sphere.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.6f;
+        groundDesc.roughness = 0.9f;
+        MaterialDesc objectDesc;
+        objectDesc.baseColor[0] = 0.85f;
+        objectDesc.baseColor[1] = 0.45f;
+        objectDesc.baseColor[2] = 0.25f;
+        objectDesc.roughness = 0.6f;
+        const MaterialHandle groundMaterial = renderer.createMaterial(groundDesc, "local_shadows_ground", error);
+        const MaterialHandle objectMaterial = groundMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(objectDesc, "local_shadows_object", error);
+        if (groundMaterial.isNull() || objectMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MeshHandle mesh, MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(box, groundMaterial, {0.0f, -0.1f, 0.0f}, {20.0f, 0.2f, 20.0f});
+        add(box, objectMaterial, {-3.0f, 0.75f, 0.0f}, {1.5f, 1.5f, 1.5f});
+        add(box, objectMaterial, {3.0f, 1.5f, -1.0f}, {0.6f, 3.0f, 0.6f});
+        add(sphere, objectMaterial, {0.5f, 0.6f, 2.0f}, {1.2f, 1.2f, 1.2f});
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 7.0f, 9.0f};
+        scene.camera.target = {0.0f, 0.0f, 0.0f};
+        scene.camera.farPlane = 100.0f;
+        RenderLight spot;
+        spot.type = LightType::Spot;
+        spot.position[0] = -6.0f;
+        spot.position[1] = 5.0f;
+        spot.position[2] = 3.0f;
+        spot.direction[0] = 0.8f;
+        spot.direction[1] = -0.7f;
+        spot.direction[2] = -0.35f;
+        spot.color[0] = 1.0f;
+        spot.color[1] = 0.9f;
+        spot.color[2] = 0.7f;
+        spot.intensity = 160.0f;
+        spot.range = 25.0f;
+        spot.innerConeDegrees = 25.0f;
+        spot.outerConeDegrees = 38.0f;
+        spot.castsShadows = true;
+        RenderLight bulb;
+        bulb.type = LightType::Point;
+        bulb.position[0] = 2.0f;
+        bulb.position[1] = 3.0f;
+        bulb.position[2] = 1.5f;
+        bulb.color[0] = 0.6f;
+        bulb.color[1] = 0.75f;
+        bulb.color[2] = 1.0f;
+        bulb.intensity = 45.0f;
+        bulb.range = 14.0f;
+        bulb.castsShadows = true;
+        scene.lights = {spot, bulb};
+        scene.ambient[0] = 0.02f;
+        scene.ambient[1] = 0.02f;
+        scene.ambient[2] = 0.03f;
         scene.ownLighting = true;
     } else {
         if (error != nullptr) {

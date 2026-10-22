@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tri = tmp / "tri"
     tri.mkdir()
     # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
-    for run, expect_hit in (("cold", 5), ("warm", 13)):
+    for run, expect_hit in (("cold", 5), ("warm", 14)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 13 pipelines (triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, textured), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 13 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 14 pipelines (triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 14 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -280,6 +280,40 @@ r = subprocess.run(
 check("shadows: player exits 0 with render.shadow=false", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
 r = compare(shot_off, GOLDEN_DIR / "shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
 check("shadows: with render.shadow=false the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+
+# Task 5.6: spot and point light shadows in the atlas. A warm spot and a blue point light over a box, a pillar and a sphere: 2 lights, 7 tiles
+# (1 + 6), 28 atlas draws (4 casters x 7), nothing dropped, a gpu.pass.shadow_atlas.us entry when timestamps exist; with the atlas budget at 0 the
+# picture must differ, and with render.shadow.atlas_view only the inset corner changes.
+shot_ls, stats_ls = tmp / "local_shadows.png", tmp / "local_shadows.json"
+ls_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=local_shadows"]
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "ls_user"), "--frames", "3", "--screenshot", str(shot_ls), "--stats", str(stats_ls),
+     "--set", "gpu.validation=true"] + ls_args, capture_output=True, text=True, timeout=60)
+check("local_shadows: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_ls, GOLDEN_DIR / "local_shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("local_shadows: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+c = json.loads(stats_ls.read_text()) if stats_ls.exists() else {}
+c = c.get("counters", c)
+check("local_shadows: zero validation errors and warnings, nothing leaked, 2 lights, 7 tiles, 28 draws, none dropped",
+      c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+      and c.get("render.shadow.atlas_lights") == 2 and c.get("render.shadow.atlas_tiles") == 7 and c.get("render.shadow.atlas_draws") == 28
+      and c.get("render.shadow.atlas_dropped") == 0, {k: v for k, v in c.items() if k.startswith("render.shadow")})
+if c.get("gpu.timestamps") == 1:
+    check("local_shadows: gpu.pass.shadow_atlas.us is reported", "gpu.pass.shadow_atlas.us" in c, sorted(k for k in c if k.startswith("gpu.pass")))
+shot_ls_off = tmp / "local_shadows_off.png"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "ls_user"), "--frames", "3", "--screenshot", str(shot_ls_off)] + ls_args +
+    ["--set", "render.shadow.atlas_budget=0"], capture_output=True, text=True, timeout=60)
+check("local_shadows: player exits 0 with render.shadow.atlas_budget=0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_ls_off, GOLDEN_DIR / "local_shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("local_shadows: with atlas_budget=0 the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+shot_ls_view = tmp / "local_shadows_view.png"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "ls_user"), "--frames", "3", "--screenshot", str(shot_ls_view)] + ls_args +
+    ["--set", "render.shadow.atlas_view=true"], capture_output=True, text=True, timeout=60)
+check("local_shadows: player exits 0 with render.shadow.atlas_view", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_ls_view, GOLDEN_DIR / "local_shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("local_shadows: the atlas inset changes the picture (a 90 x 90 corner)", r.returncode != 0, r.stdout + r.stderr)
 
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"

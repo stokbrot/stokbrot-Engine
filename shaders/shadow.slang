@@ -1,5 +1,5 @@
-// The shadow pass (Task 5.5): the casters drawn depth-only into one layer of the cascade array. The vertex stage projects with the cascade matrix
-// of the scene record (the cascade index arrives in the push constant viewFlags); the fragment stage only cuts the holes of alpha-masked
+// The shadow passes (Task 5.5, 5.6): the casters drawn depth-only into one layer of the cascade array or one tile of the shadow atlas. The vertex
+// stage projects with the matrix of the scene record that the push constant viewFlags names; the fragment stage only cuts the holes of alpha-masked
 // materials (foliage), sampling the base colour at mip 0 so no derivatives are needed. Shares the records and the vertex pulling with the lit
 // shaders (lib/mesh_common.slang).
 
@@ -15,7 +15,10 @@ ShadowVsOut vsShadow(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVert
     const DrawGpu draw = pc.draws[pc.drawIndex];
     float *v = pc.vertices + (vertexId + baseVertex) * 12;
     ShadowVsOut output;
-    output.position = mul(pc.scene->cascadeViewProj[pc.viewFlags], mul(draw.model, float4(v[0], v[1], v[2], 1.0)));
+    // viewFlags: a cascade index, or 0x100 + a tile of the shadow atlas (Task 5.6)
+    const bool atlas = (pc.viewFlags & 0x100u) != 0;
+    const float4 world = mul(draw.model, float4(v[0], v[1], v[2], 1.0));
+    output.position = atlas ? mul(pc.scene->atlasViewProj[pc.viewFlags & 0xffu], world) : mul(pc.scene->cascadeViewProj[pc.viewFlags], world);
     output.uv = float2(v[6], v[7]);
     return output;
 }

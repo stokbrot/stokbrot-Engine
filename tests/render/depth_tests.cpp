@@ -204,7 +204,7 @@ TEST_CASE("Depth: the convention scene shows X to the right, Y up and Z towards 
 TEST_CASE("Depth: the depth buffer is a second render target that follows the target size") {
     CleanRun clean;
     Scene scene;
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 4); // colour + depth + HDR scene target + shadow map (Task 5.5)
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 5); // colour + depth + HDR scene target + shadow map (Task 5.5) + shadow atlas (Task 5.6)
     CHECK(scene.device->memoryStats().bytes[static_cast<int>(GpuMemoryTag::RenderTarget)] >=
           static_cast<int64_t>(WIDTH) * HEIGHT * 16);
     scene.renderer->renderFrame({}, false);

@@ -271,7 +271,7 @@ synchronization validation (`gpu.sync_validation`) reports zero hazards; stats `
 error-prone task in the project; give it extra review time. 🧑
 **5.5 Cascaded shadow maps.** ✅ done 2026-10-22 (decision 034; ARCHITECTURE "Cascaded shadow maps"; 🧑 acne/peter-panning look still open) 4 stabilised cascades, bias cvars, PCF, shadow-only draws honoured. Acceptance: goldens; **shimmer test** (sub-texel camera moves, shadow
 edge pixels change <= tolerance); stats `render.shadow.draws`, `gpu.pass.shadow.us`. 🧑 look for acne/peter-panning.
-**5.6 Spot and point shadows in an atlas.** One D32 atlas, spot = 1 tile, point = 6, priority by screen size, budget cvar. Acceptance: golden with a spot and a point light;
+**5.6 Spot and point shadows in an atlas.** ✅ done 2026-10-22 (decision 035; ARCHITECTURE "Spot and point shadows"; static-geometry caching not done, noted as open; 🧑 look of cube-face seams still open) One D32 atlas, spot = 1 tile, point = 6, priority by screen size, budget cvar. Acceptance: golden with a spot and a point light;
 atlas debug view; `render.shadow.atlas_dropped`. Static-geometry shadow caching for local lights (re-render only when something moves in range) only if the budget needs it; otherwise noted as open.
 **5.7 Sky and IBL precompute (compute).** Procedural sky cube, optional equirect HDRI (`render.environment`), irradiance, prefiltered specular mips, BRDF LUT, recomputed
 only on change (`render.ibl.recomputes`); a CC0 HDRI joins `tools/fetch_test_assets.py`. Acceptance: **furnace test** (white sphere in a white environment within 2%,

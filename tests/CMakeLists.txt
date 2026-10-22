@@ -36,6 +36,7 @@ add_executable(stok_tests
     gpu/gpu_swapchain_tests.cpp
     render/camera_tests.cpp
     render/render_graph_tests.cpp
+    render/shadow_atlas_tests.cpp
     render/shadow_cascade_tests.cpp
     render/shadow_tests.cpp
     render/depth_tests.cpp
