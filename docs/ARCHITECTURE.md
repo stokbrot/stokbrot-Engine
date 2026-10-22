@@ -395,6 +395,12 @@ The device layer turns keyboard, mouse and gamepad activity into state. The acti
 - Behaviour pinned by numbers in `tests/physics/character_tests.cpp` (`Character: ...`, 10 cases): rest height within 3 cm, walking speed, wall slide, 0.2 m stairs climbed and a 0.6 m step refused, 30 degree slope climbed and 60 degree refused (limit 45), steep ground slides, jump apex equals jumpHeight (1.2 m within 2 percent, air time 0.99 s), no double jump, crouch height 1.0 and refusal to stand under a 1.4 m ceiling, sensor Begin/End, ground surface, bit-identical runs, bad input.
 - Stats `physics.characters`, `physics.characterUpdates`; Tracy zones `PhysicsWorld::createCharacter/updateCharacter`; log category `physics`. Not done: acceleration/air control curves, pushing dynamic bodies, moving-platform tests, ECS component, input wiring; feel tuning is a human check (docs/HUMAN_CHECKS.md).
 
+### Camera rig (`stok/core/camera_rig.hpp`, Task 7.7, decision 052)
+
+- `CameraRig::update(CameraRigTarget{feet, eyeHeight}, lookDelta, dt, probe)` once per frame returns a `CameraRigPose` (position, orientation, forward, pivot, yaw, pitch, armLength, armBlocked, mode, `bodyHiddenFromOwner`, `armsVisible`). First person: eyes, body hidden from the owner, arms shown. Third person: `armLength` behind the pivot (optional `shoulderOffset`), arm shortened at once by the probe (never below `minArmLength`), grows back at `zoomOutSpeed`, body shown, arms hidden. `setMode` / `toggleMode` keep yaw, pitch and the followed position. Yaw 0 / pitch 0 look down -Z, positive yaw turns left, positive pitch looks up; pitch is clamped (85 degrees by default).
+- `PhysicsWorld::cameraProbe(filter)` sweeps a sphere with `sphereCast`: leave out the character (`filter.ignore = characterBody`) and triggers (layer mask).
+- Stats `camera.updates/probes/blockedUpdates/modeSwitches`, Tracy zone `CameraRig::update`, log category `camera`. Tests: `CameraRig: ...` (9 numeric cases, no physics) and `Camera: the spring arm ...` (against a wall, a trigger and the floor, `tests/physics/character_tests.cpp`). Not done: ECS camera/rig components and the glue that applies the pose and flags, smoothing, aim offsets, shake; feel is a human check.
+
 ## GPU device (`stok/gpu/gpu_device.hpp`)
 
 `GpuDevice::create(config, &error)` makes the Vulkan instance, picks a physical device and creates the logical device with one

@@ -1,0 +1,5 @@
+# 052 The camera rig is pure maths in core; collision comes in as a CameraProbe
+
+- `stok/core/camera_rig.hpp` (`CameraRig`) turns feet + eye height + look deltas into a pose and the visibility the character meshes need (`bodyHiddenFromOwner`, `armsVisible`). It cannot include physics or render (core is the bottom layer), so the spring arm asks a `std::function` probe; `PhysicsWorld::cameraProbe(filter)` builds one from `sphereCast`. The glue that owns entities (runtime or a game module) copies the pose to the camera entity and the flags to `MeshRenderer`.
+- Switching keeps yaw, pitch and the followed position (no blend; the visibility flags flip with the switch). A shortened arm snaps in at once and grows back at `zoomOutSpeed`; after a switch to third person the first update takes the probed length at once.
+- Rejected: a new `gameplay` module (check_deps and ARCHITECTURE churn for ~150 lines), putting the rig in `physics` (it would drag Jolt-dependent code into a camera concept), a smoothed/damped follow (feel work, left to the human check).

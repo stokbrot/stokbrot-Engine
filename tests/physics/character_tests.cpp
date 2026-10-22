@@ -1,4 +1,5 @@
 // The character controller (Task 7.6): scenario tests with numeric assertions. No GPU, no window.
+#include "stok/core/camera_rig.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/physics/physics_world.hpp"
 
@@ -383,4 +384,53 @@ TEST_CASE("Character: bad input is refused and stale ids do nothing") {
     CHECK_FALSE(world->updateCharacter(id, walk(1.0f), DT));
     world->reportStats(frame);
     CHECK(frame.counters().at("physics.characters") == 0);
+}
+
+TEST_CASE("Camera: the spring arm stops in front of a wall behind the character and ignores its own body and triggers") {
+    auto world = makeWorld();
+    floor(*world);
+    PhysicsCharacterDesc d;
+    d.position = {0.0f, 0.0f, 0.0f};
+    const PhysicsCharacterId id = spawn(*world, d);
+    run(*world, id, {}, 0.5f);
+
+    PhysicsBodyDesc zone; // a trigger volume around the camera path must not block it
+    zone.type = PhysicsBodyType::Kinematic;
+    zone.layer = "trigger";
+    zone.sensor = true;
+    zone.shape = PhysicsShapeDesc::box({2.0f, 2.0f, 0.3f});
+    zone.position = {0.0f, 1.6f, 1.0f};
+    std::string error;
+    REQUIRE(world->createBody(zone, &error).valid());
+
+    PhysicsQueryFilter filter;
+    filter.layerMask = *world->layerMask({"static", "dynamic"});
+    filter.ignore = world->characterBody(id);
+    const CameraProbe probe = world->cameraProbe(filter);
+
+    CameraRig rig; // looks down -Z, so the camera sits behind at +Z
+    rig.setMode(CameraMode::ThirdPerson);
+    const CameraRigTarget target{world->characterState(id)->position, 1.6f};
+    CameraRigPose pose = rig.update(target, {0.0f, 0.0f}, DT, probe);
+    CHECK(pose.armLength == doctest::Approx(3.0f));
+    CHECK_FALSE(pose.armBlocked);
+
+    solid(*world, {0.0f, 2.0f, 2.5f}, {5.0f, 3.0f, 0.5f}); // wall face at z = 2
+    pose = rig.update(target, {0.0f, 0.0f}, DT, probe);
+    CHECK(pose.armBlocked);
+    CHECK(pose.armLength == doctest::Approx(2.0f - 0.2f).epsilon(0.02)); // the sphere (radius 0.2) stops at the face
+    CHECK(pose.position.z + 0.2f <= 2.0f + 0.01f);
+
+    // a wall right behind the head: the arm shrinks to its minimum, the camera never leaves the room
+    solid(*world, {0.0f, 2.0f, 0.4f - 0.0f + 0.5f}, {5.0f, 3.0f, 0.5f}); // face at z = 0.4
+    pose = rig.update(target, {0.0f, 0.0f}, DT, probe);
+    CHECK(pose.armLength == doctest::Approx(0.25f));
+
+    // looking up from a floor: the arm swings below the eyes and stops at the floor
+    CameraRig upRig;
+    upRig.setMode(CameraMode::ThirdPerson);
+    upRig.setLook(0.0f, glm::radians(60.0f));
+    const CameraRigPose up = upRig.update({{10.0f, 0.0f, 0.0f}, 1.6f}, {0.0f, 0.0f}, DT, probe);
+    CHECK(up.armBlocked);
+    CHECK(up.position.y >= 0.2f - 0.01f); // sphere radius above the floor
 }

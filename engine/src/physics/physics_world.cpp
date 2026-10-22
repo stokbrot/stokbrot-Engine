@@ -946,6 +946,13 @@ std::vector<PhysicsBodyId> overlapShape(const JPH::PhysicsSystem &system, const 
 
 } // namespace
 
+CameraProbe PhysicsWorld::cameraProbe(const PhysicsQueryFilter &filter) const {
+    return [this, filter](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, float radius) -> std::optional<float> {
+        const std::optional<PhysicsHit> hit = sphereCast(origin, radius, direction, maxDistance, filter);
+        return hit ? std::optional<float>(hit->distance) : std::nullopt;
+    };
+}
+
 std::vector<PhysicsBodyId> PhysicsWorld::overlapSphere(const glm::vec3 &center, float radius, const PhysicsQueryFilter &filter) const {
     STOK_PROFILE_ZONE("PhysicsWorld::overlapSphere");
     if (!finite(center) || !std::isfinite(radius) || radius <= 0.0f) {

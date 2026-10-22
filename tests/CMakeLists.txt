@@ -17,6 +17,7 @@ add_executable(stok_tests
     core/cvar_tests.cpp
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
+    core/camera_rig_tests.cpp
     core/debug_draw_tests.cpp
     core/handle_tests.cpp
     core/image_tests.cpp

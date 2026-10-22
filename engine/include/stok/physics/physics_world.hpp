@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stok/core/camera_rig.hpp"
 #include "stok/core/debug_draw.hpp"
 #include "stok/core/export.hpp"
 
@@ -270,6 +271,9 @@ class STOK_API PhysicsWorld {
     // The bodies that overlap the sphere / the box, each once, in no particular order.
     std::vector<PhysicsBodyId> overlapSphere(const glm::vec3 &center, float radius, const PhysicsQueryFilter &filter = {}) const;
     std::vector<PhysicsBodyId> overlapBox(const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, const PhysicsQueryFilter &filter = {}) const;
+    // A CameraProbe (Task 7.7) for the spring arm of a CameraRig: sweeps a sphere with sphereCast. Leave the followed character's body out with
+    // filter.ignore and triggers out with the layer mask. The probe refers to this world: do not use it after the world is gone.
+    CameraProbe cameraProbe(const PhysicsQueryFilter &filter = {}) const;
     // A layer mask for the given layer names; nullopt if one of them is unknown.
     std::optional<uint32_t> layerMask(const std::vector<std::string> &names) const;
 
