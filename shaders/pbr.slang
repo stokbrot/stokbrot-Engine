@@ -1,5 +1,5 @@
 // The lit mesh shader (Task 5.2): the glTF metallic-roughness material (base colour, normal map, metallic-roughness, occlusion, emissive)
-// lit by every light of the light buffer (directional, point, spot) plus a constant ambient term, in linear light. The result is
+// lit by every light of the light buffer (directional, point, spot) plus the light from the environment (image-based, Task 5.7) or a constant ambient term, in linear light. The result is
 // multiplied by the scene's exposure and written into the RGBA16F scene target (values above 1.0 survive until the blit).
 // Blend materials use the same shader with colour blending on (the pipeline decides); `alpha` is baseColor.a * texture.a.
 // The BRDF is lib/brdf.slang; lights are in physical units (lux for a directional light, candela for point and spot).
@@ -12,6 +12,31 @@
 [[vk::binding(1, 2)]] SamplerComparisonState shadowSampler;
 // Task 5.6: the atlas of spot and point lights (one D32 image, tiles in a grid), read with the same comparison sampler.
 [[vk::binding(2, 2)]] Texture2D<float> shadowAtlas;
+// Task 5.7: the environment lighting maps (set 2, bindings 3 to 6; binding 7 is the environment cube of the sky background)
+[[vk::binding(3, 2)]] TextureCube<float4> irradianceMap; // E / pi around the direction
+[[vk::binding(4, 2)]] TextureCube<float4> specularMap;   // mip m: GGX-prefiltered radiance at roughness m / last mip
+[[vk::binding(5, 2)]] Texture2D<float4> brdfLut;         // x: N.V, y: roughness; r: scale of F0, g: bias
+[[vk::binding(6, 2)]] SamplerState iblSampler;
+
+// The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
+// specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
+// environment maps the constant ambient stands in.
+float3 ambientLight(SceneGpu scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion) {
+    if (scene.iblParams.y < 0.5) {
+        return scene.ambient.xyz * baseColor * (1.0 - metallic) * occlusion;
+    }
+    const float nDotV = max(dot(n, v), 1e-4);
+    const float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
+    const float2 ab = brdfLut.SampleLevel(iblSampler, float2(nDotV, roughness), 0).rg;
+    const float3 radiance = specularMap.SampleLevel(iblSampler, reflect(-v, n), roughness * scene.iblParams.z).rgb;
+    const float3 irradiance = irradianceMap.SampleLevel(iblSampler, n, 0).rgb;
+    const float3 singleScatter = f0 * ab.x + ab.y;
+    const float missing = max(1.0 - (ab.x + ab.y), 0.0);
+    const float3 averageFresnel = f0 + (float3(1.0, 1.0, 1.0) - f0) / 21.0;
+    const float3 multiScatter = missing * singleScatter * averageFresnel / (float3(1.0, 1.0, 1.0) - averageFresnel * missing);
+    const float3 diffuse = baseColor * (1.0 - metallic) * (float3(1.0, 1.0, 1.0) - singleScatter - multiScatter);
+    return (singleScatter * radiance + (multiScatter + diffuse) * irradiance) * (scene.iblParams.x * occlusion);
+}
 
 // 1 = lit, 0 = in shadow, filtered over (2 * pcfRadius + 1)^2 taps of the hardware's own 2x2 comparison filter. The cascade is picked by the
 // camera depth; the position is pushed along the normal by a few texels (more at grazing angles) and the reference depth pulled towards the light.
@@ -166,7 +191,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
             color += evaluateBrdf(n, v, l, base.rgb, metallic, roughness) * light.radiance.xyz * (attenuation * nDotL);
         }
     }
-    color += scene.ambient.xyz * base.rgb * (1.0 - metallic) * occlusion;
+    color += ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion);
     color += emissive;
     const float alpha = (material.info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene.cameraExposure.w, alpha);

@@ -522,6 +522,25 @@ int main(int argc, char **argv) {
                              .atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value)),
                              .showAtlas = std::get<bool>(cvars.info("render.shadow.atlas_view")->value)};
         renderView.countOverdraw = std::get<bool>(cvars.info("render.overdraw")->value);
+        {
+            // Task 5.7: the environment light; an HDRI is read and decoded here, once (a failure is logged and the player runs without it)
+            std::string hdriPath;
+            stok::parseEnvironment(std::get<std::string>(cvars.info("render.environment")->value), &renderView.environment, &hdriPath, nullptr);
+            stok::parseVec3(std::get<std::string>(cvars.info("render.environment.sun")->value), renderView.environment.sunDirection, nullptr);
+            renderView.environment.intensity = static_cast<float>(std::get<double>(cvars.info("render.environment.intensity")->value));
+            renderView.environment.showBackground = std::get<bool>(cvars.info("render.environment.background")->value);
+            if (renderView.environment.mode == stok::EnvironmentMode::Hdri) {
+                std::string hdriError;
+                auto bytes = vfs.readFile(hdriPath, &hdriError);
+                auto image = std::make_shared<stok::HdrImage>();
+                if (!bytes || !stok::decodeRadianceHdr(*bytes, image.get(), &hdriError)) {
+                    STOK_LOG_ERROR(Player, "cannot load the environment {}: {}", hdriPath, hdriError);
+                    renderView.environment.mode = stok::EnvironmentMode::Off;
+                } else {
+                    renderView.environment.hdri = std::move(image);
+                }
+            }
+        }
         float position[3], target[3];
         stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value), position, nullptr);
         stok::parseVec3(std::get<std::string>(cvars.info("render.camera_target")->value), target, nullptr);

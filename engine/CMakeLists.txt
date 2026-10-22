@@ -53,6 +53,8 @@ add_library(stok_engine STATIC
     src/platform/sdl_input.cpp
     src/platform/window.cpp
     src/render/camera.cpp
+    src/render/environment.cpp
+    src/render/hdr_image.cpp
     src/render/render_graph.cpp
     src/render/renderer.cpp
     src/render/shadow_atlas.cpp

@@ -46,7 +46,7 @@ struct LightGpu {
 
 struct SceneGpu {
     float4 cameraExposure;     // xyz: camera position in world space, w: exposure (linear multiplier applied to the lit colour)
-    float4 ambient;            // xyz: constant ambient radiance (until the image-based lighting of Task 5.7)
+    float4 ambient;            // xyz: constant ambient radiance (used while iblParams.y is 0)
     uint4 counts;              // x: number of lights
     // Task 5.5, cascaded shadow maps of the shadowed directional light (engine/include/stok/render/shadow_cascades.hpp)
     float4 cameraForward;      // xyz: the camera's forward axis, w: where the shadows end (camera depth in metres, 0 = no shadows)
@@ -57,6 +57,8 @@ struct SceneGpu {
     column_major float4x4 cascadeViewProj[4]; // world -> shadow clip
     // Task 5.6, the shadow atlas of spot and point lights (engine/include/stok/render/shadow_atlas.hpp)
     float4 atlasParams;        // x: tiles per row, y: 1 / tiles per row, z: 1 / atlas size in texels, w: tile size in texels
+    // Task 5.7, image-based lighting (engine/src/render/environment.hpp)
+    float4 iblParams;          // x: intensity, y: 1 = light from the environment maps (0: the constant ambient above), z: last specular mip
     column_major float4x4 atlasViewProj[32]; // per tile: world -> shadow clip; tile i sits at cell (i % tilesPerRow, i / tilesPerRow)
 };
 

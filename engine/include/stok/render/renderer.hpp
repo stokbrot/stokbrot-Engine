@@ -4,6 +4,7 @@
 #include "stok/core/handle.hpp"
 #include "stok/core/image.hpp"
 #include "stok/gpu/gpu_device.hpp"
+#include "stok/render/hdr_image.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -213,6 +214,29 @@ struct ShadowSettings {
     bool showAtlas = false;          // draw the atlas as an inset in the bottom left corner of the picture (debug view)
 };
 
+// Task 5.7: the light that comes from all around (decision 036). Off: the constant RenderList::ambient of Task 5.2. Otherwise the lit shader
+// takes its ambient light from precomputed maps: diffuse from the irradiance, specular from the prefiltered reflection and a BRDF lookup
+// table (split sum), and the view behind the meshes shows the environment. The maps are recomputed on the GPU only when the settings below
+// change (render.ibl.recomputes), never per frame.
+enum class EnvironmentMode : uint8_t {
+    Off,   // the constant ambient, no sky behind the meshes
+    Sky,   // a procedural sky with a sun lobe towards sunDirection
+    Color, // the same colour from every direction (the furnace test)
+    Hdri,  // an equirectangular image (`hdri`): +Y up, the middle column looks along +X, columns grow towards +Z
+};
+struct EnvironmentSettings {
+    EnvironmentMode mode = EnvironmentMode::Off;
+    float sunDirection[3] = {0.4f, 0.8f, 0.3f}; // Sky: the direction towards the sun (need not be normalised)
+    float color[3] = {1.0f, 1.0f, 1.0f};        // Color: linear radiance
+    std::shared_ptr<const HdrImage> hdri;       // Hdri: kept alive by the renderer while it is in use; a different object means a new image
+    float intensity = 1.0f;                     // multiplies the light from the environment and its background (no recompute)
+    bool showBackground = true;                 // draw the environment behind the meshes (lit views only)
+};
+
+// The precomputed maps, for tests and tools. Cube maps come back as six faces one after the other (+X -X +Y -Y +Z -Z), each size x size RGBA floats
+// (row 0 at the top of the face).
+enum class EnvironmentMap { Environment, Irradiance, Specular, BrdfLut };
+
 struct RenderView {
     // Linear RGBA. The target is sRGB, so the stored 8-bit values are the sRGB encoding of this colour:
     // (0.5, 0.5, 0.5) reads back as 188.
@@ -223,6 +247,7 @@ struct RenderView {
     RenderList list;
     DebugView debugView = DebugView::None;
     ShadowSettings shadow; // Task 5.5
+    EnvironmentSettings environment; // Task 5.7
     // Task 5.2: linear multiplier on the lit colour (the sun is ~100000 lux, so a physical scene needs a small one); manual EV and auto
     // exposure replace it in Task 5.8. The unlit views ignore it.
     float exposure = 1.0f;
@@ -290,6 +315,9 @@ class STOK_API Renderer {
     // The same frame before the blit to the 8-bit target (Task 2.11): width() * height() * 4 linear floats (R, G, B, A, row 0 at
     // the top), as drawn into the RGBA16F scene target, so values above 1.0 are still there. Waits until the GPU is idle.
     bool readLastHdrCapture(std::vector<float> *rgba, std::string *error);
+    // Task 5.7: one mip level of a precomputed environment map (see EnvironmentMap), as linear floats; `size` gets its side in texels. Waits until the
+    // GPU is idle. False and a message if the maps were never computed (no lit frame with an environment yet) or the mip does not exist.
+    bool readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error);
 
     uint32_t width() const;
     uint32_t height() const;
@@ -326,6 +354,9 @@ class STOK_API Renderer {
 STOK_API void registerRenderCVars(CVarRegistry &registry);
 // Parses a render.debug_view value ("none", "normals" or "base_color").
 STOK_API bool parseDebugView(const std::string &text, DebugView *out, std::string *error);
+// Parses a render.environment value (Task 5.7): "off", "sky", "color r g b" or the virtual path of a .hdr file. Sets `out->mode` (and the colour);
+// for a path the mode is Hdri and `hdriPath` gets the path (the caller loads and decodes the file). False and a message in `error` otherwise.
+STOK_API bool parseEnvironment(const std::string &text, EnvironmentSettings *out, std::string *hdriPath, std::string *error);
 // Parses a vec3 cvar value ("x y z"); false and a message in `error` otherwise.
 STOK_API bool parseVec3(const std::string &text, float out[3], std::string *error);
 // Parses a render.clear_color value; false and a message in `error` when it is not 3 or 4 numbers in 0..1.

@@ -3,6 +3,7 @@
 #include "stok/render/renderer.hpp"
 
 #include "gpu/gpu_device_impl.hpp"
+#include "render/environment.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_stats.hpp"
@@ -111,9 +112,10 @@ struct SceneGpu {
     float cascadeDepthRange[4];
     float cascadeViewProjection[MAX_SHADOW_CASCADES][16];
     float atlasParams[4];    // x tiles per row, y 1 / tiles per row, z 1 / atlas size, w tile size (Task 5.6)
+    float iblParams[4];      // x intensity, y 1 = light from the environment maps, z last specular mip (Task 5.7)
     float atlasViewProjection[MAX_ATLAS_TILES][16];
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 32 * 64);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -315,6 +317,18 @@ struct Renderer::Impl {
     int64_t atlasDropped = 0;                      // lights that asked and did not fit
     int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
+    // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
+    // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
+    Environment environment;
+    EnvironmentSettings envThisFrame;  // what the last prepared frame's maps and shader use (an HDRI that failed to load is Off here)
+    RgState environmentState;
+    RgState irradianceState;
+    RgState specularState;
+    RgState brdfState;
+    bool iblThisFrame = false;         // the last prepared frame bakes the maps (pass `ibl`)
+    VkPipeline skyPipeline = VK_NULL_HANDLE;
+    int64_t skyDraws = 0;              // sky backgrounds drawn so far
+    std::shared_ptr<const HdrImage> envFailed; // an HDRI that could not be uploaded
 
     bool createTarget(uint32_t newWidth, uint32_t newHeight, std::string *error);
     void retireTarget(); // the GPU may still use it: freed once the frames in flight are done
@@ -396,7 +410,7 @@ constexpr const char *PIPELINE_CACHE_PATH = "cache://pipeline_cache.bin";
 
 VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
                                    VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess,
-                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t layers = 1) {
+                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t layers = 1, uint32_t levels = 1) {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = srcStage;
     barrier.srcAccessMask = srcAccess;
@@ -407,7 +421,7 @@ VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLay
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {aspect, 0, 1, 0, layers};
+    barrier.subresourceRange = {aspect, 0, levels, 0, layers};
     return barrier;
 }
 
@@ -496,17 +510,20 @@ struct GraphResources {
     std::vector<VkBuffer> buffers;
     std::vector<VkImageAspectFlags> aspects;
     std::vector<uint32_t> layers;
-    void set(RgResource id, VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, uint32_t layerCount = 1) {
+    std::vector<uint32_t> levels;
+    void set(RgResource id, VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, uint32_t layerCount = 1, uint32_t levelCount = 1) {
         if (images.size() <= id) {
             images.resize(id + 1, VK_NULL_HANDLE);
             buffers.resize(id + 1, VK_NULL_HANDLE);
             aspects.resize(id + 1, VK_IMAGE_ASPECT_COLOR_BIT);
             layers.resize(id + 1, 1);
+            levels.resize(id + 1, 1);
         }
         images[id] = image;
         buffers[id] = buffer;
         aspects[id] = aspect;
         layers[id] = layerCount;
+        levels[id] = levelCount;
     }
 };
 
@@ -533,7 +550,7 @@ void recordGraphBarriers(VkCommandBuffer commands, const std::vector<RgBarrier> 
         if (resources.images[barrier.resource] != VK_NULL_HANDLE) {
             const VkImageAspectFlags aspect = resources.aspects[barrier.resource];
             imageBarriers.push_back(imageBarrier(resources.images[barrier.resource], vkLayout(barrier.srcLayout, aspect), vkLayout(barrier.dst, aspect),
-                                                 srcStage, srcAccess, dstStage, dstAccess, aspect, resources.layers[barrier.resource]));
+                                                 srcStage, srcAccess, dstStage, dstAccess, aspect, resources.layers[barrier.resource], resources.levels[barrier.resource]));
         } else {
             bufferBarriers.push_back(bufferBarrier(resources.buffers[barrier.resource], srcStage, srcAccess, dstStage, dstAccess));
         }
@@ -915,6 +932,33 @@ bool Renderer::Impl::createPipelines(std::string *error) {
             return fail(error, message);
         }
     }
+    // Task 5.7: the sky background (a full-screen triangle at the far side, drawn first in the scene pass, no depth test or write)
+    {
+        const std::string skyPath = "engine://shaders/sky.spv";
+        const std::optional<std::vector<uint8_t>> skySpirv = vfs->readFile(skyPath, &readError);
+        if (!skySpirv) {
+            return fail(error, std::format("cannot load shader {}: {}", skyPath, readError));
+        }
+        const VkShaderModule skyModule = gpu.createShaderModule(skySpirv->data(), skySpirv->size(), "sky.spv", message);
+        if (skyModule == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+        GpuGraphicsPipelineDesc skyDesc = meshDesc;
+        skyDesc.name = "pipeline.sky";
+        skyDesc.vertex = skyModule;
+        skyDesc.fragment = skyModule;
+        skyDesc.vertexEntry = "vsSky";
+        skyDesc.fragmentEntry = "fsSky";
+        skyDesc.blend = false;
+        skyDesc.depthTest = false;
+        skyDesc.depthWrite = false;
+        skyDesc.cullMode = VK_CULL_MODE_NONE;
+        skyPipeline = gpu.createGraphicsPipeline(skyDesc, message);
+        vkDestroyShaderModule(gpu.device.device, skyModule, nullptr);
+        if (skyPipeline == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+    }
     return !uiEnabled || createUiPipeline(error);
 }
 
@@ -975,8 +1019,8 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
         return fail(error, "cannot create the descriptor set layouts for textures");
     }
 
-    // + 1 sampled image and sampler and a set for the shadow map (Task 5.5)
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 2}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 1}};
+    // + 6 sampled images and 2 samplers and a set for the shadow maps and the environment maps (Task 5.5, 5.6, 5.7)
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 6}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
@@ -1166,13 +1210,22 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         }
     }
 
-    const VkDescriptorSetLayoutBinding bindings[3] = {
+    // Task 5.7: the environment maps share the set (3 irradiance, 4 specular, 5 BRDF LUT, 6 their sampler, 7 the environment cube for the sky)
+    if (!environment.create(*device, *vfs, error)) {
+        return false;
+    }
+    const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {6, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutInfo.bindingCount = 3;
+    layoutInfo.bindingCount = 8;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1193,7 +1246,15 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     VkDescriptorImageInfo atlasInfo{};
     atlasInfo.imageView = atlasView;
     atlasInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    VkWriteDescriptorSet writes[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    const VkDescriptorImageInfo irradianceInfo{VK_NULL_HANDLE, environment.irradianceCube(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo specularInfo{VK_NULL_HANDLE, environment.specularCube(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo brdfInfo{VK_NULL_HANDLE, environment.brdfView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo iblSamplerInfo{environment.sampler(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+    const VkDescriptorImageInfo skyInfo{VK_NULL_HANDLE, environment.environmentCube(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet writes[8];
+    for (VkWriteDescriptorSet &write : writes) {
+        write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    }
     writes[0].dstSet = shadowSet;
     writes[0].dstBinding = 0;
     writes[0].descriptorCount = 1;
@@ -1209,8 +1270,19 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     writes[2].descriptorCount = 1;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     writes[2].pImageInfo = &atlasInfo;
-    vkUpdateDescriptorSets(vkDevice, 3, writes, 0, nullptr);
+    const VkDescriptorImageInfo *extraInfos[5] = {&irradianceInfo, &specularInfo, &brdfInfo, &iblSamplerInfo, &skyInfo};
+    const VkDescriptorType extraTypes[5] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                            VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE};
+    for (uint32_t i = 0; i < 5; ++i) {
+        writes[3 + i].dstSet = shadowSet;
+        writes[3 + i].dstBinding = 3 + i;
+        writes[3 + i].descriptorCount = 1;
+        writes[3 + i].descriptorType = extraTypes[i];
+        writes[3 + i].pImageInfo = extraInfos[i];
+    }
+    vkUpdateDescriptorSets(vkDevice, 8, writes, 0, nullptr);
     shadowState = atlasState = {};
+    environmentState = irradianceState = specularState = brdfState = {};
     STOK_LOG_INFO(Render, "shadow atlas {} x {}, tiles of {} ({} tiles, {} MiB)", atlasSize, atlasSize, atlasTile,
                   (atlasSize / atlasTile) * (atlasSize / atlasTile), static_cast<uint64_t>(atlasSize) * atlasSize * 4 / (1024 * 1024));
     STOK_LOG_INFO(Render, "shadow map {} x {} x {} cascades ({} MiB)", shadowSize, shadowSize, MAX_SHADOW_CASCADES,
@@ -1228,6 +1300,11 @@ void Renderer::Impl::destroyPipelines() {
         vkDestroyPipeline(gpu.device.device, atlasViewPipeline, nullptr);
         atlasViewPipeline = VK_NULL_HANDLE;
     }
+    if (skyPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, skyPipeline, nullptr);
+        skyPipeline = VK_NULL_HANDLE;
+    }
+    environment.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
         atlasView = VK_NULL_HANDLE;
@@ -1701,6 +1778,24 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
 
     const RgResource atlasRes = graph.importImage("shadow_atlas", impl_->atlasState);
     resources.set(atlasRes, impl_->atlasImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT);
+    // Task 5.7: the environment maps are long-lived (they keep their state), baked by the `ibl` pass only when the settings changed
+    const Environment &environmentMaps = impl_->environment;
+    const RgResource environmentRes = graph.importImage("ibl_environment", impl_->environmentState);
+    const RgResource irradianceRes = graph.importImage("ibl_irradiance", impl_->irradianceState);
+    const RgResource specularRes = graph.importImage("ibl_specular", impl_->specularState);
+    const RgResource brdfRes = graph.importImage("ibl_brdf", impl_->brdfState);
+    resources.set(environmentRes, environmentMaps.environmentImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 6, Environment::ENV_MIPS);
+    resources.set(irradianceRes, environmentMaps.irradianceImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 6, 1);
+    resources.set(specularRes, environmentMaps.specularImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 6, Environment::SPECULAR_MIPS);
+    resources.set(brdfRes, environmentMaps.brdfImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1);
+    const bool iblRuns = impl_->iblThisFrame;
+    const RgPass iblPass = iblRuns ? graph.addPass("ibl", true) : 0;
+    if (iblRuns) {
+        graph.use(iblPass, environmentRes, RgAccess::StorageWrite);
+        graph.use(iblPass, irradianceRes, RgAccess::StorageWrite);
+        graph.use(iblPass, specularRes, RgAccess::StorageWrite);
+        graph.use(iblPass, brdfRes, RgAccess::StorageWrite);
+    }
     const bool shadows = impl_->shadowsThisFrame;
     const RgPass shadowPass = shadows ? graph.addPass("shadow", true) : 0;
     if (shadows) {
@@ -1724,6 +1819,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     }
     if (impl_->litThisFrame || showAtlas) {
         graph.use(scenePass, atlasRes, RgAccess::SampledRead); // ... and the atlas tiles (the inset shows all of it)
+    }
+    if (impl_->litThisFrame) {
+        graph.use(scenePass, environmentRes, RgAccess::SampledRead); // ... and the environment maps (the sky draws the cube, the shader the other three)
+        graph.use(scenePass, irradianceRes, RgAccess::SampledRead);
+        graph.use(scenePass, specularRes, RgAccess::SampledRead);
+        graph.use(scenePass, brdfRes, RgAccess::SampledRead);
     }
     const RgPass blitPass = graph.addPass("blit", true);
     graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
@@ -1760,6 +1861,15 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
 
     const std::vector<RgBarrier> *pending = nullptr; // the barriers in front of the pass being recorded
     const auto emit = [&] { recordGraphBarriers(commands, *pending, resources); };
+
+    const auto recordIbl = [&] {
+        // Task 5.7: sky or HDRI -> environment cube and mips -> irradiance, prefiltered specular; the BRDF lookup table the first time
+        device.beginPass("ibl");
+        STOK_PROFILE_ZONE("ibl pass");
+        emit();
+        impl_->environment.record(commands, impl_->envThisFrame);
+        device.endPass();
+    };
 
     const auto recordShadow = [&] {
         // Task 5.5: every cascade is one depth-only render pass over the casters, into its own layer of the shadow map
@@ -1907,6 +2017,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.endPass();
     };
 
+    // Task 5.7: the environment behind the meshes, in lit views only (the unlit views keep their clear colour)
+    const bool skyVisible = impl_->litThisFrame && view.environment.showBackground && impl_->skyPipeline != VK_NULL_HANDLE &&
+                            Environment::effectiveMode(impl_->envThisFrame) != EnvironmentMode::Off;
     const auto recordScene = [&] {
         device.beginPass("scene");
         emit();
@@ -1931,6 +2044,28 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
             rendering.pDepthAttachment = &depthAttachment;
             vkCmdBeginRendering(commands, &rendering);
+            if (skyVisible) {
+                STOK_PROFILE_ZONE("sky");
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->skyPipeline);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                struct SkyPushConstants {
+                    float inverseViewProjection[16];
+                    float cameraScale[4];
+                } sky{};
+                const glm::mat4 inverse = glm::inverse(glm::make_mat4(view.list.camera.viewProjection));
+                std::memcpy(sky.inverseViewProjection, glm::value_ptr(inverse), sizeof(sky.inverseViewProjection));
+                std::copy(view.list.camera.position, view.list.camera.position + 3, sky.cameraScale);
+                sky.cameraScale[3] = view.environment.intensity * view.exposure;
+                vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(sky), &sky);
+                vkCmdDraw(commands, 3, 1, 0, 0);
+                ++impl_->drawCalls;
+                ++impl_->skyDraws;
+            }
             if (view.drawTestTriangle) {
                 STOK_PROFILE_ZONE("test triangle");
                 STOK_ASSERT(impl_->trianglePipeline != VK_NULL_HANDLE, "drawTestTriangle needs RendererConfig::vfs");
@@ -2100,7 +2235,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     for (const RgPassPlan &passPlan : plan.passes) {
         pending = &passPlan.barriers;
         const RgPass id = passPlan.pass;
-        if (shadows && id == shadowPass) {
+        if (iblRuns && id == iblPass) {
+            recordIbl();
+        } else if (shadows && id == shadowPass) {
             recordShadow();
         } else if (atlasPassRuns && id == atlasPass) {
             recordShadowAtlas();
@@ -2120,6 +2257,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     }
     recordGraphBarriers(commands, plan.finalBarriers, resources); // the readback buffers go to the host, the swapchain image to the display
     impl_->depthState = plan.finalStates[depthRes];
+    impl_->environmentState = plan.finalStates[environmentRes];
+    impl_->irradianceState = plan.finalStates[irradianceRes];
+    impl_->specularState = plan.finalStates[specularRes];
+    impl_->brdfState = plan.finalStates[brdfRes];
     impl_->hdrState = plan.finalStates[hdrRes];
     impl_->targetState = plan.finalStates[targetRes];
     if (capturing) {
@@ -2335,7 +2476,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     drawsOpaque = drawsBlend = 0;
     prepassThisFrame = false;
     countingThisFrame = false;
-    litThisFrame = shadowsThisFrame = atlasThisFrame = false;
+    litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
     shadowCasters.clear();
     shadowCasterCount = shadowCascadeCount = shadowDrawCalls = 0;
     atlasLightCount = atlasDropped = atlasDrawCalls = 0;
@@ -2607,6 +2748,24 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         std::copy(view.list.camera.position, view.list.camera.position + 3, scene->cameraExposure);
         scene->cameraExposure[3] = view.exposure;
         std::copy(view.list.ambient, view.list.ambient + 3, scene->ambient);
+        {
+            STOK_PROFILE_ZONE("environment");
+            envThisFrame = view.environment;
+            if (envThisFrame.mode == EnvironmentMode::Hdri && envFailed != nullptr && envThisFrame.hdri == envFailed) {
+                envThisFrame.mode = EnvironmentMode::Off; // this image failed to load: do not retry (and wait for the GPU) every frame
+            }
+            iblThisFrame = environment.needsCompute(envThisFrame);
+            std::string envError;
+            if (iblThisFrame && !environment.prepare(envThisFrame, &envError)) {
+                STOK_LOG_ERROR(Render, "environment: {}; lighting with the constant ambient", envError);
+                envFailed = envThisFrame.hdri;
+                envThisFrame.mode = EnvironmentMode::Off;
+                iblThisFrame = environment.needsCompute(envThisFrame);
+            }
+            scene->iblParams[0] = view.environment.intensity;
+            scene->iblParams[1] = Environment::effectiveMode(envThisFrame) != EnvironmentMode::Off ? 1.0f : 0.0f;
+            scene->iblParams[2] = static_cast<float>(Environment::SPECULAR_MIPS - 1);
+        }
         scene->counts[0] = static_cast<uint32_t>(count);
         bool haveCascades = false;
         if (shadowLight >= 0) {
@@ -2919,6 +3078,12 @@ bool Renderer::readLastHdrCapture(std::vector<float> *rgba, std::string *error) 
     return true;
 }
 
+bool Renderer::readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer readEnvironmentMap");
+    STOK_ASSERT(rgba != nullptr && size != nullptr, "readEnvironmentMap needs output arguments");
+    return impl_->environment.readMap(map, mip, rgba, size, error);
+}
+
 uint32_t Renderer::width() const { return impl_->width; }
 uint32_t Renderer::height() const { return impl_->height; }
 int64_t Renderer::framesRendered() const { return impl_->frames; }
@@ -2973,6 +3138,11 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.shadow.atlas_draws", impl_->atlasDrawCalls);
     stats.setCounter("render.shadow.atlas_size", impl_->atlasSize);
     stats.setCounter("render.shadow.atlas_bytes", static_cast<int64_t>(impl_->atlasSize) * impl_->atlasSize * 4);
+    stats.setCounter("render.ibl.recomputes", impl_->environment.recomputes());
+    stats.setCounter("render.ibl.bytes", static_cast<int64_t>(impl_->environment.bytes()));
+    stats.setCounter("render.ibl.active", Environment::effectiveMode(impl_->envThisFrame) != EnvironmentMode::Off ? 1 : 0);
+    stats.setCounter("render.ibl.mode", static_cast<int64_t>(Environment::effectiveMode(impl_->envThisFrame)));
+    stats.setCounter("render.sky.draws", impl_->skyDraws);
     stats.setCounter("render.graph.passes", impl_->graphPasses);
     stats.setCounter("render.graph.barriers", impl_->graphBarriers);
     stats.setCounter("render.graph.transients", impl_->graphTransients);
@@ -2986,6 +3156,41 @@ bool parseDebugView(const std::string &text, DebugView *out, std::string *error)
     }
     if (error != nullptr) {
         *error = "unknown debug view '" + text + "' (none, normals or base_color)";
+    }
+    return false;
+}
+
+bool parseEnvironment(const std::string &text, EnvironmentSettings *out, std::string *hdriPath, std::string *error) {
+    if (text.empty() || text == "off") {
+        out->mode = EnvironmentMode::Off;
+        return true;
+    }
+    if (text == "sky") {
+        out->mode = EnvironmentMode::Sky;
+        return true;
+    }
+    if (text.rfind("color", 0) == 0) {
+        float color[3];
+        std::string reason;
+        if (!parseVec3(text.substr(5), color, &reason)) {
+            if (error != nullptr) {
+                *error = "color needs three numbers (\"color r g b\"): " + reason;
+            }
+            return false;
+        }
+        out->mode = EnvironmentMode::Color;
+        std::copy(color, color + 3, out->color);
+        return true;
+    }
+    if (text.size() > 4 && text.compare(text.size() - 4, 4, ".hdr") == 0) {
+        out->mode = EnvironmentMode::Hdri;
+        if (hdriPath != nullptr) {
+            *hdriPath = text;
+        }
+        return true;
+    }
+    if (error != nullptr) {
+        *error = "unknown environment '" + text + "' (off, sky, \"color r g b\" or the virtual path of a .hdr file)";
     }
     return false;
 }
@@ -3091,6 +3296,21 @@ void registerRenderCVars(CVarRegistry &registry) {
                              const double v = std::get<double>(value);
                              return (v >= 0.0 && v <= 1e6) ? std::string() : "must be between 0 and 1000000";
                          });
+    registry.add<std::string>("render.environment", "off",
+                              "Light from all around (Task 5.7): off (the constant render.ambient), sky (procedural), \"color r g b\" or the virtual path of an equirectangular "
+                              ".hdr file; read when the player starts",
+                              CVAR_NONE, [](const CVarValue &value) -> std::string {
+                                  EnvironmentSettings ignored;
+                                  std::string reason;
+                                  return parseEnvironment(std::get<std::string>(value), &ignored, nullptr, &reason) ? std::string() : reason;
+                              });
+    vec3("render.environment.sun", "0.4 0.8 0.3", "Direction towards the sun of the procedural sky \"x y z\" (Task 5.7; read when the player starts)");
+    registry.add<double>("render.environment.intensity", 1.0, "Multiplier on the environment light and its background (Task 5.7; read when the player starts)",
+                         CVAR_NONE, [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= 0.0 && v <= 1e6) ? std::string() : "must be between 0 and 1000000";
+                         });
+    registry.add<bool>("render.environment.background", true, "Draw the environment behind the meshes of the lit view (Task 5.7; read when the player starts)");
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

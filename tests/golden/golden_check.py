@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tri = tmp / "tri"
     tri.mkdir()
     # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
-    for run, expect_hit in (("cold", 5), ("warm", 14)):
+    for run, expect_hit in (("cold", 5), ("warm", 15)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 14 pipelines (triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 14 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 20 pipelines (triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 20 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -253,6 +253,32 @@ for scene, lights in (("spheres", 6), ("transparent", 0)):
             check(f"{scene}: gpu.pass.depth_prepass.us is reported", "gpu.pass.depth_prepass.us" in c, sorted(k for k in c if k.startswith("gpu.pass")))
     check(f"{scene}: the pre-pass shades no more fragments than without it ({counts['true']} vs {counts['false']})",
           0 < counts["true"] <= counts["false"], counts)
+
+# Task 5.7: image-based lighting. The spheres lit by the procedural sky (the sky is also the background), and by an equirectangular HDRI
+# (skipped when tools/fetch_test_assets.py has not downloaded it). The numeric checks (furnace, BRDF table, irradiance) are in environment_tests.
+HDRI = Path(__file__).resolve().parents[2] / "test_assets" / "external" / "hdri" / "venice_sunset_1k.hdr"
+for label, environment in (("sky", "sky"), ("hdri", "user://venice_sunset_1k.hdr")):
+    name = f"spheres_{label}"
+    if label == "hdri" and not HDRI.exists():
+        print(f"SKIP: {name}: {HDRI} is missing (python tools/fetch_test_assets.py)")
+        continue
+    user = tmp / f"{name}_user"
+    user.mkdir(exist_ok=True)
+    if label == "hdri":
+        (user / HDRI.name).write_bytes(HDRI.read_bytes())
+    shot_ibl, stats_ibl = tmp / f"{name}.png", tmp / f"{name}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(user), "--frames", "3", "--screenshot", str(shot_ibl),
+         "--stats", str(stats_ibl), "--set", "gpu.validation=true", "--set", "render.width=256", "--set", "render.height=256",
+         "--set", "render.test_scene=spheres", "--set", f"render.environment={environment}"], capture_output=True, text=True, timeout=60)
+    check(f"{name}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_ibl, GOLDEN_DIR / f"{name}_256x256.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"{name}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_ibl.read_text()) if stats_ibl.exists() else {}
+    c = c.get("counters", c)
+    check(f"{name}: validation clean, nothing leaked, maps baked exactly once and active",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.ibl.recomputes") == 1 and c.get("render.ibl.active") == 1, {k: v for k, v in c.items() if k.startswith("render.ibl")})
 
 # Task 5.5: cascaded shadow maps. A sun with castsShadows over boxes, spheres and a pole; the shadow pass must have run (4 cascades,
 # 14 casters, 56 draws, a gpu.pass.shadow.us entry when timestamps exist) and switching shadows off must change the picture.

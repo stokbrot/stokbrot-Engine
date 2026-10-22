@@ -45,6 +45,7 @@ add_executable(stok_tests
     render/mesh_tests.cpp
     render/material_tests.cpp
     render/pbr_tests.cpp
+    render/environment_tests.cpp
     render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp

@@ -8,6 +8,7 @@
 
 What is fetched is listed in tools/test_assets_manifest.json: the repository, one pinned commit (never a branch name, so the bytes never
 change) and, for every file, its SHA-256. A file whose hash differs is deleted and reported: a changed or truncated download is never used.
+The HDRI is Poly Haven "Venice Sunset" 1k (CC0).
 Sponza is the Khronos glTF-Sample-Assets copy of the Crytek Sponza scene by Frank Meinl (CC BY 3.0, see THIRD_PARTY_NOTICES.md).
 """
 import hashlib
@@ -76,6 +77,33 @@ def main():
                 print(f"  SHA-256 mismatch for {name}: the download is not the pinned file, removing it")
                 target.unlink()
                 problems += 1
+    for item in manifest.get("downloads", []):  # single files from elsewhere (Task 5.7: a CC0 HDRI), pinned by SHA-256
+        target = EXTERNAL / item["folder"] / item["name"]
+        if update:
+            if not target.exists():
+                download(item["url"], target)
+            item["sha256"] = sha256(target)
+            continue
+        if target.exists() and sha256(target) == item["sha256"]:
+            continue
+        if target.exists():
+            print(f"{target}: hash differs, removing")
+            target.unlink()
+        if check_only:
+            print(f"missing or damaged: {target}")
+            problems += 1
+            continue
+        print(f"downloading {item['folder']}/{item['name']}")
+        try:
+            download(item["url"], target)
+        except OSError as error:
+            print(f"  failed: {error}")
+            problems += 1
+            continue
+        if sha256(target) != item["sha256"]:
+            print(f"  SHA-256 mismatch for {item['name']}: the download is not the pinned file, removing it")
+            target.unlink()
+            problems += 1
     if update:
         MANIFEST.write_text(json.dumps(manifest, indent=2, sort_keys=False) + "\n")
         print(f"manifest updated: {sum(len(s['files']) for s in manifest['scenes'])} files")
@@ -83,7 +111,7 @@ def main():
     if problems:
         print(f"{problems} problem(s)")
         return 1
-    print("test assets OK: " + ", ".join(f"{s['folder']} ({len(s['files'])} files)" for s in manifest["scenes"]))
+    print("test assets OK: " + ", ".join([f"{s['folder']} ({len(s['files'])} files)" for s in manifest["scenes"]] + [d["folder"] + "/" + d["name"] for d in manifest.get("downloads", [])]))
     return 0
 
 
