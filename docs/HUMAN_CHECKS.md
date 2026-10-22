@@ -172,6 +172,10 @@ Nothing of the editor was run in a visible window; all tests are headless. By ha
 
 The numbers are tested (stairs, slopes, jump height, crouch). What no test can say is how it feels. Once the character is wired to input and a camera (Task 7.7 and the player), in a real window with a mouse and keyboard: does walking start and stop crisply, is the jump height and air time right for the game, do stairs and slopes feel smooth (no camera jitter on steps), does crouching under low geometry feel fair? Tune `PhysicsCharacterDesc` and add acceleration in the game layer if instant velocity feels too stiff.
 
+### 7b. After Task 7.9 (audio)
+
+The mixing is tested with numbers; what only ears can judge. Run `build\devin\stok_player.exe --audio-demo 12` with headphones (it plays on the default device, no window): does the hum circle you (front, right, behind, left, twice) with the pan and volume you expect, do the footsteps alternate left and right with audible variation (three sounds, small pitch and volume changes), is there any crackle or click (a click at the hum's loop point or when a footstep starts would be a bug), is the loudness comfortable? Also unplug the headphones during a run: it should keep going or fail with a clear message, not hang.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

@@ -1,3 +1,4 @@
+#include "audio_demo.hpp"
 #include "command_line.hpp"
 #include "exit_codes.hpp"
 #include "fly_camera.hpp"
@@ -131,6 +132,14 @@ int main(int argc, char **argv) {
     }
 
     std::printf("stok_player: Stokbrot Engine %s\n", stok::engineVersion());
+
+    if (options.audioDemo) { // Task 7.9: an audio-only run
+        return runAudioDemo(options);
+    }
+    if (options.audioDump) {
+        std::fprintf(stderr, "stok_player: --audio-dump needs --audio-demo\n");
+        return EXIT_USAGE;
+    }
 
     stok::FrameStats stats;
     stats.setRunValue("headless", options.headless);

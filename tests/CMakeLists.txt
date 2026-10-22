@@ -18,6 +18,7 @@ add_executable(stok_tests
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
     anim/animation_tests.cpp
+    audio/audio_mixer_tests.cpp
     core/camera_rig_tests.cpp
     core/debug_draw_tests.cpp
     core/handle_tests.cpp
@@ -193,6 +194,11 @@ add_test(NAME golden_sponza
             ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/external/sponza ${CMAKE_CURRENT_SOURCE_DIR}/golden
             ${CMAKE_BINARY_DIR}/sponza_work ${STOK_SPONZA_SKIP})
 set_tests_properties(golden_sponza PROPERTIES LABELS "slow" TIMEOUT 1200 SKIP_RETURN_CODE 77)
+
+# Task 7.9: the audio demo renders offline deterministically and pans; the device path runs against SDL's dummy audio driver
+add_test(NAME audio_demo
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/audio_demo.py $<TARGET_FILE:stok_player>)
+set_tests_properties(audio_demo PROPERTIES LABELS fast TIMEOUT 120)
 
 # Task 3.9: the player's fly camera driven by scripted input (exact distances with --fixed-dt)
 add_test(NAME fly_camera

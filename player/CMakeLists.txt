@@ -1,4 +1,5 @@
 add_executable(stok_player
+    src/audio_demo.cpp
     src/command_line.cpp
     src/fly_camera.cpp
     src/main.cpp)

@@ -30,6 +30,8 @@ add_library(stok_engine STATIC
     src/core/crash.cpp
     src/core/event_bus.cpp
     src/anim/animator.cpp
+    src/audio/audio_mixer.cpp
+    src/audio/sound.cpp
     src/anim/clip.cpp
     src/anim/skeleton.cpp
     src/core/camera_rig.cpp
@@ -54,6 +56,7 @@ add_library(stok_engine STATIC
     src/gpu/gpu_upload.cpp
     src/gpu/vma_impl.cpp
     src/physics/physics_world.cpp
+    src/platform/audio_output.cpp
     src/platform/input.cpp
     src/platform/input_actions.cpp
     src/platform/input_script.cpp

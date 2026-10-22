@@ -97,6 +97,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
 | `editor_smoke` | `tests/editor_smoke.py` (Task 6.1): the real editor, headless: exit codes, `--list-templates` / `--new-project` (names, existing folder, unknown template), the player opens the new project and re-saves its scene byte for byte, golden screenshots of the project browser (`editor_browser_1280x720.png`) and of the default window layout (`editor_layout_1280x720.png`), the saved layout is loaded on the next run, `--reset-layout`, the recent projects list, zero validation messages |
 | `Ui input: ...` (2, in `tests/render/ui_tests.cpp`) | a pointer move, a click inside one frame, a key, Ctrl and typed text reach ImGui through `RenderView::uiInput` (real GPU) |
 | `player_smoke` | runs the real player: exit codes, stats file, `--project`, `--log` / `--log-level`, cvar layers (`--set`, project.cfg, `user://user.cfg`, `--save-config`), `user://` paths, default user folder |
+| `audio_demo` | `tests/audio_demo.py` (Task 7.9): the player's offline audio render is byte identical twice, 48 kHz stereo float, pans right at 1 s and left at 4 s, stats; the device path against SDL's dummy driver; usage errors |
 | `assert_smoke` | runs `stok_assert_demo`, which fails an assertion on purpose: must log `file(line)` and terminate; in release builds `STOK_ASSERT` must be compiled out and `STOK_VERIFY` must not |
 
 ## Logging, asserts and crashes (`stok/core/log.hpp`, `assert.hpp`, `crash.hpp`)
@@ -676,6 +677,15 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - glTF cooking (7.8b) is described with the model payload above.
 - GPU skinning (7.8c, decision 055, `render/skinning.*`, `shaders/skin.slang`): `MeshData::skin` makes a mesh skinnable; `MeshDraw::skinMatrices` + `skinJointCount` (<= 256) deform it in the graph pass `skin` (compute, before ibl) into a per-frame vertex copy that every later pass pulls from. Draws sharing mesh and palette pointer share the copy. Stats `render.skin.instances/vertices/joints/bytes`; test scene `skinned` with golden `skinned_320x180.png`.
 
+## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, Task 7.9, decision 056)
+
+- `AudioMixer` (module `audio`, `core` only): `addSound` (decoded `SoundData`, `decodeWav`), a bus tree under `master` (`addBus`, `setBusVolume`, `setBusMuted`; a voice's gain is the product up the tree), `play` / `stop` / `setVoicePosition` / `setVoiceVolume` on `VoiceId`s (generation checked: a stale id is refused), `defineEvent` / `postEvent` (a list of sounds, never the same twice in a row, volume and pitch variation from a seeded RNG, `maxInstances`), `setListener`, and `render(span<float> stereo)`. Output is interleaved stereo float, clamped to -1..1 (clipped samples are counted).
+- 3D: distance gain `1` up to `minDistance`, `(min/d) * (1 - (d-min)/(max-min))` to `maxDistance`, `0` beyond; constant-power pan on the listener's right vector (centre 1.0 on both ears, hard side sqrt 2 on one); 2D sounds play at unity. Voice limit: when full, the lowest priority (then quietest, then oldest) is stolen unless it outranks the newcomer, which is then refused. Gain, bus and position changes ramp linearly over the next block.
+- Device: `AudioOutput::open(rate, fill, &error)` (platform, SDL3 audio stream, callback on the device thread). Tests never open a device; `SDL_AUDIODRIVER=dummy` runs the device path silently.
+- Player: `--audio-demo SECONDS` (audio only, no window or GPU; plays on the default device, or with `--headless` renders offline) and `--audio-dump FILE.wav` (offline float WAV, byte-identical between runs). A hum orbits the listener on bus `music`, footstep events alternate left and right on `sfx`.
+- Observability: log category `audio`, Tracy zones `AudioMixer::create/render`, stats `audio.sounds/buses/voices/voicesStarted/voicesFinished/voicesStolen/voicesRejected/eventsPosted/framesRendered/clippedSamples/renderMicros/peakPermille`.
+- Tests: `Mixer: ...`, `Buses: ...`, `Spatial: ...`, `Voices: ...`, `Events: ...`, `Sound: ...` (21 cases in `tests/audio/audio_mixer_tests.cpp`: exact samples, resampling, loops, bus products and ramps, attenuation and pan numbers, stealing, event determinism) and ctest `audio_demo` (`tests/audio_demo.py`). Not done: Doppler, reverb, occlusion, HRTF, streaming, audio assets in the pipeline, ECS audio components, surface-driven footsteps.
+
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 
 `stok_editor` is a client of the engine library like the player (public headers only). Log category `editor`, Tracy zones `editor frame`, `editor shell`, `project browser`, `create project`, `editor camera`, `editor scene load`, `editor scene update`, `hierarchy panel`, `hierarchy rows`, `inspector panel`, `inspector set field`.
@@ -707,6 +717,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 | `--headless-vulkan` | `--headless`, and create the Vulkan device and the renderer (no swapchain) for the run, destroyed before the stats are written; `--screenshot` does the same; non-headless runs also create the device, renderer and swapchain and present (Task 2.5) |
 | `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
 | `--relative-mouse` | hide and capture the pointer, raw unaccelerated motion; a hand-check tool (docs/HUMAN_CHECKS.md), recorded as `run.relativeMouse` |
+| `--audio-demo SECONDS`, `--audio-dump PATH` | audio only (Task 7.9), see "Audio" above |
 | `--fixed-dt SECONDS` | advance the clock by a constant frame time instead of real time (deterministic, no sleeping; 0 < dt <= 10) |
 | `--stats PATH` | write the stats JSON (below) |
 | `--project PATH` | open a project: a `.stokproj` file or a folder with exactly one |

@@ -118,6 +118,22 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.userDir = std::filesystem::path(text);
+        } else if (flag == "--audio-demo") {
+            if (!value(text)) {
+                return result;
+            }
+            double seconds = 0.0;
+            const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), seconds);
+            if (ec != std::errc{} || end != text.data() + text.size() || !(seconds > 0.0) || seconds > 600.0) {
+                result.error = "--audio-demo expects a number of seconds greater than 0 and at most 600, got '" + std::string(text) + "'";
+                return result;
+            }
+            options.audioDemo = seconds;
+        } else if (flag == "--audio-dump") {
+            if (!value(text)) {
+                return result;
+            }
+            options.audioDump = std::filesystem::path(text);
         } else if (flag == "--save-config") {
             options.saveConfig = true;
         } else if (flag == "--save-scene") {
@@ -170,6 +186,9 @@ const char *usageText() {
            "  --input-script PATH   play a scripted input file (events at given frames, see\n"
            "                        stok/platform/input_script.hpp); real devices are ignored while it runs\n"
            "  --input-trace PATH    write the input state of every frame as JSON (for tests and debugging)\n"
+           "  --audio-demo SECONDS  audio only (no window, no GPU): a hum orbits the listener and footsteps alternate left and\n"
+           "                        right; plays on the default device, or with --headless renders offline\n"
+           "  --audio-dump PATH     with --audio-demo: render offline into this float WAV (deterministic, no device)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
            "  --set NAME=VALUE      set a console variable (cvar) for this run; repeatable\n"
            "  --user-dir PATH       the folder behind user:// (default %APPDATA%\\Stokbrot\\<project or player>)\n"
