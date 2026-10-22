@@ -313,3 +313,33 @@ TEST_CASE("Undo: deleting an entity and undoing brings it back with its id, chil
     CHECK(childrenOf(f.world, back).size() == 1);
     (void)child;
 }
+
+TEST_CASE("Play: edits while playing are not recorded and restoring the stored text gives back the same scene") {
+    Fixture f;
+    SceneEditing editing(f.world, f.types);
+    const Entity a = editing.createEntity("A");
+    const Entity b = editing.createEntity("B", a);
+    editing.select(b);
+    std::string error;
+    CHECK(editing.setField(a, "Transform", "position", glm::vec3(1, 2, 3), &error));
+    editing.endGesture();
+    const size_t steps = editing.historySize();
+    const std::string before = saveSceneToString(f.world, f.types);
+    const Guid selected = editing.selectedId();
+
+    editing.setRecording(false); // Play
+    CHECK(editing.setField(a, "Transform", "position", glm::vec3(9, 9, 9), &error));
+    editing.createEntity("Spawned");
+    CHECK(editing.destroyEntity(b));
+    CHECK(editing.historySize() == steps);
+    CHECK_FALSE(editing.canUndo());
+    CHECK_FALSE(editing.undo());
+    CHECK(saveSceneToString(f.world, f.types) != before);
+
+    editing.restore(before, selected); // Stop
+    editing.setRecording(true);
+    CHECK(saveSceneToString(f.world, f.types) == before);
+    CHECK(editing.selectedId() == selected);
+    CHECK(editing.historySize() == steps);
+    CHECK(editing.canUndo());
+}

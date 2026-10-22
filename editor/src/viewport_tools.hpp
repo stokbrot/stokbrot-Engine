@@ -5,6 +5,7 @@
 
 #include <glm/glm.hpp>
 
+#include <functional>
 #include <optional>
 
 namespace stok {
@@ -34,6 +35,13 @@ class ViewportTools {
     // The result of a pick: selects the entity (entt::null clears the selection).
     void pickResolved(Entity entity);
 
+    // Task 6.7: the Play / Pause / Stop buttons. `state` returns 0 stopped, 1 playing, 2 paused. Without it the buttons are not drawn.
+    struct PlayControls {
+        std::function<int()> state;
+        std::function<void()> play, pause, stop;
+    };
+    void setPlayControls(PlayControls controls) { play_ = std::move(controls); }
+
     Gizmo &gizmo() { return gizmo_; }
     // True while a handle is dragged or the pointer is over one (the editor camera and the click-to-select leave the pointer alone).
     bool busy() const { return gizmo_.dragging(); }
@@ -46,6 +54,7 @@ class ViewportTools {
     void apply(const GizmoTarget &moved);
 
     SceneEditing &editing_;
+    PlayControls play_;
     Gizmo gizmo_;
     GizmoView view_;
     bool viewSet_ = false;

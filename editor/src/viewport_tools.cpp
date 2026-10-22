@@ -99,6 +99,27 @@ void ViewportTools::draw() {
         toolbarHovered |= ImGui::IsItemHovered();
         ImGui::SameLine();
     }
+    if (play_.state) {
+        const int state = play_.state();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        if (ImGui::SmallButton(state == 1 ? "Pause" : state == 2 ? "Resume" : "Play")) {
+            state == 1 ? play_.pause() : play_.play();
+        }
+        toolbarHovered |= ImGui::IsItemHovered();
+        ImGui::SameLine();
+        ImGui::BeginDisabled(state == 0);
+        if (ImGui::SmallButton("Stop")) {
+            play_.stop();
+        }
+        ImGui::EndDisabled();
+        toolbarHovered |= ImGui::IsItemHovered();
+        ImGui::SameLine();
+        if (state != 0) {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), state == 1 ? "PLAYING" : "PAUSED");
+            ImGui::SameLine();
+        }
+    }
     ImGui::NewLine();
 
     const bool flying = io.MouseDown[1] || io.MouseDown[2] || io.KeyAlt;

@@ -240,6 +240,30 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
 
+    # Task 6.7: Play, drag the cube's gizmo while playing (not recorded for undo), Stop: the scene is restored to what it was before Play
+    play = tmp / "play.json"
+    play.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 516, "y": 53},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 6, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 7, "type": "mouse_down", "button": "Left"},
+        {"frame": 8, "type": "mouse_up", "button": "Left"},
+        {"frame": 10, "type": "mouse_move", "dx": 0, "dy": 0, "x": 680, "y": 296},
+        {"frame": 11, "type": "mouse_down", "button": "Left"},
+        {"frame": 12, "type": "mouse_move", "dx": 0, "dy": 0, "x": 710, "y": 296},
+        {"frame": 13, "type": "mouse_move", "dx": 0, "dy": 0, "x": 740, "y": 296},
+        {"frame": 14, "type": "mouse_up", "button": "Left"},
+        {"frame": 16, "type": "mouse_move", "dx": 0, "dy": 0, "x": 562, "y": 53},
+        {"frame": 17, "type": "mouse_down", "button": "Left"},
+        {"frame": 18, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    played_editor = run(*common, "--project", str(cube_file), "--frames", "22", "--input-script", str(play))
+    c = counters(stats)
+    check("the play run exits 0 with zero validation messages", played_editor.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, played_editor.stdout + played_editor.stderr)
+    check("Play and Stop were pressed once and the editor is stopped again", c.get("editor.play.starts") == 1 and c.get("editor.play.stops") == 1 and c.get("editor.play.state") == 0, str(c))
+    check("the cube was dragged while playing but nothing was recorded for undo", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 0, str(c))
+    check("after Stop the scene serializes identically to before Play", c.get("editor.play.stop_identical") == 1, str(c.get("editor.play.stop_identical")))
+
     # Task 6.6: the Assets panel lists the project's assets with thumbnails of the textures. A project with two textures and a model, cooked by stok_cooker
     cooker = str(Path(EDITOR).parent / "stok_cooker.exe")
     run("--new-project", "AssetProject", "--dir", str(projects))

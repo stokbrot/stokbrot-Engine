@@ -158,6 +158,9 @@ bool SceneEditing::setField(Entity entity, std::string_view component, std::stri
         return false;
     }
     ++edits_;
+    if (!recording_) {
+        return true;
+    }
     const IdComponent *id = world_.registry().try_get<IdComponent>(entity);
     const std::optional<FieldValue> after = types_.getField(world_.registry(), entity, component, field, nullptr);
     if (!before || !after || !id) {
@@ -258,6 +261,9 @@ void SceneEditing::push(Command command) {
 }
 
 template <typename F> bool SceneEditing::recorded(F &&change) {
+    if (!recording_) {
+        return change();
+    }
     Command command;
     command.textBefore = saveSceneToString(world_, types_);
     command.selectedBefore = selectedId();
@@ -291,7 +297,7 @@ void SceneEditing::restore(const std::string &text, const Guid &selected) {
 }
 
 bool SceneEditing::undo() {
-    if (cursor_ == 0) {
+    if (!canUndo()) {
         return false;
     }
     STOK_PROFILE_ZONE("undo");
@@ -312,7 +318,7 @@ bool SceneEditing::undo() {
 }
 
 bool SceneEditing::redo() {
-    if (cursor_ == history_.size()) {
+    if (!canRedo()) {
         return false;
     }
     STOK_PROFILE_ZONE("redo");

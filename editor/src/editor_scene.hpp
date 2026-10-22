@@ -6,6 +6,7 @@
 #include "viewport_tools.hpp"
 
 #include "stok/asset/asset_manager.hpp"
+#include "stok/core/frame_clock.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/scene/reflection.hpp"
@@ -56,7 +57,18 @@ class EditorScene {
     // Task 6.6: the Assets panel
     AssetBrowser &assetBrowser() { return browser_; }
 
-    // scene.* of the world, asset.* of the manager and runtime.* of the extraction
+    // Task 6.7: Play-in-editor. Play stores the scene text and runs the simulation in the editor's world (fixed ticks of sim.tick_rate, as the player
+    // does); Pause holds it; Stop restores the stored text, so the scene serializes exactly as before Play. Edits made while playing are not
+    // recorded for undo and are thrown away by Stop.
+    enum class PlayState { Stopped, Playing, Paused };
+    PlayState playState() const { return playState_; }
+    bool play();  // Stopped: starts; Paused: resumes. False if the scene text cannot be stored.
+    void pause(); // Playing -> Paused
+    void stop();  // Playing or Paused -> Stopped, scene restored
+    // Seconds of simulated time since Play (0 when stopped).
+    double playSeconds() const { return playSeconds_; }
+
+    // scene.* of the world, asset.* of the manager and runtime.* of the extraction; editor.play.state (0 stopped, 1 playing, 2 paused), .starts, .stops, .ticks, .stop_identical
     void publishStats(FrameStats &stats) const;
 
   private:
@@ -70,6 +82,15 @@ class EditorScene {
     AssetBrowser browser_; // holds texture references of the asset manager: destroyed before it
     SceneRuntime runtime_;
     std::optional<Camera> sceneCamera_;
+    PlayState playState_ = PlayState::Stopped;
+    std::string playSnapshot_; // the scene text from the moment of Play
+    Guid playSelection_;
+    FrameClock clock_;
+    double playSeconds_ = 0.0;
+    int64_t playStarts_ = 0;
+    int64_t playStops_ = 0;
+    int64_t playTicks_ = 0;
+    int64_t stopIdentical_ = -1; // after the last Stop: 1 if the scene text equals the one from Play, 0 if not, -1 before any Stop
 };
 
 } // namespace stok::editor

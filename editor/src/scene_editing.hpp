@@ -63,8 +63,15 @@ class SceneEditing {
     // Task 6.4: undo and redo. Every accepted change above is one history entry; the field edits of one drag are merged into one (see endGesture).
     // A field edit is stored as old and new value, anything that changes the structure (entities, components, hierarchy) as the scene text before
     // and after, so undoing it gives back the same bytes saveSceneToString wrote before. Entities come back with their GUIDs, not their handles.
-    bool canUndo() const { return cursor_ > 0; }
-    bool canRedo() const { return cursor_ < history_.size(); }
+    bool canUndo() const { return recording_ && cursor_ > 0; }
+    bool canRedo() const { return recording_ && cursor_ < history_.size(); }
+    // Task 6.7: while the game plays, edits are not recorded and undo/redo do nothing (the history from before Play stays and is valid again after Stop).
+    bool recording() const { return recording_; }
+    void setRecording(bool on) { recording_ = on; }
+    // The id of the selected entity (null when nothing is selected or it has no IdComponent).
+    Guid selectedId() const;
+    // Replaces the whole world by the scene text and selects the entity with this id again (what undo does for a structural entry).
+    void restore(const std::string &text, const Guid &selected);
     bool undo();
     bool redo();
     // The next edit of the same field starts a new entry (call when the mouse is released after a drag).
@@ -90,9 +97,7 @@ class SceneEditing {
     };
 
     const ComponentInfo *componentFor(Entity entity, std::string_view component, std::string *error) const;
-    Guid selectedId() const;
     void push(Command command);
-    void restore(const std::string &text, const Guid &selected);
     // Runs `change` and records it as a structural entry when it succeeded and altered the scene text.
     template <typename F> bool recorded(F &&change);
     Entity createEntityNow(std::string name, Entity parent);
@@ -105,6 +110,7 @@ class SceneEditing {
     const TypeRegistry &types_;
     Entity selected_ = entt::null;
     std::vector<Command> history_;
+    bool recording_ = true;
     size_t cursor_ = 0; // entries before it are applied; the ones after are the redo stack
     int64_t undone_ = 0;
     int64_t redone_ = 0;
