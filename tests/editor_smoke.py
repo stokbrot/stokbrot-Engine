@@ -263,6 +263,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("Play and Stop were pressed once and the editor is stopped again", c.get("editor.play.starts") == 1 and c.get("editor.play.stops") == 1 and c.get("editor.play.state") == 0, str(c))
     check("the cube was dragged while playing but nothing was recorded for undo", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 0, str(c))
     check("after Stop the scene serializes identically to before Play", c.get("editor.play.stop_identical") == 1, str(c.get("editor.play.stop_identical")))
+    # Task 6.8: the Console panel is the visible tab of the bottom dock and lists the log lines of the run
+    check("the Console panel read the log and kept the lines", c.get("editor.console.log_lines", 0) > 0 and "editor.console.log_shown" in c, str({k: v for k, v in c.items() if "console" in k}))
 
     # Task 6.6: the Assets panel lists the project's assets with thumbnails of the textures. A project with two textures and a model, cooked by stok_cooker
     cooker = str(Path(EDITOR).parent / "stok_cooker.exe")

@@ -239,3 +239,31 @@ TEST_CASE("Project: resolve() stays inside the project folder") {
     // a sibling folder that merely starts with the same name is not inside
     CHECK_FALSE(project.resolve("../" + folder.path.filename().string() + "_other/x").has_value());
 }
+
+TEST_CASE("Project: saving keeps the other fields and round-trips edited settings and start scene") {
+    TempFolder folder("save");
+    const fs::path file = folder.write("p.stokproj", R"({"name":"P","engineVersion":"0.2.0","startScene":"a.scene","extra":{"keep":1},"settings":{"vsync":true,"old":3}})");
+    auto loaded = stok::Project::load(file);
+    REQUIRE(loaded.project);
+    stok::Project &project = *loaded.project;
+    std::string error;
+    CHECK_FALSE(project.setStartScene("../outside.scene", &error));
+    CHECK(project.setStartScene("scenes/b.scene", &error));
+    project.setSetting("fixedTickRate", int64_t{30});
+    project.setSetting("gravity", 9.5);
+    project.setSetting("title", std::string("Hi"));
+    CHECK(project.removeSetting("old"));
+    CHECK(project.save(&error));
+
+    auto again = stok::Project::load(file);
+    REQUIRE(again.project);
+    CHECK(again.project->startScene() == "scenes/b.scene");
+    CHECK(std::get<int64_t>(*again.project->setting("fixedTickRate")) == 30);
+    CHECK(std::get<double>(*again.project->setting("gravity")) == 9.5);
+    CHECK(std::get<std::string>(*again.project->setting("title")) == "Hi");
+    CHECK(std::get<bool>(*again.project->setting("vsync")));
+    CHECK_FALSE(again.project->setting("old"));
+    std::ifstream stream(file);
+    const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+    CHECK(text.find("\"extra\"") != std::string::npos);
+}

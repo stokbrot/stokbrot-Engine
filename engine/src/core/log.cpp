@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -60,6 +62,10 @@ struct State {
     std::shared_ptr<spdlog::logger> logger;
     std::vector<LogCategory *> categories; // registered categories, for setting levels by name
     std::atomic<int64_t> warnings{0}, errors{0}, critical{0};
+    std::mutex historyMutex; // guards `history` and `nextSerial`
+    std::deque<LogEntry> history;
+    uint64_t nextSerial = 1;
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 
     State() { rebuildLogger(); }
 
@@ -167,6 +173,40 @@ void logWrite(const LogCategory &category, LogLevel level, const char *file, int
         logger = s.logger;
     }
     logger->log(toSpdlog(level), text);
+
+    std::lock_guard lock(s.historyMutex);
+    LogEntry entry;
+    entry.serial = s.nextSerial++;
+    entry.level = level;
+    entry.category = category.name();
+    entry.message = std::string(message);
+    entry.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.start).count();
+    s.history.push_back(std::move(entry));
+    if (s.history.size() > LOG_HISTORY_CAPACITY) {
+        s.history.pop_front();
+    }
+}
+
+void logHistory(uint64_t afterSerial, std::vector<LogEntry> &out) {
+    State &s = state();
+    std::lock_guard lock(s.historyMutex);
+    for (const LogEntry &entry : s.history) {
+        if (entry.serial > afterSerial) {
+            out.push_back(entry);
+        }
+    }
+}
+
+std::vector<std::string> logCategoryNames() {
+    State &s = state();
+    std::lock_guard lock(s.mutex);
+    std::vector<std::string> names;
+    for (const LogCategory *c : s.categories) {
+        names.emplace_back(c->name());
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 
 bool logAddFileSink(const std::filesystem::path &path, std::string *error) {

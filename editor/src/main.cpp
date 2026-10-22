@@ -1,9 +1,11 @@
 #include "command_line.hpp"
+#include "console_panel.hpp"
 #include "editor_camera.hpp"
 #include "editor_scene.hpp"
 #include "editor_shell.hpp"
 #include "exit_codes.hpp"
 #include "project_browser.hpp"
+#include "project_settings.hpp"
 #include "project_templates.hpp"
 
 #include "stok/core/crash.hpp"
@@ -178,6 +180,8 @@ int main(int argc, char **argv) {
     EditorShell shell;
     ProjectBrowser browser;
     std::optional<stok::Project> project;
+    ConsolePanel console(cvars, options.headless ? stok::LogLevel::Warn : stok::LogLevel::Info);
+    ProjectSettings projectSettings;
     std::vector<fs::path> recentProjects;
     int64_t projectsOpened = 0;
     int64_t projectsCreated = 0;
@@ -193,6 +197,8 @@ int main(int argc, char **argv) {
         shell.publishStats(stats);
         browser.publishStats(stats);
         editorCamera.publishStats(stats);
+        console.publishStats(stats);
+        projectSettings.publishStats(stats);
         if (scene) {
             scene->publishStats(stats);
         }
@@ -235,6 +241,21 @@ int main(int argc, char **argv) {
             STOK_LOG_WARN(Editor, "{}", error);
         }
     }
+
+    // Task 6.8: the Console panel (log, cvars, stats) and the Project Settings window belong to the editor, not to a project
+    console.setStatsSource([&](stok::FrameStats &live) {
+        shell.publishStats(live);
+        editorCamera.publishStats(live);
+        console.publishStats(live);
+        if (scene) {
+            scene->publishStats(live);
+        }
+        if (renderer) {
+            renderer->reportStats(live);
+        }
+    });
+    shell.setPanelContent("Console", [&] { console.draw(); });
+    shell.setOverlay([&] { projectSettings.draw(project ? &*project : nullptr); });
 
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
@@ -307,6 +328,7 @@ int main(int argc, char **argv) {
         if (!project) {
             return;
         }
+        projectSettings.close();
         shell.setEditMenu(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
@@ -456,6 +478,7 @@ int main(int argc, char **argv) {
         lastFrame = frameStart;
         view.uiWindowWidth = static_cast<uint32_t>(state.width > 0 ? state.width : options.width);
         browserAction = {};
+        console.poll();
         if (script) { // the scripted events of this frame happen before it is built, in file order
             for (const stok::ScriptedEvent &scripted : script->eventsFor(renderedFrames)) {
                 input.apply(scripted.event);
@@ -553,12 +576,17 @@ int main(int argc, char **argv) {
                 browser.setMessage("The project was created but cannot be opened: " + error, true);
             }
         }
+        if (shell.takeProjectSettingsRequest()) {
+            projectSettings.open();
+        }
         if (shell.takeCloseProjectRequest()) {
             closeProject();
         }
         input.endFrame();
         STOK_PROFILE_FRAME();
-        stats.addFrame(std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count());
+        const double frameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+        stats.addFrame(frameMs);
+        console.recordFrame(frameMs);
         ++renderedFrames;
         if (options.headless) { // no vsync to wait for
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

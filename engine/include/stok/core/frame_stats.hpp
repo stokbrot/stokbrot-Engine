@@ -32,6 +32,7 @@ class STOK_API FrameStats {
     void setCounter(std::string_view name, int64_t value);
     void setRunValue(std::string_view name, RunValue value);
 
+    const std::map<std::string, int64_t> &counters() const { return counters_; }
     int64_t frameCount() const { return static_cast<int64_t>(frameTimesMs_.size()); }
     double totalMs() const;
     Summary summary() const; // all zero when no frame was recorded

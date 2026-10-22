@@ -36,6 +36,14 @@ class STOK_API Project {
     const std::filesystem::path &projectFile() const { return file_; }
     std::optional<SettingValue> setting(std::string_view key) const;
 
+    // Task 6.8 (project settings): changes in memory; save() writes them into the .stokproj file, keeping every other field of the file as it is.
+    // setStartScene refuses a path that is not inside the project.
+    bool setStartScene(std::string_view relativePath, std::string *error);
+    void setSetting(std::string_view key, SettingValue value);
+    bool removeSetting(std::string_view key);
+    const std::map<std::string, SettingValue, std::less<>> &settings() const { return settings_; }
+    bool save(std::string *error) const;
+
     // Resolves a project-relative path ("scenes/main.scene") to an absolute path inside the
     // project folder. Returns nullopt for empty or absolute paths and for paths that leave the
     // folder ("../x"). This is the project loader's own check; other code uses project:// paths

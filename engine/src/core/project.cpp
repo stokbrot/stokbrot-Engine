@@ -192,6 +192,76 @@ std::optional<Project::SettingValue> Project::setting(std::string_view key) cons
     return it->second;
 }
 
+bool Project::setStartScene(std::string_view relativePath, std::string *error) {
+    if (!resolveInside(root_, relativePath)) {
+        if (error) {
+            *error = "the start scene must be a relative path inside the project";
+        }
+        return false;
+    }
+    startScene_ = std::string(relativePath);
+    return true;
+}
+
+void Project::setSetting(std::string_view key, SettingValue value) { settings_[std::string(key)] = std::move(value); }
+
+bool Project::removeSetting(std::string_view key) {
+    const auto it = settings_.find(key);
+    if (it == settings_.end()) {
+        return false;
+    }
+    settings_.erase(it);
+    return true;
+}
+
+bool Project::save(std::string *error) const {
+    STOK_PROFILE_ZONE("Project::save");
+    nlohmann::json document;
+    {
+        std::ifstream stream(file_, std::ios::binary);
+        if (!stream) {
+            if (error) {
+                *error = "cannot open " + file_.string();
+            }
+            return false;
+        }
+        try {
+            document = nlohmann::json::parse(stream);
+        } catch (const nlohmann::json::parse_error &e) {
+            if (error) {
+                *error = file_.string() + ": invalid JSON: " + e.what();
+            }
+            return false;
+        }
+    }
+    document["startScene"] = startScene_;
+    nlohmann::json settings = nlohmann::json::object();
+    for (const auto &[key, value] : settings_) {
+        std::visit([&](const auto &v) { settings[key] = v; }, value);
+    }
+    document["settings"] = std::move(settings);
+    const std::filesystem::path temp = file_.string() + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        out << document.dump(2) << '\n';
+        if (!out) {
+            if (error) {
+                *error = "cannot write " + temp.string();
+            }
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temp, file_, ec); // rename over an existing file replaces it on Windows with std::filesystem
+    if (ec) {
+        if (error) {
+            *error = "cannot replace " + file_.string() + ": " + ec.message();
+        }
+        return false;
+    }
+    return true;
+}
+
 std::optional<std::filesystem::path> Project::resolve(std::string_view relativePath) const {
     return resolveInside(root_, relativePath);
 }

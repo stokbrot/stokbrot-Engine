@@ -104,6 +104,9 @@ void EditorShell::drawMenuBar() {
         return;
     }
     if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("Project Settings...", nullptr, false, hasProject())) {
+            projectSettingsRequested_ = true;
+        }
         if (ImGui::MenuItem("Close Project")) {
             closeProjectRequested_ = true;
         }
@@ -176,6 +179,9 @@ void EditorShell::draw() {
         panelsVisible_ += panel.drawnLastFrame ? 1 : 0;
     }
 
+    if (overlay_) {
+        overlay_();
+    }
     if (showAbout_) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::Begin("About Stokbrot Editor", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking)) {

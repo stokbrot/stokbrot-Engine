@@ -8,6 +8,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Logging with categories and levels.
 //
@@ -61,6 +62,19 @@ STOK_API bool logAddFileSink(const std::filesystem::path &path, std::string *err
 STOK_API void logRemoveFileSinks();
 STOK_API void logFlush(); // warn and above are flushed automatically
 STOK_API void logSetConsoleEnabled(bool enabled);
+
+// The last LOG_HISTORY_CAPACITY lines that were written (any thread), oldest first, for in-app consoles. `serial` counts up from 1 and never
+// repeats, so a reader asks for "everything after the last serial I saw".
+inline constexpr size_t LOG_HISTORY_CAPACITY = 4000;
+struct LogEntry {
+    uint64_t serial = 0;
+    LogLevel level = LogLevel::Info;
+    std::string category;
+    std::string message; // without level and category
+    double seconds = 0.0; // since the first log call
+};
+STOK_API void logHistory(uint64_t afterSerial, std::vector<LogEntry> &out); // appends the entries with serial > afterSerial
+STOK_API std::vector<std::string> logCategoryNames();
 
 struct LogCounts {
     int64_t warnings = 0;

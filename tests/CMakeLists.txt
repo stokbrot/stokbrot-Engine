@@ -63,10 +63,12 @@ add_executable(stok_tests
     editor/scene_editing_tests.cpp
     editor/gizmo_tests.cpp
     editor/asset_filter_tests.cpp
+    editor/console_filter_tests.cpp
     ../editor/src/editor_camera.cpp
     ../editor/src/scene_editing.cpp
     ../editor/src/gizmo.cpp
-    ../editor/src/asset_filter.cpp) # Task 6.2: the editor's camera is plain math over the public input API
+    ../editor/src/asset_filter.cpp
+    ../editor/src/console_filter.cpp) # Task 6.2: the editor's camera is plain math over the public input API
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/editor/src)
 target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
