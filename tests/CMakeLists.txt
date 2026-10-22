@@ -57,8 +57,12 @@ add_executable(stok_tests
     scene/game_component_tests.cpp
     scene/world_tests.cpp
     render/renderer_tests.cpp
-    render/ui_tests.cpp)
-target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    render/ui_tests.cpp
+    editor/editor_camera_tests.cpp
+    editor/scene_editing_tests.cpp
+    ../editor/src/editor_camera.cpp
+    ../editor/src/scene_editing.cpp) # Task 6.2: the editor's camera is plain math over the public input API
+target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/editor/src)
 target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
 # the committed glTF test models (tools/make_test_models.py) the importer tests read
@@ -123,6 +127,12 @@ set_tests_properties(importer_link_check PROPERTIES LABELS fast)
 add_executable(stok_golden_compare golden/golden_compare.cpp)
 target_link_libraries(stok_golden_compare PRIVATE stok::engine)
 stok_target_defaults(stok_golden_compare)
+# Task 6.1: the real editor, headless: exit codes, stats, the default window layout against a golden screenshot, the saved layout
+add_test(NAME editor_smoke
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/editor_smoke.py
+            $<TARGET_FILE:stok_editor> $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(editor_smoke PROPERTIES LABELS fast TIMEOUT 300)
+
 add_test(NAME golden_clear_color
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/golden_check.py
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)

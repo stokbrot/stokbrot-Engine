@@ -225,6 +225,7 @@ void InputState::endFrame() {
         pad.released.reset();
     }
     mouseDx_ = mouseDy_ = wheelX_ = wheelY_ = 0.0f;
+    text_.clear();
 }
 
 TickInput InputState::consumeForTick() {

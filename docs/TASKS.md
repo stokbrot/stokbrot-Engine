@@ -98,7 +98,7 @@ not contain `[ ]` or `;` (they break ctest discovery); `STOK_ASSERT` needs a mes
 **2.12a Debug names, labels, GPU timestamps.** ✅ done 2026-10-21 (decision 021) Acceptance: stats JSON contains GPU pass times (values only sanity-checked).
 **2.12b ImGui overlay with theme.** ✅ done 2026-10-21 (decision 022) Acceptance: ImGui screenshot golden. (2.12 was split in two on 2026-10-20: one session each.)
 **2.13 Clean shutdown.** ✅ done 2026-10-21 (tests `Shutdown: ...`, debug preset runs under ASan) Acceptance: validation leak report empty; ASan clean.
-🧑 **Gate after Phase 2:** run on a real GPU, capture in RenderDoc, check validation incl. synchronization validation, note any driver differences.
+🧑 **Gate after Phase 2:** ✅ checked by hand 2026-10-22 (HUMAN_CHECKS 6c). Run on a real GPU, capture in RenderDoc, check validation incl. synchronization validation, note any driver differences.
 
 ### Phase 3: Assets and the cooker
 
@@ -152,7 +152,7 @@ Player-only (`player/src/fly_camera.{hpp,cpp}`, no engine API): right mouse butt
 cvars `camera.fly_speed`, `camera.look_sensitivity`; drives the debug model camera or the test scene camera. Replaced by entity cameras (Phase 4) and the editor
 camera (6.2). Acceptance: scripted input with `--fixed-dt` moves exact distances (W 10 frames = 3 m, Shift 4x, wheel 1.25x, diagonals not faster), mouse look only
 with the right button, pitch clamped; without input every existing golden is unchanged. 🧑 feel with a real mouse and keyboard.
-🧑 **Gate after Phase 3:** hot reload by hand in a real window (save a PNG from an image editor), RenderDoc format check, review of the `asset` module API.
+🧑 **Gate after Phase 3:** ✅ checked by hand 2026-10-22 (HUMAN_CHECKS 6d). Hot reload by hand in a real window (save a PNG from an image editor), RenderDoc format check, review of the `asset` module API.
 
 #### Phase 3 report (finished 2026-10-21)
 
@@ -247,7 +247,7 @@ draws only from the render list; `fps_game.Health` from the game project appears
   Nothing in Phase 4 was run in a visible window; all runs were headless.
 - The Phase 2 and Phase 3 gates are still open.
 
-🧑 **Gate after Phase 4:** open the sandbox scene in a real window and fly around; review the public `scene`/`runtime` API and the scene file format (the editor builds on them).
+🧑 **Gate after Phase 4:** ✅ checked by hand 2026-10-22 (HUMAN_CHECKS 6e). Open the sandbox scene in a real window and fly around; review the public `scene`/`runtime` API and the scene file format (the editor builds on them).
 
 ### Phase 5: Lighting, materials, render graph
 
@@ -282,13 +282,13 @@ Acceptance: curves vs CPU values; auto exposure converges; bloom energy check; `
 flags. The view-model pass keeps correct previous-frame matrices (motion vectors, for TAA in Phase 11), uses the scene lighting and receives shadows. Acceptance: an arms-like mesh against a wall never clips (golden); a hidden-from-owner mesh still casts its shadow (golden + `render.shadow.draws`).
 **5.10 Debug views.** ✅ done 2026-10-22 (decision 039; ARCHITECTURE "Debug views"; 14 goldens `spheres_debug_*`, all 15 views validation-clean on the spheres and Sponza, 8 of 8 passes timed) One `render.debug_view` list (base_color, normals, roughness, metallic, ao, emissive, cascades in colour, shadow atlas, overdraw, light count, wireframe, lighting only, IBL only,
 depth); overlay dropdown. Acceptance: every view renders with zero validation messages on spheres and Sponza; one golden per view on the spheres; every pass of the frame shows its GPU time in the stats (roadmap done-when); a synthetic pass added to the graph in a test needs no hand-written barrier (roadmap done-when).
-🧑 **Gate after Phase 5:** compare against the glTF Sample Viewer (Sponza, MetalRoughSpheres, same HDRI); acne/peter-panning and shimmer by eye; a RenderDoc capture; synchronization validation in a window; review render graph code.
+🧑 **Gate after Phase 5:** ✅ checked by hand 2026-10-22 (HUMAN_CHECKS 6f). Compare against the glTF Sample Viewer (Sponza, MetalRoughSpheres, same HDRI); acne/peter-panning and shimmer by eye; a RenderDoc capture; synchronization validation in a window; review render graph code.
 
 ### Phase 6: Editor
 
-**6.1 Editor shell, docking, theme, project browser, templates.** Acceptance: screenshot tests of the default layout; create project from template works headless via a CLI command.
-**6.2 Viewport with offscreen rendering and editor camera.**
-**6.3 Hierarchy and inspector from reflection.** Acceptance: automated test edits a field through the inspector API and checks the component.
+**6.1 Editor shell, docking, theme, project browser, templates.** ✅ done 2026-10-22 (decisions 040 and 041; ARCHITECTURE "The editor"; goldens `editor_layout` and `editor_browser`, test `editor_smoke`, doctests `Ui input: ...`; deviations: the viewport is an empty panel and the render target does not follow a window resize until 6.2, only the `empty` template exists (first- and third-person need Phase 7), no DPI scaling, shortcuts, icons or native file dialogs, the panels are empty frames; 🧑 windowed check 6g in HUMAN_CHECKS still open) Acceptance: screenshot tests of the default layout; create project from template works headless via a CLI command.
+**6.2 Viewport with offscreen rendering and editor camera.** ✅ done 2026-10-22 (decision 042; ARCHITECTURE "The editor"; golden `editor_viewport`, `editor_smoke` scripted flight, doctests `Editor camera: ...` and `Camera: a view-projection in a rectangle ...`; deviations: no separate offscreen target, the scene is rendered window-sized and fitted into the panel rectangle; an empty scene shows only the clear colour; no grid, no gizmos, no focus key) Acceptance (set by this task, the roadmap gives none): the viewport shows the scene fitted into its panel (golden); camera math tested numerically; scripted mouse and keys fly the camera end to end headless.
+**6.3 Hierarchy and inspector from reflection.** ✅ done 2026-10-22 (ARCHITECTURE "The editor"; golden `editor_inspector`, `editor_smoke` click on a hierarchy row, doctests `Scene editing: ...`; deviations: edits are not undoable until 6.4, no multi-selection, no renaming in the hierarchy, GUID fields are text until the asset browser in 6.6) Acceptance: automated test edits a field through the inspector API and checks the component.
 **6.4 Undo/redo command system.** Acceptance: property-based test: random sequence of edits then full undo returns the original serialized scene byte-for-byte. Do this before 6.5+.
 **6.5 Gizmos and picking (ID buffer).** Acceptance: picking test with known screen positions.
 **6.6 Asset browser with thumbnails.**

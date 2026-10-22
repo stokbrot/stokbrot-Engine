@@ -3,6 +3,11 @@
 The 🧑 items of the task list, with exact steps. Run them from the repository folder in a VS 2022 developer shell. Everything
 here uses the `dev` build (`cmake --preset dev && cmake --build --preset dev`); the `release` and `debug` builds have no Tracy.
 
+**Status 2026-10-22:** the phase gates 6c, 6d, 6e, 6f and the editor checks 6g were done by hand and passed (6c: the UI overlay does not react to
+the mouse in the player, which is expected). Note the Sponza GUID changes when `build/<preset>/sponza_work` is recreated (`stok_cooker scan`
+prints it), and Sponza runs need `--user-dir build\dev\sponza_work\user` (the cooked cache lives there). Measured for 6f.6 (Sponza, 1280x720, sky):
+scene pass 16.1 ms, all passes 17.5 ms, frame average 15.4 ms; the Phase 5 frame budget is still to be decided.
+
 ## 1. Look at the Tracy trace (Task 1.9)
 
 The Tracy *client* is built into the `dev` programs; the *viewer* is a separate program that is not installed here.
@@ -154,6 +159,14 @@ Note: while presenting, `app.frame_sleep_ms` no longer applies (vsync paces the 
    dropdown: `--set render.ui=true`): zero messages in the log.
 5. **Review the render graph code** (`engine/src/render/render_graph.*`, decision 029) and the view-model/owner rules (decision 038).
 6. **Performance.** The frame time is not tuned yet (the stats and Tracy are there: `gpu.pass.*.us`); decide what the Phase 5 budget should be before Phase 6.
+
+### 6g. After Task 6.1 (editor shell, project browser, templates)
+
+Nothing of the editor was run in a visible window; all tests are headless. By hand, once, in a real window (`build\dev\bin\stok_editor.exe`):
+1. **Project browser.** Click into Name, type a name, press Create project: a folder appears under Documents\Stokbrot Projects and the workspace opens. Close Project (File menu) goes back; the project is in the recent list; double-click it opens it. A bad name (type `a/b`) shows the red reason and the button stays disabled.
+2. **Docking.** Drag a panel tab next to another, drag one out of the dockspace, close one and bring it back from the View menu; quit and start again: the layout is where you left it. View > Reset Layout restores the default.
+3. **Look.** Is the theme readable on your monitor (text size at 100% and at your Windows scale)? Resize the window: the picture is stretched (the target does not follow yet, Task 6.2), the pointer must still hit the buttons.
+4. **Feel.** Hold a key in a text field (repeat), paste a path with Ctrl+V into "Open a project".
 
 ## 6. Things that need other machines or tools
 

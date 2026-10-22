@@ -1,0 +1,77 @@
+{
+  "entities": [
+    {
+      "components": {
+        "Camera": {
+          "active": true,
+          "farPlane": 100.0,
+          "fovY": 1.0471976,
+          "nearPlane": 0.1,
+          "owner": 0,
+          "viewModelFovY": 0.0
+        },
+        "Name": {
+          "value": "Main Camera"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            2.0,
+            6.0
+          ],
+          "rotation": [
+            -0.0871557,
+            0.0,
+            0.0,
+            0.9961947
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000001"
+    },
+    {
+      "components": {
+        "Light": {
+          "castsShadows": true,
+          "color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "intensity": 3.0,
+          "kind": "Directional",
+          "range": 10.0
+        },
+        "Name": {
+          "value": "Sun"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            10.0,
+            0.0
+          ],
+          "rotation": [
+            -0.3826834,
+            0.0,
+            0.0,
+            0.9238795
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      },
+      "id": "00000000000000000000000000000002"
+    }
+  ],
+  "format": "stok.scene",
+  "version": 1
+}

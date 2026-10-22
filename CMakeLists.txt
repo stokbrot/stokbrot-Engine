@@ -21,6 +21,11 @@ add_custom_target(stok_engine_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/engine_assets ${CMAKE_BINARY_DIR}/bin/engine_assets
     COMMENT "Copying engine_assets")
 
+# templates/ next to the executables (build/<preset>/bin/templates); the editor creates projects from them (Task 6.1)
+add_custom_target(stok_templates ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/templates ${CMAKE_BINARY_DIR}/bin/templates
+    COMMENT "Copying templates")
+
 # architecture guardrails (tools/check_deps.py): `cmake --build <dir> --target check_deps` or ctest
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 enable_testing()

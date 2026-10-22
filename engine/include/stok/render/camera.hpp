@@ -35,4 +35,11 @@ STOK_API glm::mat4 cameraView(const Camera &camera);
 STOK_API glm::mat4 cameraProjection(const Camera &camera, float aspect);
 STOK_API glm::mat4 cameraViewProjection(const Camera &camera, float aspect); // projection * view
 
+// Task 6.2: the picture of `camera` as it would fill the pixel rectangle (x, y, width, height) of a target of targetWidth x targetHeight pixels
+// (row 0 at the top), drawn into that whole target: the projection of the rectangle's aspect, then shifted and scaled in clip space so the
+// rectangle's corners land on the rectangle's pixels. A point in front of the camera ends up at the same pixel as if a viewport of just that
+// rectangle had been rendered and placed there. This is how the editor shows the scene in a panel without a render target of its own
+// (decision 042). Pixels outside the rectangle show more of the world around the picture.
+STOK_API glm::mat4 cameraViewProjectionInRect(const Camera &camera, float targetWidth, float targetHeight, float x, float y, float width, float height);
+
 } // namespace stok

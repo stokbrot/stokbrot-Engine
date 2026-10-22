@@ -33,6 +33,7 @@ struct WindowConfig {
     bool headless = false; // use the dummy video driver: no display needed
     bool vulkan = false;   // the window can be presented to with Vulkan (SDL_WINDOW_VULKAN); not with `headless`
     bool hidden = false;   // created without being shown (tests that need a real surface but must not pop up a window)
+    bool textInput = false; // Task 6.1: deliver typed characters (InputState::textInput), for text fields; a game that only reads keys leaves it off
 };
 
 struct WindowState {

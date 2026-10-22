@@ -76,6 +76,9 @@ std::unique_ptr<Window> Window::create(const WindowConfig &config, std::string *
     window->state_.minimized = (actual & SDL_WINDOW_MINIMIZED) != 0;
     window->state_.focused = (actual & SDL_WINDOW_INPUT_FOCUS) != 0;
     window->refreshSize();
+    if (config.textInput && !SDL_StartTextInput(handle)) {
+        STOK_LOG_WARN(Platform, "text input is unavailable: {}", SDL_GetError());
+    }
     // Gamepads are optional: a machine without a joystick subsystem still gets a window.
     {
         STOK_PROFILE_ZONE("SDL gamepad init"); // enumerates input devices: ~110 ms on Windows
@@ -182,6 +185,10 @@ void Window::pollEvents(InputState *input) {
                 InputEvent lost;
                 lost.type = InputEventType::FocusLost; // a key released while another window had the focus would stay "down" forever
                 input->apply(lost);
+            }
+        } else if (event.type == SDL_EVENT_TEXT_INPUT) {
+            if (input) { // typed characters are not an InputEvent: they carry text, and only text fields want them
+                input->appendText(event.text.text);
             }
         } else if (input) {
             InputEvent translated;

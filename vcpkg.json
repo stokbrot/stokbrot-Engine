@@ -11,7 +11,7 @@
     "fastgltf",
     "glfw3",
     "glm",
-    "imgui",
+    { "name": "imgui", "features": [ "docking-experimental" ] },
     "meshoptimizer",
     "nlohmann-json",
     { "name": "sdl3", "features": [ "vulkan" ] },

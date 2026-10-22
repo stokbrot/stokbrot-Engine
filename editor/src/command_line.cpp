@@ -1,0 +1,123 @@
+#include "command_line.hpp"
+
+#include <charconv>
+#include <string_view>
+
+namespace stok::editor {
+
+namespace {
+
+bool parseInt(std::string_view text, int64_t *out) {
+    const char *end = text.data() + text.size();
+    const auto [pointer, error] = std::from_chars(text.data(), end, *out);
+    return error == std::errc() && pointer == end;
+}
+
+} // namespace
+
+ParseResult parseCommandLine(int argc, const char *const *argv) {
+    ParseResult result;
+    CommandLine &options = result.options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view argument = argv[i];
+        auto value = [&](const char *what) -> const char * {
+            if (i + 1 >= argc) {
+                result.error = std::string(argument) + " needs " + what;
+                return nullptr;
+            }
+            return argv[++i];
+        };
+        auto intValue = [&](int64_t minimum, int64_t maximum, int64_t *out) {
+            const char *text = value("a number");
+            if (text == nullptr) {
+                return false;
+            }
+            if (!parseInt(text, out) || *out < minimum || *out > maximum) {
+                result.error = std::string(argument) + ": '" + text + "' is not a whole number from " + std::to_string(minimum) + " to " +
+                               std::to_string(maximum);
+                return false;
+            }
+            return true;
+        };
+
+        if (argument == "--help" || argument == "-h") {
+            options.help = true;
+        } else if (argument == "--headless") {
+            options.headless = true;
+        } else if (argument == "--reset-layout") {
+            options.resetLayout = true;
+        } else if (argument == "--list-templates") {
+            options.listTemplates = true;
+        } else if (argument == "--new-project" || argument == "--template") {
+            const char *text = value("a name");
+            if (text == nullptr) {
+                return result;
+            }
+            if (argument == "--new-project") {
+                options.newProject = text;
+            } else {
+                options.templateId = text;
+            }
+        } else if (argument == "--dir" || argument == "--templates-dir") {
+            const char *text = value("a path");
+            if (text == nullptr) {
+                return result;
+            }
+            (argument == "--dir" ? options.directory : options.templatesDir) = std::filesystem::path(text);
+        } else if (argument == "--frames") {
+            int64_t frames = 0;
+            if (!intValue(1, 1'000'000'000, &frames)) {
+                return result;
+            }
+            options.frames = frames;
+        } else if (argument == "--width" || argument == "--height") {
+            int64_t size = 0;
+            if (!intValue(320, 7680, &size)) {
+                return result;
+            }
+            (argument == "--width" ? options.width : options.height) = static_cast<int>(size);
+        } else if (argument == "--screenshot" || argument == "--stats" || argument == "--project" || argument == "--user-dir" || argument == "--input-script") {
+            const char *text = value("a path");
+            if (text == nullptr) {
+                return result;
+            }
+            std::optional<std::filesystem::path> &target = argument == "--screenshot" ? options.screenshot
+                                                           : argument == "--stats"    ? options.stats
+                                                           : argument == "--project"  ? options.project
+                                                           : argument == "--input-script" ? options.inputScript
+                                                                                      : options.userDir;
+            target = std::filesystem::path(text);
+        } else {
+            result.error = "unknown option '" + std::string(argument) + "'";
+            return result;
+        }
+    }
+    return result;
+}
+
+const char *usageText() {
+    return "usage: stok_editor [options]\n"
+           "\n"
+           "  --project PATH       open this .stokproj (or the folder holding one) instead of showing the project browser\n"
+           "  --headless           no window (SDL dummy driver); with --screenshot the picture is rendered offscreen\n"
+           "  --frames N           run N frames, then exit (default: until the window is closed)\n"
+           "  --width N, --height N  window (or picture) size, 320..7680 (default 1600x900)\n"
+           "  --screenshot PATH    save the last frame as PNG\n"
+           "  --stats PATH         write the run's counters as JSON\n"
+           "  --user-dir PATH      the folder behind user:// (settings, saved layout); default %APPDATA%\\Stokbrot\\editor\n"
+           "  --input-script PATH  play scripted input (see stok/platform/input_script.hpp) instead of the real mouse and keyboard\n"
+           "  --reset-layout       ignore the saved window layout and build the default one\n"
+           "\n"
+           "jobs without a window (print the result, then exit):\n"
+           "  --list-templates     one line per project template: id, name, description\n"
+           "  --new-project NAME   create the project NAME from a template and print the path of its .stokproj\n"
+           "    --template ID      the template (default: empty)\n"
+           "    --dir PATH         the folder the project folder is created in (default: the current folder)\n"
+           "  --templates-dir PATH the folder with the templates (default: templates/ next to the executable)\n"
+           "\n"
+           "  --help               this text\n"
+           "\n"
+           "exit codes: 0 ok, 1 runtime failure, 2 bad command line, 3 project or input file missing or invalid\n";
+}
+
+} // namespace stok::editor

@@ -60,4 +60,20 @@ glm::mat4 cameraProjection(const Camera &camera, float aspect) {
 
 glm::mat4 cameraViewProjection(const Camera &camera, float aspect) { return cameraProjection(camera, aspect) * cameraView(camera); }
 
+glm::mat4 cameraViewProjectionInRect(const Camera &camera, float targetWidth, float targetHeight, float x, float y, float width, float height) {
+    STOK_ASSERT(targetWidth > 0.0f && targetHeight > 0.0f && width > 0.0f && height > 0.0f, "bad viewport rectangle");
+    // pixel = x + (ndc * 0.5 + 0.5) * width  and  ndc' = 2 * pixel / target - 1, so ndc' = scale * ndc + offset (y grows downwards in both)
+    const float scaleX = width / targetWidth;
+    const float scaleY = height / targetHeight;
+    const float offsetX = (2.0f * x + width) / targetWidth - 1.0f;
+    const float offsetY = (2.0f * y + height) / targetHeight - 1.0f;
+    // clip.x' = scaleX * clip.x + offsetX * clip.w: after the divide by w that is scaleX * ndc.x + offsetX (column 3 multiplies w)
+    glm::mat4 fit(1.0f);
+    fit[0][0] = scaleX;
+    fit[1][1] = scaleY;
+    fit[3][0] = offsetX;
+    fit[3][1] = offsetY;
+    return fit * cameraViewProjection(camera, width / height);
+}
+
 } // namespace stok

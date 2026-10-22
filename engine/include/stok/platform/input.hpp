@@ -5,6 +5,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 // The input DEVICE layer: raw keyboard, mouse and gamepad state, per rendered frame and per
@@ -142,6 +143,11 @@ class STOK_API InputState {
     // call it, so nothing that happened meanwhile is lost.
     void endFrame();
 
+    // Task 6.1: the characters typed since the last endFrame(), UTF-8 (what a text field wants: layout, shift and IME already applied; keys
+    // stay physical). Not an InputEvent: scripts and traces do not carry text. Only filled when the window was created with textInput.
+    void appendText(std::string_view utf8) { text_.append(utf8); }
+    const std::string &textInput() const { return text_; }
+
     // Edges for one fixed tick, see the top of this file.
     TickInput consumeForTick();
 
@@ -189,6 +195,7 @@ class STOK_API InputState {
     std::bitset<MOUSE_BUTTON_COUNT> mouseDown_, mousePressed_, mouseReleased_;
     std::array<Pad, MAX_GAMEPADS> pads_;
     TickInput tickEdges_; // latched until consumeForTick()
+    std::string text_;
     float mouseDx_ = 0.0f, mouseDy_ = 0.0f, wheelX_ = 0.0f, wheelY_ = 0.0f, mouseX_ = 0.0f, mouseY_ = 0.0f;
     float stickDeadzone_ = 0.15f, triggerDeadzone_ = 0.05f;
     int64_t eventsApplied_ = 0;

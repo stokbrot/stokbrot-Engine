@@ -1,6 +1,7 @@
 // The Dear ImGui overlay (Task 2.12b) and the clean shutdown of renderer plus device (Task 2.13).
 #include "stok/core/vfs.hpp"
 #include "stok/gpu/gpu_device.hpp"
+#include "stok/platform/input.hpp"
 #include "stok/render/renderer.hpp"
 #include "stok/render/test_scene.hpp"
 
@@ -86,6 +87,109 @@ TEST_CASE("Ui: a window changes pixels, an empty overlay does not") {
     CHECK(drawn.pixel(20, 60)[2] > 10);
     CHECK(drawn.pixel(310, 195)[0] == 0);
     CHECK(drawn.pixel(310, 195)[2] == 0);
+}
+
+TEST_CASE("Ui input: pointer, click, key and modifiers reach ImGui through RenderView") {
+    CleanRun clean;
+    Setup setup(true); // a 320x200 target; the "window" below is 160 units wide, so the pointer is scaled by 2
+    InputState input;
+    int clicks = 0;
+    int f5Presses = 0;
+    bool hovered = false;
+    bool ctrl = false;
+    auto frame = [&] {
+        RenderView view;
+        view.uiInput = &input;
+        view.uiWindowWidth = 160;
+        view.ui = [&] {
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(200, 100));
+            ImGui::Begin("input test", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+            ImGui::SetCursorPos(ImVec2(20, 30)); // the button covers x 20..120, y 30..70 in target pixels
+            if (ImGui::Button("Click me", ImVec2(100, 40))) {
+                ++clicks;
+            }
+            hovered = ImGui::IsItemHovered();
+            if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+                ++f5Presses;
+            }
+            ctrl = ImGui::GetIO().KeyCtrl;
+            ImGui::End();
+        };
+        setup.renderer->renderFrame(view, false);
+        input.endFrame();
+    };
+    auto send = [&](InputEvent event) { input.apply(event); };
+
+    frame();
+    CHECK_FALSE(hovered);
+    send({.type = InputEventType::MouseMove, .hasPosition = true, .x = 90.0f, .y = 90.0f}); // outside the button
+    frame();
+    CHECK_FALSE(hovered);
+    send({.type = InputEventType::MouseMove, .hasPosition = true, .x = 35.0f, .y = 25.0f}); // window units; (70, 50) in the target
+    frame();
+    CHECK(hovered);
+    CHECK(clicks == 0);
+
+    // a press and a release inside one frame is still one click (ImGui takes the two edges on consecutive frames)
+    send({.type = InputEventType::MouseButtonDown, .mouseButton = MouseButton::Left});
+    send({.type = InputEventType::MouseButtonUp, .mouseButton = MouseButton::Left});
+    for (int i = 0; i < 3; ++i) {
+        frame();
+    }
+    CHECK(clicks == 1);
+
+    send({.type = InputEventType::KeyDown, .key = Key::F5});
+    frame();
+    CHECK(f5Presses == 1);
+    frame(); // held: not pressed again
+    CHECK(f5Presses == 1);
+    send({.type = InputEventType::KeyUp, .key = Key::F5});
+    frame();
+
+    CHECK_FALSE(ctrl);
+    send({.type = InputEventType::KeyDown, .key = Key::RightCtrl});
+    frame();
+    CHECK(ctrl);
+    send({.type = InputEventType::KeyUp, .key = Key::RightCtrl});
+    frame();
+    CHECK_FALSE(ctrl);
+}
+
+TEST_CASE("Ui input: typed characters reach a text field") {
+    CleanRun clean;
+    Setup setup(true);
+    InputState input;
+    char buffer[32] = "";
+    auto frame = [&] {
+        RenderView view;
+        view.uiInput = &input;
+        view.ui = [&] {
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(300, 100));
+            ImGui::Begin("text test", nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+            ImGui::SetCursorPos(ImVec2(20, 30));
+            ImGui::SetNextItemWidth(200.0f);
+            ImGui::InputText("##field", buffer, sizeof(buffer));
+            ImGui::End();
+        };
+        setup.renderer->renderFrame(view, false);
+        input.endFrame();
+    };
+    frame();
+    input.apply({.type = InputEventType::MouseMove, .hasPosition = true, .x = 60.0f, .y = 42.0f}); // inside the field
+    frame();
+    input.apply({.type = InputEventType::MouseButtonDown, .mouseButton = MouseButton::Left});
+    input.apply({.type = InputEventType::MouseButtonUp, .mouseButton = MouseButton::Left});
+    for (int i = 0; i < 3; ++i) {
+        frame();
+    }
+    input.appendText("ab");
+    input.appendText("\xC3\xA9"); // e acute
+    frame();
+    frame();
+    CHECK(std::string(buffer) == "ab\xC3\xA9");
+    CHECK(input.textInput().empty()); // endFrame() cleared what was typed
 }
 
 TEST_CASE("Ui: the overlay needs a virtual file system") {

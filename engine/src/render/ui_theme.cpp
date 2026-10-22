@@ -65,6 +65,13 @@ void applyUiTheme() {
     colors[ImGuiCol_ResizeGripActive] = accent;
     colors[ImGuiCol_Tab] = panel;
     colors[ImGuiCol_TabHovered] = accentHovered;
+    colors[ImGuiCol_TabSelected] = panelActive;
+    colors[ImGuiCol_TabSelectedOverline] = accent;
+    colors[ImGuiCol_TabDimmed] = ImVec4(0.11f, 0.12f, 0.14f, 1.00f);
+    colors[ImGuiCol_TabDimmedSelected] = panelHovered;
+    colors[ImGuiCol_TabDimmedSelectedOverline] = ImVec4(accent.x, accent.y, accent.z, 0.50f);
+    colors[ImGuiCol_DockingPreview] = ImVec4(accent.x, accent.y, accent.z, 0.40f);
+    colors[ImGuiCol_DockingEmptyBg] = ImVec4(0.08f, 0.09f, 0.10f, 1.00f);
     colors[ImGuiCol_PlotLines] = ImVec4(0.55f, 0.75f, 0.95f, 1.00f);
     colors[ImGuiCol_PlotLinesHovered] = accentHovered;
     colors[ImGuiCol_PlotHistogram] = accent;

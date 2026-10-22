@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Runs the real editor (Task 6.1): exit codes, stats, project templates from the command line, the project browser and the default window
+layout against golden screenshots, the saved layout, and the player opening a project the editor made.
+
+Usage: editor_smoke.py <stok_editor.exe> <stok_player.exe> <stok_golden_compare.exe> <golden folder>
+
+Every run is headless and has its own --user-dir, so the developer's real %APPDATA%\\Stokbrot can never leak in.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+EDITOR, PLAYER, COMPARE, GOLDEN_DIR = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
+EXIT_OK, EXIT_RUNTIME_FAILURE, EXIT_USAGE, EXIT_INPUT_FILE = 0, 1, 2, 3
+failures = []
+
+
+def check(name, condition, detail=""):
+    print(f"{'PASS' if condition else 'FAIL'}: {name}" + (f"  ({detail})" if detail and not condition else ""))
+    if not condition:
+        failures.append(name)
+
+
+def run(*args, exe=None):
+    return subprocess.run([exe or EDITOR, *args], capture_output=True, text=True, timeout=120)
+
+
+def compare(*args):
+    # STOK_UPDATE_GOLDENS=1 re-shoots: a picture compared against a file in the golden folder replaces that file (review it before committing)
+    if os.environ.get("STOK_UPDATE_GOLDENS") and Path(args[1]).parent == GOLDEN_DIR:
+        shutil.copyfile(args[0], args[1])
+        return subprocess.CompletedProcess(args, 0, "updated", "")
+    return subprocess.run([COMPARE, *map(str, args)], capture_output=True, text=True, timeout=60)
+
+
+def counters(stats_path):
+    return json.loads(Path(stats_path).read_text(encoding="utf-8"))["counters"]
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    user = tmp / "user"
+    stats, shot = tmp / "stats.json", tmp / "shot.png"
+    common = ["--headless", "--user-dir", str(user), "--width", "1280", "--height", "720", "--stats", str(stats)]
+
+    # command line
+    help_run = run("--help")
+    check("--help exits 0 and prints the usage", help_run.returncode == EXIT_OK and "usage: stok_editor" in help_run.stdout)
+    check("an unknown option exits 2", run("--bogus").returncode == EXIT_USAGE)
+    check("--frames needs a number", run("--frames", "many").returncode == EXIT_USAGE)
+    missing = run(*common, "--project", str(tmp / "no_such_project"))
+    check("a project that does not exist exits 3", missing.returncode == EXIT_INPUT_FILE, missing.stderr + missing.stdout)
+
+    # templates: no window, no GPU
+    listing = run("--list-templates")
+    check("--list-templates lists the empty template", listing.returncode == EXIT_OK and listing.stdout.startswith("empty\tEmpty\t"), listing.stdout + listing.stderr)
+    projects = tmp / "projects"
+    created = run("--new-project", "GoldenProject", "--dir", str(projects))
+    project_file = projects / "GoldenProject" / "GoldenProject.stokproj"
+    check("--new-project creates the project and prints the .stokproj path",
+          created.returncode == EXIT_OK and Path(created.stdout.strip().splitlines()[-1]) == project_file and project_file.exists(), created.stdout + created.stderr)
+    proj_json = json.loads(project_file.read_text(encoding="utf-8")) if project_file.exists() else {}
+    check("the project file has the name and the engine version", proj_json.get("name") == "GoldenProject" and proj_json.get("engineVersion", "").count(".") == 2, str(proj_json))
+    check("the project has scenes/main.scene, scenes/ and assets/ folders",
+          (projects / "GoldenProject" / "scenes" / "main.scene").exists() and (projects / "GoldenProject" / "assets").is_dir())
+    check("template.cfg is not copied", not (projects / "GoldenProject" / "template.cfg").exists())
+    again = run("--new-project", "GoldenProject", "--dir", str(projects))
+    check("creating over an existing project exits 2 and changes nothing", again.returncode == EXIT_USAGE and project_file.exists(), again.stderr)
+    for bad in ("", "a/b", "CON", "x:y", " lead", "trail.", "n" * 65):
+        check(f"the project name {bad!r} is refused (exit 2) and leaves no folder", run("--new-project", bad, "--dir", str(projects)).returncode == EXIT_USAGE
+              and sorted(p.name for p in projects.iterdir()) == ["GoldenProject"])
+    unknown = run("--new-project", "Other", "--template", "nope", "--dir", str(projects))
+    check("an unknown template exits 3", unknown.returncode == EXIT_INPUT_FILE and not (projects / "Other").exists(), unknown.stderr)
+
+    # the player opens the new project and re-saves its scene byte for byte (the template scene is in the canonical format)
+    resaved = tmp / "resaved.scene"
+    played = run("--headless", "--user-dir", str(tmp / "player_user"), "--project", str(project_file), "--frames", "2",
+                  "--set", "render.width=64", "--set", "render.height=48", "--screenshot", str(tmp / "player.png"), "--save-scene", str(resaved), exe=PLAYER)
+    check("the player runs the new project", played.returncode == EXIT_OK, played.stdout + played.stderr)
+    original = (projects / "GoldenProject" / "scenes" / "main.scene")
+    check("the player's saved scene equals the template's", resaved.exists() and resaved.read_bytes().replace(b"\r\n", b"\n") == original.read_bytes().replace(b"\r\n", b"\n"))
+
+    # the project browser (no project given)
+    browser_shot = tmp / "browser.png"
+    browser = run(*common, "--dir", "X:\\Stokbrot Projects", "--frames", "4", "--screenshot", str(browser_shot))
+    c = counters(stats)
+    check("the browser run exits 0 with zero validation messages", browser.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0
+          and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0, browser.stdout + browser.stderr)
+    check("the browser shows the template and no workspace", c.get("editor.browser.frames") == 4 and c.get("editor.browser.templates", 0) >= 1 and c.get("editor.frames") == 0)
+    result = compare(browser_shot, GOLDEN_DIR / "editor_browser_1280x720.png", "--diff", tmp / "browser_diff.png")
+    check("the project browser matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+    # first workspace run: nothing saved yet, so the default layout is built
+    first = run(*common, "--project", str(project_file), "--frames", "6", "--screenshot", str(shot))
+    check("a headless run of 6 frames exits 0", first.returncode == EXIT_OK, first.stdout + first.stderr)
+    c = counters(stats)
+    check("editor.frames is 6", c.get("editor.frames") == 6, str(c.get("editor.frames")))
+    check("the default layout was built once and none loaded", c.get("editor.layout.built") == 1 and c.get("editor.layout.loaded") == 0)
+    check("4 of the 5 panels are visible (Assets and Console share a tab)", c.get("editor.panels.visible") == 4, str(c.get("editor.panels.visible")))
+    check("the project was opened and remembered", c.get("editor.projects.opened") == 1)
+    check("zero validation errors", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0)
+    check("no GPU leaks", c.get("gpu.leaks") == 0)
+    check("no log errors", c.get("log.errors") == 0 and c.get("log.critical") == 0)
+    layout_file = user / "editor_layout.ini"
+    check("the layout was saved to user://editor_layout.ini", layout_file.exists() and "[Docking]" in layout_file.read_text(encoding="utf-8"))
+    recent_file = user / "recent_projects.txt"
+    check("the project is in user://recent_projects.txt", recent_file.exists() and project_file.name in recent_file.read_text(encoding="utf-8"))
+
+    golden = GOLDEN_DIR / "editor_layout_1280x720.png"
+    result = compare(shot, golden, "--diff", tmp / "diff.png")
+    check("the default layout matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+    # second run with the saved layout: loaded, not built, same picture
+    shot2 = tmp / "shot2.png"
+    second = run(*common, "--project", str(project_file), "--frames", "6", "--screenshot", str(shot2))
+    c = counters(stats)
+    check("the second run exits 0", second.returncode == EXIT_OK, second.stdout + second.stderr)
+    check("the saved layout is loaded and not rebuilt", c.get("editor.layout.loaded") == 1 and c.get("editor.layout.built") == 0)
+    result = compare(shot2, golden)
+    check("the loaded layout looks like the default one", result.returncode == 0, result.stdout + result.stderr)
+
+    # --reset-layout ignores the saved file
+    third = run(*common, "--project", str(project_file), "--frames", "3", "--reset-layout")
+    c = counters(stats)
+    check("--reset-layout builds the default layout again", third.returncode == EXIT_OK and c.get("editor.layout.built") == 1 and c.get("editor.layout.loaded") == 0)
+
+    # without --project the recent project is listed by the browser
+    fourth = run(*common, "--frames", "3")
+    c = counters(stats)
+    check("the browser lists the recent project", fourth.returncode == EXIT_OK and c.get("editor.browser.recent") == 1, str(c.get("editor.browser.recent")))
+
+    # Task 6.2: the viewport shows the scene. A scene with a cube (a MeshRenderer whose model cannot be loaded draws the fallback cube) in its own project
+    cube_scene = json.loads((projects / "GoldenProject" / "scenes" / "main.scene").read_text(encoding="utf-8"))
+    cube_scene["entities"].append({"id": "00000000000000000000000000000003", "components": {
+        "Name": {"value": "Cube"},
+        "Transform": {"position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.2, 0.0, 0.98], "scale": [1.0, 1.0, 1.0]},
+        "MeshRenderer": {"model": "00000000000000000000000000000abc", "castsShadow": True, "shadowOnly": False, "ownerOnly": False, "hiddenFromOwner": False, "owner": 0}}})
+    cube_project = run("--new-project", "CubeProject", "--dir", str(projects))
+    cube_file = projects / "CubeProject" / "CubeProject.stokproj"
+    (projects / "CubeProject" / "scenes" / "main.scene").write_text(json.dumps(cube_scene, indent=2), encoding="utf-8")
+    cube_shot = tmp / "cube.png"
+    cube_run = run(*common, "--project", str(cube_file), "--frames", "8", "--screenshot", str(cube_shot))
+    c = counters(stats)
+    check("the cube scene run exits 0", cube_run.returncode == EXIT_OK, cube_run.stdout + cube_run.stderr)
+    check("the viewport drew the cube", c.get("render.draws.opaque", 0) >= 1 and c.get("runtime.extract.draws", 0) >= 1, str(c.get("render.draws.opaque")))
+    check("the scene has 3 entities", c.get("scene.entities") == 3, str(c.get("scene.entities")))
+    check("the cube run has zero validation messages and no leaks", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("log.errors") == 0)
+    check("the camera did not move without input", c.get("editor.camera.moved_frames") == 0)
+    result = compare(cube_shot, GOLDEN_DIR / "editor_viewport_1280x720.png", "--diff", tmp / "cube_diff.png")
+    check("the viewport with the cube matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+    # scripted input: the pointer goes over the viewport, the right button is held, the mouse moves 50 counts to the right and W is held for 5 frames
+    script = tmp / "fly.json"
+    script.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 600, "y": 250},
+        {"frame": 4, "type": "mouse_down", "button": "Right"},
+        {"frame": 5, "type": "mouse_move", "dx": 50, "dy": 0},
+        {"frame": 5, "type": "key_down", "key": "W"},
+        {"frame": 10, "type": "key_up", "key": "W"},
+        {"frame": 10, "type": "mouse_up", "button": "Right"}]}), encoding="utf-8")
+    fly_shot = tmp / "fly.png"
+    fly = run(*common, "--project", str(cube_file), "--frames", "12", "--input-script", str(script), "--screenshot", str(fly_shot))
+    c = counters(stats)
+    check("the scripted run exits 0", fly.returncode == EXIT_OK, fly.stdout + fly.stderr)
+    check("the script's events were all loaded", c.get("input.events") == 6, str(c.get("input.events")))
+    check("the camera moved", c.get("editor.camera.moved_frames", 0) >= 1, str(c.get("editor.camera.moved_frames")))
+    check("the mouse turned it by 50 counts (0.15 rad)", abs(c.get("editor.camera.yaw_mrad", 0) - 150) <= 2, str(c.get("editor.camera.yaw_mrad")))
+    check("W moved it forward (the camera started 6 m from the origin)", c.get("editor.camera.position_mm.z", 6000) < 6000 or c.get("editor.camera.position_mm.x", 0) != 0,
+          str(c.get("editor.camera.position_mm.z")))
+    check("the scripted run has zero validation messages", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0)
+    # the picture depends on the real frame times (W moves by speed * dt), so it is not a golden: it only has to differ from the unmoved one
+    result = compare(fly_shot, cube_shot)
+    check("the flown viewport differs from the unmoved one", result.returncode != 0, result.stdout)
+
+    # Task 6.3: a click on the third row of the hierarchy (the cube) selects it, and the inspector shows its components, generated from reflection
+    click = tmp / "click.json"
+    click.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 60, "y": 109},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    inspector_shot = tmp / "inspector.png"
+    inspected = run(*common, "--project", str(cube_file), "--frames", "10", "--input-script", str(click), "--screenshot", str(inspector_shot))
+    c = counters(stats)
+    check("the inspector run exits 0", inspected.returncode == EXIT_OK, inspected.stdout + inspected.stderr)
+    check("the inspector drew widgets for the selected entity", c.get("editor.inspector.widgets", 0) > 10, str(c.get("editor.inspector.widgets")))
+    check("the click changed nothing in the scene", c.get("editor.edits") == 0 and c.get("scene.entities") == 3)
+    check("the inspector run has zero validation messages", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0)
+    result = compare(inspector_shot, GOLDEN_DIR / "editor_inspector_1280x720.png", "--diff", tmp / "inspector_diff.png")
+    check("the selected cube's inspector matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+print(f"{len(failures)} failure(s)" if failures else "all checks passed")
+sys.exit(1 if failures else 0)

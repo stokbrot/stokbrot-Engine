@@ -1,4 +1,13 @@
-add_executable(stok_editor src/main.cpp)
+add_executable(stok_editor
+    src/command_line.cpp
+    src/editor_camera.cpp
+    src/editor_scene.cpp
+    src/scene_editing.cpp
+    src/scene_panels.cpp
+    src/editor_shell.cpp
+    src/main.cpp
+    src/project_browser.cpp
+    src/project_templates.cpp)
 target_link_libraries(stok_editor PRIVATE stok::engine)
-add_dependencies(stok_editor stok_shaders)
+add_dependencies(stok_editor stok_shaders stok_engine_assets stok_templates)
 stok_target_defaults(stok_editor)

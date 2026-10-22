@@ -27,6 +27,7 @@ namespace stok {
 
 class CVarRegistry;
 class FrameStats;
+class InputState;
 class Vfs;
 
 struct RendererConfig {
@@ -310,8 +311,12 @@ struct RenderView {
     // Task 2.9: textured quads, drawn after the meshes with the same camera and the same depth buffer.
     std::span<const QuadDraw> quads;
     // Task 2.12b: called once per frame between ImGui::NewFrame and ImGui::Render when RendererConfig::ui is on; build windows
-    // with ImGui::Begin(...) in it (the caller includes <imgui.h>). No input reaches ImGui yet (the editor feeds it in Phase 9).
+    // with ImGui::Begin(...) in it (the caller includes <imgui.h>).
     std::function<void()> ui;
+    // Task 6.1: device input for the overlay (stok/render/ui_input.hpp), fed to ImGui just before NewFrame. nullptr = the overlay gets none, as
+    // before. The pointer is scaled by the target size over `uiWindowWidth` (the window's width in the units InputState reports; 0 = 1:1).
+    const InputState *uiInput = nullptr;
+    uint32_t uiWindowWidth = 0;
     float deltaSeconds = 1.0f / 60.0f; // ImGui's frame time (animations)
 };
 

@@ -17,6 +17,7 @@
 #include "stok/render/shadow_atlas.hpp"
 #include "stok/render/shadow_cascades.hpp"
 #include "stok/render/test_scene.hpp"
+#include "stok/render/ui_input.hpp"
 #include "stok/render/ui_theme.hpp"
 
 #include <glm/gtc/matrix_inverse.hpp>
@@ -1646,6 +1647,9 @@ bool Renderer::Impl::prepareUi(const RenderView &view) {
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
     io.DeltaTime = view.deltaSeconds > 0.0f ? view.deltaSeconds : 1.0f / 60.0f;
+    if (view.uiInput != nullptr) {
+        feedUiInput(*view.uiInput, view.uiWindowWidth > 0 ? static_cast<float>(width) / static_cast<float>(view.uiWindowWidth) : 1.0f);
+    }
     {
         STOK_PROFILE_ZONE("ui build");
         ImGui::NewFrame();

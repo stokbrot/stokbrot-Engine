@@ -1,0 +1,40 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace stok::editor {
+
+struct CommandLine {
+    bool help = false;
+    bool headless = false;         // SDL dummy video driver, offscreen rendering only (tests); no window appears
+    std::optional<int64_t> frames; // run exactly this many frames; unset = until the window is closed
+    int width = 1600;              // window size in window units (headless: the size of the picture)
+    int height = 900;
+    std::optional<std::filesystem::path> screenshot; // the last frame as PNG (needs the GPU, also headless)
+    std::optional<std::filesystem::path> stats;
+    std::optional<std::filesystem::path> project;    // a .stokproj file or a folder containing one: opens the workspace instead of the project browser
+    std::optional<std::filesystem::path> userDir;    // the real folder behind user:// (default: %APPDATA%/Stokbrot/editor)
+    std::optional<std::filesystem::path> inputScript; // Task 6.2: scripted input (stok/platform/input_script.hpp) replaces the real devices
+    bool resetLayout = false;                        // ignore the saved window layout and build the default one
+
+    // Task 6.1: no window, no GPU: do one job and exit
+    bool listTemplates = false;                      // --list-templates: id, name and description of every template
+    std::optional<std::string> newProject;           // --new-project NAME: create <dir>/NAME from --template and print the .stokproj path
+    std::string templateId = "empty";                // --template ID
+    std::optional<std::filesystem::path> directory;  // --dir PATH: where the project folder goes (default: the current folder)
+    std::optional<std::filesystem::path> templatesDir; // --templates-dir PATH (default: templates/ next to the executable)
+};
+
+struct ParseResult {
+    CommandLine options;
+    std::string error; // empty on success
+};
+
+ParseResult parseCommandLine(int argc, const char *const *argv);
+
+const char *usageText();
+
+} // namespace stok::editor

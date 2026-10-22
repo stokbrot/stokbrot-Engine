@@ -118,3 +118,31 @@ TEST_CASE("Camera: reversed-Z tells points 1 cm apart at 500 m apart") {
     CHECK(a > b);
     CHECK((a - b) / a > 1e-5f);
 }
+
+TEST_CASE("Camera: a view-projection in a rectangle lands every point on the pixel a viewport of that rectangle would") {
+    Camera camera;
+    camera.position = {3.0f, 2.0f, 4.0f};
+    camera.target = {0.5f, 0.5f, 0.5f};
+    const float targetWidth = 1600.0f, targetHeight = 900.0f;
+    const float x = 300.0f, y = 40.0f, width = 800.0f, height = 500.0f;
+    const glm::mat4 inRect = cameraViewProjectionInRect(camera, targetWidth, targetHeight, x, y, width, height);
+    const glm::mat4 alone = cameraViewProjection(camera, width / height);
+    const glm::vec3 points[] = {{0.5f, 0.5f, 0.5f}, {1.0f, 0.2f, -1.0f}, {-2.0f, 3.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+    for (const glm::vec3 &point : points) {
+        const glm::vec3 a = ndc(alone, point);
+        const glm::vec3 b = ndc(inRect, point);
+        const float pixelX = x + (a.x * 0.5f + 0.5f) * width;    // where the rectangle-sized picture puts it
+        const float pixelY = y + (a.y * 0.5f + 0.5f) * height;
+        CHECK((b.x * 0.5f + 0.5f) * targetWidth == doctest::Approx(pixelX).epsilon(1e-4));
+        CHECK((b.y * 0.5f + 0.5f) * targetHeight == doctest::Approx(pixelY).epsilon(1e-4));
+        CHECK(b.z == doctest::Approx(a.z)); // depth is untouched
+    }
+    // the whole target as the rectangle changes nothing
+    const glm::mat4 whole = cameraViewProjectionInRect(camera, 640.0f, 360.0f, 0.0f, 0.0f, 640.0f, 360.0f);
+    const glm::mat4 plain = cameraViewProjection(camera, 640.0f / 360.0f);
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            CHECK(whole[column][row] == doctest::Approx(plain[column][row]).epsilon(1e-5).scale(1.0));
+        }
+    }
+}
