@@ -12,16 +12,24 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLock.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
 #include <chrono>
+#include <set>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -148,10 +156,54 @@ struct PhysicsWorld::Impl {
         PhysicsShapeDesc shape;
         PhysicsBodyType type = PhysicsBodyType::Dynamic;
         uint8_t layer = 0;
+        uint8_t surface = 0;
         uint64_t userData = 0;
     };
     std::unordered_map<uint32_t, Record> bodies;
-    PhysicsStats stats;
+    std::vector<std::string> surfaces;
+    mutable PhysicsStats stats; // the query counters change in const methods
+
+    // ---- queries
+    class MaskFilter final : public JPH::ObjectLayerFilter {
+      public:
+        explicit MaskFilter(uint32_t mask) : mask_(mask) {}
+        bool ShouldCollide(JPH::ObjectLayer layer) const override { return (mask_ >> layer & 1u) != 0; }
+
+      private:
+        uint32_t mask_;
+    };
+    class IgnoreFilter final : public JPH::BodyFilter {
+      public:
+        explicit IgnoreFilter(uint32_t ignore) : ignore_(ignore) {}
+        bool ShouldCollide(const JPH::BodyID &id) const override { return id.GetIndexAndSequenceNumber() != ignore_; }
+
+      private:
+        uint32_t ignore_;
+    };
+    // normal of the body's surface at `point`, towards `towards`
+    glm::vec3 surfaceNormal(const JPH::BodyID &id, JPH::SubShapeID sub, const glm::vec3 &point, const glm::vec3 &towards) const {
+        JPH::BodyLockRead lock(system->GetBodyLockInterface(), id);
+        glm::vec3 n(0, 1, 0);
+        if (lock.Succeeded()) {
+            n = fromJolt(lock.GetBody().GetWorldSpaceSurfaceNormal(sub, JPH::RVec3(point.x, point.y, point.z)));
+        }
+        return glm::dot(n, towards) > 0.0f ? n : -n; // a hit from inside would otherwise report the outward normal
+    }
+    PhysicsHit makeHit(const JPH::BodyID &id, JPH::SubShapeID sub, const glm::vec3 &point, float distance, const glm::vec3 &towards) const {
+        PhysicsHit hit;
+        hit.body = PhysicsBodyId{id.GetIndexAndSequenceNumber()};
+        hit.position = point;
+        hit.distance = distance;
+        hit.normal = surfaceNormal(id, sub, point, towards);
+        if (const Record *record = find(hit.body)) {
+            hit.surface = record->surface;
+            hit.userData = record->userData;
+        }
+        return hit;
+    }
+    static bool validRay(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) {
+        return finite(origin) && finite(direction) && glm::dot(direction, direction) > 1e-12f && std::isfinite(maxDistance) && maxDistance > 0.0f;
+    }
 
     ~Impl() {
         system.reset();
@@ -218,6 +270,16 @@ std::unique_ptr<PhysicsWorld> PhysicsWorld::create(const PhysicsConfig &config, 
         }
     }
 
+    impl.surfaces = config.surfaces.empty() ? std::vector<std::string>{"default"} : config.surfaces;
+    if (impl.surfaces.size() > 255) {
+        return fail("physics config: at most 255 surfaces");
+    }
+    for (size_t i = 0; i < impl.surfaces.size(); ++i) {
+        if (impl.surfaces[i].empty() || std::find(impl.surfaces.begin(), impl.surfaces.begin() + static_cast<std::ptrdiff_t>(i), impl.surfaces[i]) != impl.surfaces.begin() + static_cast<std::ptrdiff_t>(i)) {
+            return fail("physics config: surface name \"" + impl.surfaces[i] + "\" is empty or defined twice");
+        }
+    }
+
     joltAcquire();
     impl.joltHeld = true;
     impl.broadPhaseLayers.layers = &impl.layers;
@@ -270,6 +332,18 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
         desc.angularDamping < 0.0f || !std::isfinite(desc.gravityFactor)) {
         return fail("body: mass, friction, restitution and damping must be finite and >= 0");
     }
+    int surface = 0;
+    if (!desc.surface.empty()) {
+        surface = -1;
+        for (size_t i = 0; i < impl.surfaces.size(); ++i) {
+            if (impl.surfaces[i] == desc.surface) {
+                surface = static_cast<int>(i);
+            }
+        }
+        if (surface < 0) {
+            return fail("body: unknown surface \"" + desc.surface + "\"");
+        }
+    }
     const std::string layerName = !desc.layer.empty() ? desc.layer : (desc.type == PhysicsBodyType::Static ? "static" : "dynamic");
     const int layer = impl.layerByName(layerName);
     if (layer < 0) {
@@ -318,7 +392,7 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
         return fail("body: the world is full (maxBodies " + std::to_string(impl.system->GetMaxBodies()) + ")");
     }
     const PhysicsBodyId out{id.GetIndexAndSequenceNumber()};
-    impl.bodies[out.value] = {desc.shape, desc.type, static_cast<uint8_t>(layer), desc.userData};
+    impl.bodies[out.value] = {desc.shape, desc.type, static_cast<uint8_t>(layer), static_cast<uint8_t>(surface), desc.userData};
     ++impl.stats.bodiesCreated;
     return out;
 }
@@ -468,6 +542,170 @@ bool PhysicsWorld::setLayer(PhysicsBodyId id, std::string_view layer) {
     return true;
 }
 
+std::optional<PhysicsHit> PhysicsWorld::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter) const {
+    STOK_PROFILE_ZONE("PhysicsWorld::raycast");
+    const Impl &impl = *impl_;
+    if (!Impl::validRay(origin, direction, maxDistance)) {
+        return std::nullopt;
+    }
+    ++impl.stats.queries;
+    const glm::vec3 dir = glm::normalize(direction);
+    const JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), toJolt(dir * maxDistance));
+    JPH::RayCastResult result;
+    const bool hit = impl.system->GetNarrowPhaseQuery().CastRay(ray, result, {}, Impl::MaskFilter(filter.layerMask), Impl::IgnoreFilter(filter.ignore.value));
+    if (!hit) {
+        return std::nullopt;
+    }
+    ++impl.stats.queryHits;
+    const float distance = result.mFraction * maxDistance;
+    return impl.makeHit(result.mBodyID, result.mSubShapeID2, origin + dir * distance, distance, -dir);
+}
+
+std::vector<PhysicsHit> PhysicsWorld::raycastAll(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter, size_t maxHits) const {
+    STOK_PROFILE_ZONE("PhysicsWorld::raycastAll");
+    const Impl &impl = *impl_;
+    std::vector<PhysicsHit> hits;
+    if (!Impl::validRay(origin, direction, maxDistance) || maxHits == 0) {
+        return hits;
+    }
+    ++impl.stats.queries;
+    const glm::vec3 dir = glm::normalize(direction);
+    const JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), toJolt(dir * maxDistance));
+    JPH::RayCastSettings settings;
+    settings.mBackFaceModeTriangles = JPH::EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+    JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
+    impl.system->GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, Impl::MaskFilter(filter.layerMask), Impl::IgnoreFilter(filter.ignore.value));
+    collector.Sort();
+    std::set<uint32_t> seen;
+    for (const JPH::RayCastResult &r : collector.mHits) {
+        if (hits.size() >= maxHits) {
+            break;
+        }
+        if (seen.insert(r.mBodyID.GetIndexAndSequenceNumber()).second) { // a body with several shapes counts once, at its closest
+            const float distance = r.mFraction * maxDistance;
+            hits.push_back(impl.makeHit(r.mBodyID, r.mSubShapeID2, origin + dir * distance, distance, -dir));
+        }
+    }
+    impl.stats.queryHits += static_cast<int64_t>(hits.size());
+    return hits;
+}
+
+std::optional<PhysicsHit> PhysicsWorld::sphereCast(const glm::vec3 &origin, float radius, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter) const {
+    STOK_PROFILE_ZONE("PhysicsWorld::sphereCast");
+    const Impl &impl = *impl_;
+    if (!Impl::validRay(origin, direction, maxDistance) || !std::isfinite(radius) || radius <= 0.0f) {
+        return std::nullopt;
+    }
+    ++impl.stats.queries;
+    const glm::vec3 dir = glm::normalize(direction);
+    JPH::RefConst<JPH::Shape> sphere = JPH::SphereShapeSettings(radius).Create().Get();
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(sphere, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(JPH::RVec3(origin.x, origin.y, origin.z)),
+                                                                      toJolt(dir * maxDistance));
+    JPH::ShapeCastSettings settings;
+    settings.mReturnDeepestPoint = false;
+    JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
+    impl.system->GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3(origin.x, origin.y, origin.z), collector, {}, Impl::MaskFilter(filter.layerMask),
+                                                 Impl::IgnoreFilter(filter.ignore.value));
+    if (!collector.HadHit()) {
+        return std::nullopt;
+    }
+    ++impl.stats.queryHits;
+    const JPH::ShapeCastResult &r = collector.mHit;
+    const float distance = r.mFraction * maxDistance;
+    const glm::vec3 point = origin + fromJolt(r.mContactPointOn2);
+    PhysicsHit hit = impl.makeHit(r.mBodyID2, r.mSubShapeID2, point, distance, -dir);
+    const glm::vec3 axis = fromJolt(r.mPenetrationAxis);
+    if (glm::dot(axis, axis) > 1e-12f) {
+        hit.normal = -glm::normalize(axis); // the penetration axis points from the sphere into the body
+    }
+    return hit;
+}
+
+namespace {
+
+std::vector<PhysicsBodyId> overlapShape(const JPH::PhysicsSystem &system, const JPH::Shape *shape, const JPH::RMat44 &transform, const JPH::ObjectLayerFilter &layers, const JPH::BodyFilter &bodies) {
+    JPH::CollideShapeSettings settings;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
+    system.GetNarrowPhaseQuery().CollideShape(shape, JPH::Vec3::sReplicate(1.0f), transform, settings, JPH::RVec3::sZero(), collector, {}, layers, bodies);
+    std::set<uint32_t> unique;
+    for (const JPH::CollideShapeResult &r : collector.mHits) {
+        unique.insert(r.mBodyID2.GetIndexAndSequenceNumber());
+    }
+    std::vector<PhysicsBodyId> out;
+    for (const uint32_t value : unique) {
+        out.push_back(PhysicsBodyId{value});
+    }
+    return out;
+}
+
+} // namespace
+
+std::vector<PhysicsBodyId> PhysicsWorld::overlapSphere(const glm::vec3 &center, float radius, const PhysicsQueryFilter &filter) const {
+    STOK_PROFILE_ZONE("PhysicsWorld::overlapSphere");
+    if (!finite(center) || !std::isfinite(radius) || radius <= 0.0f) {
+        return {};
+    }
+    ++impl_->stats.queries;
+    JPH::RefConst<JPH::Shape> sphere = JPH::SphereShapeSettings(radius).Create().Get();
+    std::vector<PhysicsBodyId> out = overlapShape(*impl_->system, sphere, JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z)), Impl::MaskFilter(filter.layerMask), Impl::IgnoreFilter(filter.ignore.value));
+    impl_->stats.queryHits += static_cast<int64_t>(out.size());
+    return out;
+}
+
+std::vector<PhysicsBodyId> PhysicsWorld::overlapBox(const glm::vec3 &center, const glm::vec3 &half, const glm::quat &rotation, const PhysicsQueryFilter &filter) const {
+    STOK_PROFILE_ZONE("PhysicsWorld::overlapBox");
+    if (!finite(center) || !finite(half) || half.x <= 0.0f || half.y <= 0.0f || half.z <= 0.0f || !finite(rotation) || glm::length(rotation) < 1e-6f) {
+        return {};
+    }
+    ++impl_->stats.queries;
+    const float convex = std::min(JPH::cDefaultConvexRadius, std::min({half.x, half.y, half.z}));
+    JPH::RefConst<JPH::Shape> box = JPH::BoxShapeSettings(toJolt(half), convex).Create().Get();
+    std::vector<PhysicsBodyId> out = overlapShape(*impl_->system, box, JPH::RMat44::sRotationTranslation(toJolt(rotation), JPH::RVec3(center.x, center.y, center.z)), Impl::MaskFilter(filter.layerMask), Impl::IgnoreFilter(filter.ignore.value));
+    impl_->stats.queryHits += static_cast<int64_t>(out.size());
+    return out;
+}
+
+std::optional<uint32_t> PhysicsWorld::layerMask(const std::vector<std::string> &names) const {
+    uint32_t mask = 0;
+    for (const std::string &name : names) {
+        const int index = impl_->layerByName(name);
+        if (index < 0) {
+            return std::nullopt;
+        }
+        mask |= 1u << index;
+    }
+    return mask;
+}
+
+int PhysicsWorld::surfaceCount() const { return static_cast<int>(impl_->surfaces.size()); }
+
+std::optional<uint32_t> PhysicsWorld::surfaceIndex(std::string_view name) const {
+    for (size_t i = 0; i < impl_->surfaces.size(); ++i) {
+        if (impl_->surfaces[i] == name) {
+            return static_cast<uint32_t>(i);
+        }
+    }
+    return std::nullopt;
+}
+
+std::string PhysicsWorld::surfaceName(uint32_t index) const { return index < impl_->surfaces.size() ? impl_->surfaces[index] : std::string(); }
+
+uint32_t PhysicsWorld::surface(PhysicsBodyId id) const {
+    const Impl::Record *record = impl_->find(id);
+    return record ? record->surface : 0;
+}
+
+bool PhysicsWorld::setSurface(PhysicsBodyId id, std::string_view name) {
+    const auto it = impl_->bodies.find(id.value);
+    const std::optional<uint32_t> index = surfaceIndex(name);
+    if (it == impl_->bodies.end() || !index) {
+        return false;
+    }
+    it->second.surface = static_cast<uint8_t>(*index);
+    return true;
+}
+
 int PhysicsWorld::layerCount() const { return static_cast<int>(impl_->layers.size()); }
 
 std::optional<int> PhysicsWorld::layerIndex(std::string_view name) const {
@@ -495,6 +733,8 @@ void PhysicsWorld::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("physics.bodiesCreated", s.bodiesCreated);
     frameStats.setCounter("physics.bodiesDestroyed", s.bodiesDestroyed);
     frameStats.setCounter("physics.updateErrors", s.updateErrors);
+    frameStats.setCounter("physics.queries", s.queries);
+    frameStats.setCounter("physics.queryHits", s.queryHits);
     frameStats.setCounter("physics.stepMicros", static_cast<int64_t>(s.lastStepMs * 1000.0));
     frameStats.setCounter("physics.totalStepMillis", static_cast<int64_t>(s.totalStepMs));
 }

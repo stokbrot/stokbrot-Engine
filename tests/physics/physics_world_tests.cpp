@@ -5,7 +5,9 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -367,4 +369,222 @@ TEST_CASE("Physics: stats, user data and the debug outlines") {
     CHECK(frame.counters().at("physics.steps") == 6);
     CHECK(frame.counters().at("physics.activeBodies") == 3);
     CHECK(frame.counters().at("physics.updateErrors") == 0);
+}
+
+TEST_CASE("Physics: raycast hits known geometry with distance normal and surface") {
+    PhysicsConfig config;
+    config.surfaces = {"default", "stone", "wood"};
+    auto world = makeWorld(config);
+    PhysicsBodyDesc floor;
+    floor.type = PhysicsBodyType::Static;
+    floor.shape = PhysicsShapeDesc::box({50.0f, 0.5f, 50.0f});
+    floor.position = {0.0f, -0.5f, 0.0f};
+    floor.surface = "stone";
+    floor.userData = 7;
+    const PhysicsBodyId floorId = make(*world, floor);
+    PhysicsBodyDesc crate = box({5.0f, 1.0f, 0.0f}); // x 4.5..5.5, y 0.5..1.5
+    crate.type = PhysicsBodyType::Static;
+    crate.layer = "static";
+    crate.surface = "wood";
+    const PhysicsBodyId crateId = make(*world, crate);
+
+    const auto down = world->raycast({0.0f, 10.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 100.0f);
+    REQUIRE(down.has_value());
+    CHECK(down->body == floorId);
+    CHECK(down->distance == doctest::Approx(10.0f).epsilon(1e-4));
+    CHECK(down->position.y == doctest::Approx(0.0f).epsilon(1e-3));
+    CHECK(down->normal.y == doctest::Approx(1.0f));
+    CHECK(world->surfaceName(down->surface) == "stone");
+    CHECK(down->userData == 7);
+
+    // a non-unit direction is normalised; the crate's -x face has the normal (-1, 0, 0)
+    const auto side = world->raycast({0.0f, 1.0f, 0.0f}, {3.0f, 0.0f, 0.0f}, 100.0f);
+    REQUIRE(side.has_value());
+    CHECK(side->body == crateId);
+    CHECK(side->distance == doctest::Approx(4.5f).epsilon(1e-4));
+    CHECK(side->normal.x == doctest::Approx(-1.0f));
+    CHECK(world->surfaceName(side->surface) == "wood");
+
+    CHECK_FALSE(world->raycast({0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 4.0f).has_value());     // too short
+    CHECK_FALSE(world->raycast({0.0f, 10.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 100.0f).has_value()); // away from everything
+}
+
+TEST_CASE("Physics: raycast against a sphere and a capsule") {
+    auto world = makeWorld();
+    PhysicsBodyDesc ball;
+    ball.type = PhysicsBodyType::Kinematic;
+    ball.layer = "dynamic";
+    ball.shape = PhysicsShapeDesc::sphere(1.0f);
+    ball.position = {0.0f, 0.0f, 10.0f};
+    const PhysicsBodyId ballId = make(*world, ball);
+    const auto hit = world->raycast({0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, 50.0f);
+    REQUIRE(hit.has_value());
+    CHECK(hit->body == ballId);
+    CHECK(hit->distance == doctest::Approx(9.0f).epsilon(1e-4));
+    CHECK(hit->normal.z == doctest::Approx(-1.0f));
+
+    PhysicsBodyDesc cap;
+    cap.type = PhysicsBodyType::Kinematic;
+    cap.layer = "dynamic";
+    cap.shape = PhysicsShapeDesc::capsule(0.5f, 1.0f); // radius 0.5, half height of the cylinder part 1
+    cap.position = {10.0f, 0.0f, 0.0f};
+    make(*world, cap);
+    const auto side = world->raycast({0.0f, 0.5f, 0.0f}, {1.0f, 0.0f, 0.0f}, 50.0f);
+    REQUIRE(side.has_value());
+    CHECK(side->distance == doctest::Approx(9.5f).epsilon(1e-3));
+    const auto top = world->raycast({10.0f, 5.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, 50.0f);
+    REQUIRE(top.has_value());
+    CHECK(top->distance == doctest::Approx(3.5f).epsilon(1e-3)); // top of the capsule at 1 + 0.5
+    CHECK(top->normal.y == doctest::Approx(1.0f).epsilon(1e-3));
+}
+
+TEST_CASE("Physics: query filters by layer mask and ignored body") {
+    auto world = makeWorld();
+    PhysicsBodyDesc wall;
+    wall.type = PhysicsBodyType::Static;
+    wall.shape = PhysicsShapeDesc::box({0.5f, 2.0f, 2.0f});
+    wall.position = {10.0f, 0.0f, 0.0f};
+    const PhysicsBodyId wallId = make(*world, wall);
+    PhysicsBodyDesc front = box({5.0f, 0.0f, 0.0f});
+    front.type = PhysicsBodyType::Kinematic;
+    front.layer = "trigger";
+    const PhysicsBodyId frontId = make(*world, front);
+
+    const glm::vec3 origin(0.0f), dir(1.0f, 0.0f, 0.0f);
+    CHECK(world->raycast(origin, dir, 50.0f)->body == frontId);
+
+    PhysicsQueryFilter noTriggers;
+    noTriggers.layerMask = *world->layerMask({"static", "dynamic", "character"});
+    CHECK(world->raycast(origin, dir, 50.0f, noTriggers)->body == wallId);
+
+    PhysicsQueryFilter ignoreFront;
+    ignoreFront.ignore = frontId;
+    CHECK(world->raycast(origin, dir, 50.0f, ignoreFront)->body == wallId);
+
+    PhysicsQueryFilter none;
+    none.layerMask = 0;
+    CHECK_FALSE(world->raycast(origin, dir, 50.0f, none).has_value());
+    CHECK_FALSE(world->layerMask({"static", "nonsense"}).has_value());
+    CHECK(*world->layerMask({"static"}) == (1u << *world->layerIndex("static")));
+}
+
+TEST_CASE("Physics: raycastAll returns each body once closest first") {
+    auto world = makeWorld();
+    std::vector<PhysicsBodyId> ids;
+    for (int i = 0; i < 3; ++i) {
+        PhysicsBodyDesc d = box({4.0f + 4.0f * static_cast<float>(i), 0.0f, 0.0f});
+        d.type = PhysicsBodyType::Static;
+        d.layer = "static";
+        ids.push_back(make(*world, d));
+    }
+    const auto hits = world->raycastAll({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 100.0f);
+    REQUIRE(hits.size() == 3);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(hits[i].body == ids[i]);
+        CHECK(hits[i].distance == doctest::Approx(3.5f + 4.0f * static_cast<float>(i)).epsilon(1e-4));
+    }
+    CHECK(world->raycastAll({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 100.0f, {}, 2).size() == 2);
+    CHECK(world->raycastAll({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 8.0f).size() == 2);
+    CHECK(world->raycastAll({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 100.0f, {}, 0).empty());
+}
+
+TEST_CASE("Physics: sphereCast stops at the first body it touches") {
+    auto world = makeWorld();
+    PhysicsBodyDesc wall;
+    wall.type = PhysicsBodyType::Static;
+    wall.shape = PhysicsShapeDesc::box({0.5f, 5.0f, 5.0f});
+    wall.position = {10.0f, 0.0f, 0.0f}; // -x face at 9.5
+    const PhysicsBodyId wallId = make(*world, wall);
+    const auto hit = world->sphereCast({0.0f, 0.0f, 0.0f}, 0.5f, {1.0f, 0.0f, 0.0f}, 50.0f);
+    REQUIRE(hit.has_value());
+    CHECK(hit->body == wallId);
+    CHECK(hit->distance == doctest::Approx(9.0f).epsilon(1e-3)); // centre stops one radius before the face
+    CHECK(hit->position.x == doctest::Approx(9.5f).epsilon(1e-3));
+    CHECK(hit->normal.x == doctest::Approx(-1.0f).epsilon(1e-3));
+    // a ray at the same height misses a thin post that a fat sphere still catches
+    PhysicsBodyDesc post;
+    post.type = PhysicsBodyType::Static;
+    post.shape = PhysicsShapeDesc::box({0.25f, 5.0f, 0.25f});
+    post.position = {3.0f, 0.0f, 0.4f};
+    const PhysicsBodyId postId = make(*world, post);
+    PhysicsQueryFilter skipWall;
+    skipWall.ignore = wallId;
+    CHECK_FALSE(world->raycast({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}, 50.0f, skipWall).has_value());
+    const auto fat = world->sphereCast({0.0f, 0.0f, 0.0f}, 0.5f, {1.0f, 0.0f, 0.0f}, 50.0f, skipWall);
+    REQUIRE(fat.has_value());
+    CHECK(fat->body == postId);
+}
+
+TEST_CASE("Physics: overlap queries find bodies once and honour filters") {
+    auto world = makeWorld();
+    const PhysicsBodyId a = make(*world, box({0.0f, 0.0f, 0.0f}));
+    PhysicsBodyDesc bd = box({1.5f, 0.0f, 0.0f});
+    bd.type = PhysicsBodyType::Kinematic;
+    const PhysicsBodyId b = make(*world, bd);
+    PhysicsBodyDesc far = box({20.0f, 0.0f, 0.0f});
+    far.type = PhysicsBodyType::Kinematic;
+    make(*world, far);
+
+    auto both = world->overlapSphere({0.75f, 0.0f, 0.0f}, 0.5f);
+    std::sort(both.begin(), both.end(), [](PhysicsBodyId x, PhysicsBodyId y) { return x.value < y.value; });
+    std::vector<PhysicsBodyId> expected{a, b};
+    std::sort(expected.begin(), expected.end(), [](PhysicsBodyId x, PhysicsBodyId y) { return x.value < y.value; });
+    REQUIRE(both.size() == 2);
+    CHECK(both[0] == expected[0]);
+    CHECK(both[1] == expected[1]);
+
+    PhysicsQueryFilter ignoreA;
+    ignoreA.ignore = a;
+    const auto onlyB = world->overlapSphere({0.75f, 0.0f, 0.0f}, 0.5f, ignoreA);
+    REQUIRE(onlyB.size() == 1);
+    CHECK(onlyB[0] == b);
+
+    CHECK(world->overlapSphere({0.0f, 10.0f, 0.0f}, 1.0f).empty());
+    // the far box spans x 19.5..20.5 and z -0.5..0.5; a box rotated 45 degrees about y reaches 0.5 * sqrt(2) = 0.707 along z
+    const glm::quat rot = glm::angleAxis(glm::radians(45.0f), glm::vec3(0, 1, 0));
+    CHECK(world->overlapBox({20.0f, 0.0f, 1.3f}, {0.5f, 0.5f, 0.5f}, rot).empty());
+    CHECK(world->overlapBox({20.0f, 0.0f, 1.1f}, {0.5f, 0.5f, 0.5f}, rot).size() == 1);
+}
+
+TEST_CASE("Physics: surfaces can be changed and bad query input hits nothing") {
+    PhysicsConfig config;
+    config.surfaces = {"default", "metal"};
+    auto world = makeWorld(config);
+    const PhysicsBodyId id = make(*world, box({0.0f, 0.0f, 5.0f}));
+    CHECK(world->surfaceCount() == 2);
+    CHECK(world->surface(id) == 0);
+    CHECK(world->setSurface(id, "metal"));
+    CHECK(world->surfaceName(world->surface(id)) == "metal");
+    CHECK_FALSE(world->setSurface(id, "glass"));
+    CHECK_FALSE(world->setSurface(PhysicsBodyId{}, "metal"));
+    CHECK(world->surfaceName(99).empty());
+    CHECK(*world->surfaceIndex("metal") == 1);
+    CHECK_FALSE(world->surfaceIndex("glass").has_value());
+
+    PhysicsBodyDesc bad = box({0.0f, 0.0f, 0.0f});
+    bad.surface = "glass";
+    std::string error;
+    CHECK_FALSE(world->createBody(bad, &error).valid());
+    CHECK(error.find("glass") != std::string::npos);
+
+    PhysicsConfig dup;
+    dup.surfaces = {"a", "a"};
+    CHECK(PhysicsWorld::create(dup, &error) == nullptr);
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(world->raycast({0, 0, 0}, {0, 0, 0}, 10.0f).has_value());
+    CHECK_FALSE(world->raycast({0, 0, 0}, {0, 0, 1}, 0.0f).has_value());
+    CHECK_FALSE(world->raycast({nan, 0, 0}, {0, 0, 1}, 10.0f).has_value());
+    CHECK_FALSE(world->raycast({0, 0, 0}, {0, 0, 1}, nan).has_value());
+    CHECK_FALSE(world->sphereCast({0, 0, 0}, 0.0f, {0, 0, 1}, 10.0f).has_value());
+    CHECK(world->overlapSphere({0, 0, 5}, -1.0f).empty());
+    CHECK(world->overlapBox({0, 0, 5}, {0, 1, 1}, glm::quat(1, 0, 0, 0)).empty());
+
+    FrameStats frame;
+    world->reportStats(frame);
+    CHECK(frame.counters().at("physics.queries") == 0);
+    CHECK(world->raycast({0, 0, 0}, {0, 0, 1}, 10.0f).has_value());
+    world->reportStats(frame);
+    CHECK(frame.counters().at("physics.queries") == 1);
+    CHECK(frame.counters().at("physics.queryHits") == 1);
 }

@@ -25,6 +25,10 @@
 //   character        collides with static, dynamic, character, trigger
 //   trigger          collides with dynamic, character
 //
+// Surfaces (Task 7.4): every body has a surface type, a name from PhysicsConfig::surfaces ("default" first, at most 255), which queries
+// report so that footsteps, impacts and decals can pick the right sound and effect. Queries (raycast, raycastAll, sphereCast,
+// overlapSphere, overlapBox) see the world as of the last step() and the last setPosition/setRotation, and take a PhysicsQueryFilter.
+//
 // Stepping: step(dt) advances by exactly dt seconds, on the calling thread (one job system thread, so a run is reproducible on one
 // machine and build: the same bodies and the same sequence of calls give bit-identical results). Call it with the fixed tick.
 // Not thread-safe. Bodies are referred to by PhysicsBodyId; a destroyed id is refused by every call (no crash) and ids are not reused
@@ -46,6 +50,7 @@ struct PhysicsConfig {
     uint32_t maxBodies = 65536;
     glm::vec3 gravity{0.0f, -9.81f, 0.0f};
     std::vector<PhysicsLayerDesc> layers; // empty = the default layers (see above)
+    std::vector<std::string> surfaces;    // empty = {"default"}; the first one is what a body without a surface gets
     int collisionSteps = 1;               // Jolt collision steps per step() call (raise it when dt is large)
     uint32_t maxBodyPairs = 65536;
     uint32_t maxContactConstraints = 20480;
@@ -84,6 +89,7 @@ struct PhysicsBodyDesc {
     float angularDamping = 0.05f;
     float gravityFactor = 1.0f;
     bool allowSleeping = true;
+    std::string surface;         // empty = the first surface of the world
     uint64_t userData = 0;       // yours, returned by userData(id)
 };
 
@@ -93,6 +99,22 @@ struct PhysicsBodyId {
     friend bool operator==(PhysicsBodyId a, PhysicsBodyId b) { return a.value == b.value; }
 };
 
+// Which bodies a query may hit: layers whose bit is set in layerMask (bit n = layer n; PhysicsWorld::layerMask builds one from names),
+// and not the body `ignore` (the shooter's own body, for instance).
+struct PhysicsQueryFilter {
+    uint32_t layerMask = 0xFFFFFFFFu;
+    PhysicsBodyId ignore;
+};
+
+struct PhysicsHit {
+    PhysicsBodyId body;
+    glm::vec3 position{0.0f}; // where the ray / the shape's surface touched the body
+    glm::vec3 normal{0.0f};   // of the body's surface at the hit, pointing towards the query (unit length)
+    float distance = 0.0f;    // from the origin along the direction (for a sphere cast: how far the centre travelled)
+    uint32_t surface = 0;     // index into the world's surfaces; PhysicsWorld::surfaceName
+    uint64_t userData = 0;    // of the body
+};
+
 struct PhysicsStats {
     int64_t bodies = 0;        // alive now
     int64_t activeBodies = 0;  // awake now
@@ -100,6 +122,8 @@ struct PhysicsStats {
     int64_t bodiesCreated = 0;
     int64_t bodiesDestroyed = 0;
     int64_t updateErrors = 0;  // steps that ran out of contact or body pair memory
+    int64_t queries = 0;       // raycast / sphereCast / overlap calls with valid input
+    int64_t queryHits = 0;     // hits returned by them
     double lastStepMs = 0.0;
     double totalStepMs = 0.0;
 };
@@ -145,6 +169,27 @@ class STOK_API PhysicsWorld {
     bool moveKinematic(PhysicsBodyId id, const glm::vec3 &targetPosition, const glm::quat &targetRotation, float dt);
     bool setLayer(PhysicsBodyId id, std::string_view layer); // false for an unknown layer or a static/moving mismatch
 
+    // ---- queries (valid input: finite numbers, a non-zero direction, maxDistance > 0, radius > 0; otherwise nothing is hit)
+    // The closest body hit by the ray from origin along direction (any length) within maxDistance. A body the ray starts inside is not hit
+    // by its inside faces, so shoot from outside or ignore the shooter.
+    std::optional<PhysicsHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter = {}) const;
+    // Every body the ray crosses (the first hit of each), closest first, at most maxHits.
+    std::vector<PhysicsHit> raycastAll(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter = {}, size_t maxHits = 32) const;
+    // Sweeps a sphere of `radius` from origin along direction; the closest body it touches.
+    std::optional<PhysicsHit> sphereCast(const glm::vec3 &origin, float radius, const glm::vec3 &direction, float maxDistance, const PhysicsQueryFilter &filter = {}) const;
+    // The bodies that overlap the sphere / the box, each once, in no particular order.
+    std::vector<PhysicsBodyId> overlapSphere(const glm::vec3 &center, float radius, const PhysicsQueryFilter &filter = {}) const;
+    std::vector<PhysicsBodyId> overlapBox(const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, const PhysicsQueryFilter &filter = {}) const;
+    // A layer mask for the given layer names; nullopt if one of them is unknown.
+    std::optional<uint32_t> layerMask(const std::vector<std::string> &names) const;
+
+    // ---- surfaces
+    int surfaceCount() const;
+    std::optional<uint32_t> surfaceIndex(std::string_view name) const;
+    std::string surfaceName(uint32_t index) const; // empty for an index out of range
+    uint32_t surface(PhysicsBodyId id) const;      // 0 for a stale id
+    bool setSurface(PhysicsBodyId id, std::string_view name); // false for a stale id or an unknown surface
+
     // ---- layers
     int layerCount() const;
     std::optional<int> layerIndex(std::string_view name) const;
@@ -153,6 +198,7 @@ class STOK_API PhysicsWorld {
     // ---- observability
     PhysicsStats stats() const;
     // Sets physics.bodies, physics.activeBodies, physics.steps, physics.bodiesCreated, physics.bodiesDestroyed, physics.updateErrors,
+    // physics.queries, physics.queryHits,
     // physics.stepMicros (last), physics.totalStepMillis.
     void reportStats(FrameStats &stats) const;
     // Outlines of every body: static grey, awake dynamic green, sleeping dynamic blue, kinematic yellow.
