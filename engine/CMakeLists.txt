@@ -29,6 +29,9 @@ add_library(stok_engine STATIC
     src/core/core_cvars.cpp
     src/core/crash.cpp
     src/core/event_bus.cpp
+    src/anim/animator.cpp
+    src/anim/clip.cpp
+    src/anim/skeleton.cpp
     src/core/camera_rig.cpp
     src/core/debug_draw.cpp
     src/core/cvar.cpp

@@ -668,6 +668,12 @@ is the same file (`tests/scene/game_component_tests.cpp`, and the Health on the 
 `tests/scene_roundtrip.py` is the "done when" run: a scene built in code is saved, a new player process loads, renders and re-saves it (`--save-scene`),
 a second one does it again; the files are byte-identical and the screenshot matches `tests/golden/scene_roundtrip_160x120.png`.
 
+## Animation (`stok/anim/`, Task 7.8a, decision 053)
+
+- `Skeleton` (names, parents with parent < child, bind pose, inverse bind; `skinMatrices(local)` = model * inverseBind), `AnimationClip` (per-joint TRS key tracks, `sample`, events via `eventsBetween`), `blendPoses`, `applyLayer` (Override / Additive, `AnimationMask::subtree`).
+- `Animator`: layers of state machines over parameters (Float/Bool/Trigger), crossfades (a new transition during a fade freezes the blended pose), exit times, events across loop wraps. `update(dt)` rejects dt <= 0 or > 1. Log category `anim`, Tracy zone `Animator::update`, stats `anim.updates/clipSamples/jointsEvaluated/events/transitions`.
+- Not yet: glTF cooking (7.8b) and GPU skinning (7.8c).
+
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 
 `stok_editor` is a client of the engine library like the player (public headers only). Log category `editor`, Tracy zones `editor frame`, `editor shell`, `project browser`, `create project`, `editor camera`, `editor scene load`, `editor scene update`, `hierarchy panel`, `hierarchy rows`, `inspector panel`, `inspector set field`.
