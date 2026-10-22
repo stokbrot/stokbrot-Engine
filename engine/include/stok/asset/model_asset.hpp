@@ -69,6 +69,40 @@ struct ModelInstance {
     uint32_t reserved[3];
 };
 
+// Skinning (Task 7.8b, decision 054). A model with a glTF skin carries one skeleton, a skin stream with one entry per vertex (same index as
+// `vertices`, kept apart so ModelVertex and the static renderer path stay as they are) and the glTF animations targeting its joints.
+// Joints are ordered parent before child (parent -1 = root); joint indices in the skin stream refer to that order. Vertices of meshes the
+// skin does not drive have all-zero weights. The bind pose is the joints' local TRS; inverse bind matrices are derived from it at runtime.
+struct ModelSkinVertex {
+    uint16_t joints[4];
+    float weights[4]; // sum 1 for skinned vertices, all 0 otherwise
+};
+
+struct ModelJoint {
+    std::string name;
+    int32_t parent = -1;
+    float translation[3] = {0, 0, 0};
+    float rotation[4] = {0, 0, 0, 1}; // x y z w
+    float scale[3] = {1, 1, 1};
+};
+
+// Key times in seconds with one value per time: translations and scales 3 floats, rotations 4 (x y z w).
+struct ModelClipTrack {
+    uint32_t joint = 0;
+    std::vector<float> translationTimes, translations;
+    std::vector<float> rotationTimes, rotations;
+    std::vector<float> scaleTimes, scales;
+};
+
+struct ModelClip {
+    std::string name;
+    float duration = 0.0f;
+    std::vector<ModelClipTrack> tracks;
+};
+
+inline constexpr uint32_t MODEL_MAX_JOINTS = 256;
+
+static_assert(sizeof(ModelSkinVertex) == 24, "ModelSkinVertex is written to disk as it is");
 static_assert(sizeof(ModelBounds) == 40 && sizeof(ModelLod) == 16 && sizeof(ModelSubmesh) == 64 && sizeof(ModelMesh) == 64
                   && sizeof(ModelInstance) == 80,
               "these structs are written to disk as they are");
@@ -81,14 +115,22 @@ struct ModelData {
     uint32_t lodCount = 1;
     std::vector<ModelLod> lods; // submeshes.size() * lodCount
     std::vector<ModelInstance> instances;
+    std::vector<ModelSkinVertex> skin; // empty (no skin) or one per vertex
+    std::vector<ModelJoint> joints;    // empty without a skin
+    std::vector<ModelClip> clips;
 
+    bool skinned() const { return !joints.empty(); }
     const ModelLod &lod(size_t submesh, uint32_t level) const { return lods[submesh * lodCount + level]; }
     int64_t triangleCount(uint32_t level) const; // over all submeshes at that level (not counting instances)
 };
 
-// Payload layout (typeVersion 1, little-endian, every section starts on a 16-byte boundary of the payload):
-//   0   header, 64 bytes: u32 vertexCount, indexCount, meshCount, submeshCount, lodCount, instanceCount, 40 reserved bytes (0)
-//   then vertices, indices, meshes, submeshes, lods, instances, each as the arrays of the structs above.
+// Payload layout (typeVersion 2, little-endian, every section starts on a 16-byte boundary of the payload):
+//   0   header, 64 bytes: u32 vertexCount, indexCount, meshCount, submeshCount, lodCount, instanceCount,
+//       skinCount (0 or vertexCount), animSize (bytes of the animation section), 32 reserved bytes (0)
+//   then vertices, indices, meshes, submeshes, lods, instances, skin, each as the arrays of the structs above, then the animation
+//   section: u32 jointCount, per joint {u32 nameLength, name bytes, i32 parent, 10 floats t r s}, u32 clipCount, per clip {u32 nameLength,
+//   name, f32 duration, u32 trackCount, per track {u32 joint, u32 translationCount, rotationCount, scaleCount, then for translation, rotation and
+//   scale each its times and then its values}}. animSize is 0 without joints.
 // The writer is deterministic: the same ModelData always gives the same bytes.
 STOK_API std::vector<uint8_t> writeModelPayload(const ModelData &model);
 

@@ -1,5 +1,8 @@
 #include "importers/model_importer.hpp"
+#include "stok/anim/clip.hpp"
+#include "stok/anim/skeleton.hpp"
 #include "stok/asset/model_asset.hpp"
+#include "stok/runtime/model_animation.hpp"
 #include "stok/core/vfs.hpp"
 
 #include <doctest/doctest.h>
@@ -7,6 +10,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -307,7 +311,7 @@ TEST_CASE("Model: damaged payloads are rejected with a message") {
     CHECK_FALSE(rejection(patched(16, stok::MODEL_MAX_LODS + 1)).empty());
     CHECK_FALSE(rejection(patched(0, 0xFFFFFFFFu)).empty());           // absurd vertex count
     CHECK_FALSE(rejection(patched(4, 0xFFFFFFFFu)).empty());           // absurd index count
-    CHECK_FALSE(rejection(patched(24, 1)).empty());                    // reserved header bytes
+    CHECK_FALSE(rejection(patched(32, 1)).empty());                    // reserved header bytes
     CHECK_FALSE(rejection(patched(20, 0xFFFFFFFFu)).empty());          // absurd instance count
 
     // an index past the submesh's vertices: the index section starts after the 64-byte header and 24 vertices
@@ -362,4 +366,178 @@ TEST_CASE("Model: bad sources fail with a message instead of crashing") {
                       "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"uri":"tri.bin","byteLength":36}]})",
                   "twice");
     fs::remove_all(dir, ec);
+}
+
+// ---- Task 7.8b: skins and animations (test_assets/models/skinned_arm.glb) ------------------------------------------------------------
+
+namespace {
+
+// What skinning does on the GPU, on the CPU: sum of weight * skinMatrix * position.
+glm::vec3 skinnedPosition(const ModelData &model, size_t vertex, const std::vector<glm::mat4> &palette) {
+    const stok::ModelVertex &v = model.vertices[vertex];
+    const stok::ModelSkinVertex &s = model.skin[vertex];
+    glm::vec4 out(0.0f);
+    for (int k = 0; k < 4; ++k) {
+        out += s.weights[k] * (palette[s.joints[k]] * glm::vec4(v.position[0], v.position[1], v.position[2], 1.0f));
+    }
+    return glm::vec3(out);
+}
+
+size_t vertexAt(const ModelData &model, float x, float y) {
+    for (size_t i = 0; i < model.vertices.size(); ++i) {
+        if (near(model.vertices[i].position[0], x) && near(model.vertices[i].position[1], y)) {
+            return i;
+        }
+    }
+    FAIL("no vertex at " << x << ", " << y);
+    return 0;
+}
+
+bool nearVec(const glm::vec3 &a, const glm::vec3 &b, float tolerance = 1e-4f) {
+    return glm::length(a - b) <= tolerance;
+}
+
+} // namespace
+
+TEST_CASE("Skin: the skeleton is ordered parent first with the pose of the nodes") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    REQUIRE(model.joints.size() == 2);
+    // the glTF lists [tip, base]; the cooked order has the parent first
+    CHECK(model.joints[0].name == "base");
+    CHECK(model.joints[0].parent == -1);
+    CHECK(model.joints[1].name == "tip");
+    CHECK(model.joints[1].parent == 0);
+    CHECK(near(model.joints[1].translation[1], 1.0f));
+    CHECK(near(model.joints[0].translation[0], 0.0f));
+    CHECK(near(model.joints[1].rotation[3], 1.0f));
+    CHECK(model.skinned());
+    // a skinned mesh node is placed by its joints: the node's own translation (5, 0, 0) is dropped
+    REQUIRE(model.instances.size() == 1);
+    CHECK(sameMatrix(matrixOf(model.instances[0]), glm::mat4(1.0f)));
+
+    std::string error;
+    const auto skeleton = stok::makeSkeleton(model, &error);
+    REQUIRE_MESSAGE(skeleton, error);
+    CHECK(skeleton->jointCount() == 2);
+    CHECK(skeleton->jointIndex("tip").value_or(99) == 1);
+}
+
+TEST_CASE("Skin: weights and joint indices follow the reordered skeleton") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    REQUIRE(model.skin.size() == model.vertices.size());
+    for (const stok::ModelSkinVertex &s : model.skin) {
+        CHECK(near(s.weights[0] + s.weights[1] + s.weights[2] + s.weights[3], 1.0f));
+    }
+    // bottom vertices follow the base (joint 0), top vertices the tip (joint 1), the middle ones both half and half
+    const stok::ModelSkinVertex &bottom = model.skin[vertexAt(model, 0.25f, 0.0f)];
+    CHECK(bottom.joints[0] == 0);
+    CHECK(near(bottom.weights[0], 1.0f));
+    const stok::ModelSkinVertex &top = model.skin[vertexAt(model, 0.25f, 2.0f)];
+    CHECK(top.joints[0] == 1);
+    CHECK(near(top.weights[0], 1.0f));
+    const stok::ModelSkinVertex &middle = model.skin[vertexAt(model, 0.25f, 1.0f)];
+    CHECK(near(middle.weights[0], 0.5f));
+    CHECK(near(middle.weights[1], 0.5f));
+    CHECK(((middle.joints[0] == 0 && middle.joints[1] == 1) || (middle.joints[0] == 1 && middle.joints[1] == 0)));
+}
+
+TEST_CASE("Skin: the clip has the joint tracks and ignores channels outside the skin") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    REQUIRE(model.clips.size() == 1);
+    const stok::ModelClip &clip = model.clips[0];
+    CHECK(clip.name == "bend");
+    CHECK(near(clip.duration, 1.0f));
+    REQUIRE(clip.tracks.size() == 2); // the channel on the mesh node is dropped
+    for (const stok::ModelClipTrack &track : clip.tracks) {
+        if (track.joint == 1) { // tip: rotation only
+            REQUIRE(track.rotationTimes.size() == 2);
+            CHECK(near(track.rotations[4 + 2], std::sqrt(0.5f)));
+            CHECK(track.translationTimes.empty());
+        } else { // base: translation only
+            REQUIRE(track.joint == 0);
+            REQUIRE(track.translationTimes.size() == 2);
+            CHECK(near(track.translations[3], 1.0f));
+            CHECK(track.rotationTimes.empty());
+        }
+    }
+}
+
+TEST_CASE("Skin: joint matrices of the sampled clip move the vertices to the known positions") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    std::string error;
+    const auto skeleton = stok::makeSkeleton(model, &error);
+    REQUIRE_MESSAGE(skeleton, error);
+    std::vector<std::shared_ptr<const stok::AnimationClip>> clips;
+    REQUIRE_MESSAGE(stok::makeClips(model, *skeleton, &clips, &error), error);
+    REQUIRE(clips.size() == 1);
+
+    std::vector<stok::JointTransform> pose(skeleton->jointCount());
+    std::vector<glm::mat4> palette(skeleton->jointCount());
+    const auto poseAt = [&](float time) {
+        REQUIRE(clips[0]->sample(*skeleton, time, pose));
+        REQUIRE(skeleton->skinMatrices(pose, palette));
+    };
+
+    // t = 0 is the bind pose: nothing moves
+    poseAt(0.0f);
+    for (size_t i = 0; i < model.vertices.size(); ++i) {
+        const stok::ModelVertex &v = model.vertices[i];
+        CHECK(nearVec(skinnedPosition(model, i, palette), glm::vec3(v.position[0], v.position[1], v.position[2])));
+    }
+    // t = 1: the base moved +1 in x, the tip turned 90 degrees about Z around its own origin (1, 1, 0)
+    poseAt(1.0f);
+    CHECK(nearVec(skinnedPosition(model, vertexAt(model, 0.25f, 0.0f), palette), glm::vec3(1.25f, 0.0f, 0.0f)));
+    CHECK(nearVec(skinnedPosition(model, vertexAt(model, 0.25f, 2.0f), palette), glm::vec3(0.0f, 1.25f, 0.0f)));
+    CHECK(nearVec(skinnedPosition(model, vertexAt(model, -0.25f, 2.0f), palette), glm::vec3(0.0f, 0.75f, 0.0f)));
+    CHECK(nearVec(skinnedPosition(model, vertexAt(model, 0.25f, 1.0f), palette), glm::vec3(1.125f, 1.125f, 0.0f)));
+    // halfway: the base is at +0.5, the tip turned 45 degrees; the top vertex is (0.25, 1) from the tip origin (0.5, 1)
+    poseAt(0.5f);
+    const float c = std::sqrt(0.5f);
+    CHECK(nearVec(skinnedPosition(model, vertexAt(model, 0.25f, 2.0f), palette),
+                  glm::vec3(0.5f + 0.25f * c - 1.0f * c, 1.0f + 0.25f * c + 1.0f * c, 0.0f)));
+}
+
+TEST_CASE("Skin: the payload with a skin round-trips and damaged skin sections are rejected") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    const std::vector<uint8_t> payload = stok::writeModelPayload(model);
+    std::string error;
+    const auto back = stok::readModelPayload(payload, &error);
+    REQUIRE_MESSAGE(back.has_value(), error);
+    CHECK(back->joints.size() == model.joints.size());
+    CHECK(back->joints[1].name == "tip");
+    CHECK(back->skin.size() == model.skin.size());
+    CHECK(std::memcmp(back->skin.data(), model.skin.data(), model.skin.size() * sizeof(stok::ModelSkinVertex)) == 0);
+    REQUIRE(back->clips.size() == 1);
+    CHECK(back->clips[0].name == "bend");
+    CHECK(back->clips[0].tracks.size() == 2);
+    CHECK(stok::writeModelPayload(*back) == payload);
+
+    const auto rejection = [](const std::vector<uint8_t> &bytes) {
+        std::string message;
+        const auto read = stok::readModelPayload(bytes, &message);
+        return read ? std::string() : (message.empty() ? "<rejected without a message>" : message);
+    };
+    for (size_t length = 0; length < payload.size(); ++length) {
+        const std::vector<uint8_t> cut(payload.begin(), payload.begin() + static_cast<std::ptrdiff_t>(length));
+        CHECK_MESSAGE(!rejection(cut).empty(), "length " << length);
+    }
+    // a skin entry that points at a joint the skeleton does not have: find the first skin vertex's bytes in the payload
+    std::vector<uint8_t> bad = payload;
+    const auto *skinBytes = reinterpret_cast<const uint8_t *>(model.skin.data());
+    const auto where = std::search(bad.begin(), bad.end(), skinBytes, skinBytes + sizeof(stok::ModelSkinVertex));
+    REQUIRE(where != bad.end());
+    const uint16_t outside = 7;
+    std::memcpy(&*where, &outside, sizeof(outside));
+    CHECK(rejection(bad).find("joint") != std::string::npos);
+
+    // a model without a skin has no skin data
+    const ModelData box = importOk(assets, "project://models/box.gltf");
+    CHECK_FALSE(box.skinned());
+    CHECK(box.skin.empty());
+    CHECK(box.clips.empty());
 }

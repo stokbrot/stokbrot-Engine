@@ -58,12 +58,12 @@ bool reject(std::string *error, std::string message) {
 
 } // namespace
 
-uint16_t cookedTypeVersion(AssetType) {
-    return 1;
+uint16_t cookedTypeVersion(AssetType type) {
+    return type == AssetType::Model ? 2 : 1; // 2: skin stream, skeleton and clips (Task 7.8b)
 }
 
 uint16_t cookedImporterVersion(AssetType type) {
-    return type == AssetType::Model ? 2 : 1; // 2: the model importer generates missing tangents (Task 5.2)
+    return type == AssetType::Model ? 3 : 1; // 2: the model importer generates missing tangents (Task 5.2); 3: skins and animations (Task 7.8b)
 }
 
 std::string cookedPath(Guid guid) {

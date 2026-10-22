@@ -10,6 +10,10 @@ Run `python tools/make_test_models.py` to regenerate them; the output is determi
   grid.glb         a 33x33 wavy grid (2048 triangles, uint16 indices, no normals) as a binary glTF
   cutout.glb       Task 3.5: a ring-shaped alpha-mask quad (double sided, base colour texture embedded as a PNG in a buffer view) in front of a
                    single-sided opaque blue backdrop quad: materials, image sub-assets, alpha mask and double-sided drawing
+  skinned_arm.glb  Task 7.8b: a two-joint strip (a 1 m "base" joint with a child "tip" joint 1 m above it) with weights 1 / 0.5+0.5 / 1 along
+                   its height, the skin's joint list in the order [tip, base] (so the importer must reorder), a mesh node placed at x=5 (a
+                   skinned mesh node's transform is ignored) and one animation "bend": the tip rotates 90 degrees about Z while the base moves
+                   1 m along +X; a further channel targets the mesh node and is ignored
 """
 import base64
 import json
@@ -186,6 +190,60 @@ def grid():
         f.write(struct.pack("<II", len(bin_bytes), 0x004E4942) + bin_bytes)
 
 
+def skinned_arm():
+    b = Builder()
+    positions = [(-0.25, 0, 0), (0.25, 0, 0), (-0.25, 1, 0), (0.25, 1, 0), (-0.25, 2, 0), (0.25, 2, 0)]
+    normals = [(0, 0, 1)] * 6
+    # skin joint list order: slot 0 = tip (node 2), slot 1 = base (node 1)
+    joints = [(1, 0, 0, 0), (1, 0, 0, 0), (1, 0, 0, 0), (1, 0, 0, 0), (0, 0, 0, 0), (0, 0, 0, 0)]
+    weights = [(1, 0, 0, 0), (1, 0, 0, 0), (0.5, 0.5, 0, 0), (0.5, 0.5, 0, 0), (1, 0, 0, 0), (1, 0, 0, 0)]
+    indices = [0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4]
+    pos = b.floats(positions, "VEC3", bounds=True)
+    nrm = b.floats(normals, "VEC3")
+    jnt = b.add(b"".join(struct.pack("<4B", *j) for j in joints), ARRAY_BUFFER, 5121, 6, "VEC4")
+    wgt = b.floats(weights, "VEC4")
+    idx = b.indices(indices)
+    # column-major inverse bind matrices: tip = translate(0, -1, 0), base = identity
+    tip_ibm = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1]
+    base_ibm = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    ibm = b.add(struct.pack("<32f", *(tip_ibm + base_ibm)), ARRAY_BUFFER, FLOAT, 2, "MAT4")
+    times = b.floats([(0.0,), (1.0,)], "SCALAR", bounds=True)
+    s2 = math.sqrt(0.5)
+    tip_rot = b.floats([(0, 0, 0, 1), (0, 0, s2, s2)], "VEC4")
+    base_move = b.floats([(0, 0, 0), (1, 0, 0)], "VEC3")
+    mesh_move = b.floats([(5, 0, 0), (6, 0, 0)], "VEC3")
+    doc = {
+        "asset": {"version": "2.0", "generator": "tools/make_test_models.py"},
+        "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [
+            {"name": "skin_mesh", "mesh": 0, "skin": 0, "translation": [5, 0, 0]},
+            {"name": "base", "children": [2]},
+            {"name": "tip", "translation": [0, 1, 0]},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": pos, "NORMAL": nrm, "JOINTS_0": jnt, "WEIGHTS_0": wgt}, "indices": idx}]}],
+        "skins": [{"joints": [2, 1], "inverseBindMatrices": ibm, "skeleton": 1}],
+        "animations": [{
+            "name": "bend",
+            "samplers": [{"input": times, "output": tip_rot}, {"input": times, "output": base_move}, {"input": times, "output": mesh_move}],
+            "channels": [{"sampler": 0, "target": {"node": 2, "path": "rotation"}},
+                         {"sampler": 1, "target": {"node": 1, "path": "translation"}},
+                         {"sampler": 2, "target": {"node": 0, "path": "translation"}}],
+        }],
+        "buffers": [{"byteLength": len(b.data)}],
+        "bufferViews": b.views,
+        "accessors": b.accessors,
+    }
+    json_bytes = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    json_bytes += b" " * (-len(json_bytes) % 4)
+    bin_bytes = bytes(b.data) + b"\0" * (-len(b.data) % 4)
+    total = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
+    with open(os.path.join(OUT, "skinned_arm.glb"), "wb") as f:
+        f.write(struct.pack("<III", 0x46546C67, 2, total))
+        f.write(struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes)
+        f.write(struct.pack("<II", len(bin_bytes), 0x004E4942) + bin_bytes)
+
+
 def png_rgba(width, height, pixel):
     """A deterministic RGBA8 PNG (stdlib only); pixel(x, y) -> (r, g, b, a)."""
     rows = b"".join(b"\x00" + bytes(c for x in range(width) for c in pixel(x, y)) for y in range(height))
@@ -256,5 +314,6 @@ if __name__ == "__main__":
     multi_node()
     grid()
     cutout()
+    skinned_arm()
     print("wrote", sorted(os.listdir(OUT)))
     sys.exit(0)

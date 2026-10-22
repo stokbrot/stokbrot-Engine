@@ -76,8 +76,8 @@ def main():
 
         code, report = cook(cooker, project)
         check(code == 0 and report["ok"], "cook exits 0")
-        check(report["cooked"] == 5 and report["skipped"] == 0 and report["failed"] == 0,
-              "four models and the png are cooked")
+        check(report["cooked"] == 6 and report["skipped"] == 0 and report["failed"] == 0,
+              "five models and the png are cooked")
         by_name = {Path(a["path"]).name: a for a in report["assets"]}
         notes = by_name["notes.png"]
         check(notes["status"] == "cooked" and notes["texture"]["format"] == "bc7_srgb" and notes["texture"]["mipLevels"] == 7,
@@ -90,7 +90,7 @@ def main():
         cooked_dir = project / ".cache" / "cooked"
         files = sorted(cooked_dir.glob("*.stok"))
         subs = sum(a.get("subAssets", {}).get("materials", 0) + a.get("subAssets", {}).get("textures", 0) for a in report["assets"])
-        check(subs == 6 and len(files) == 5 + subs, "five assets and their six sub-assets (five glTF materials and the cutout image) are in .cache/cooked")
+        check(subs == 6 and len(files) == 6 + subs, "six assets and their six sub-assets (five glTF materials and the cutout image) are in .cache/cooked")
         first = {}
         for name in ("box.gltf", "multi_node.gltf", "grid.glb", "notes.png"):
             entry = by_name[name]
@@ -108,7 +108,7 @@ def main():
               "the report carries the model statistics")
 
         code, report = cook(cooker, project)
-        check(code == 0 and report["cooked"] == 0 and report["upToDate"] == 5, "a second cook finds everything up to date")
+        check(code == 0 and report["cooked"] == 0 and report["upToDate"] == 6, "a second cook finds everything up to date")
 
         # a hand-written .mat is an asset of its own (cooked type 3); an unknown key fails it with the key named
         mat = project / "assets" / "wall.mat"
@@ -128,7 +128,7 @@ def main():
 
         # --force cooks again and writes the same bytes (deterministic importer)
         code, report = cook(cooker, project, "--force")
-        check(code == 0 and report["cooked"] == 5, "--force cooks everything again")
+        check(code == 0 and report["cooked"] == 6, "--force cooks everything again")
         for name, expected in first.items():
             entry = {Path(a["path"]).name: a for a in report["assets"]}[name]
             check((cooked_dir / f"{entry['guid']}.stok").read_bytes() == expected, f"{name}: cooking twice gives a byte-identical file")

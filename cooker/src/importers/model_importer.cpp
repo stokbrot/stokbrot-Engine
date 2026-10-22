@@ -38,6 +38,7 @@ bool fail(std::string *error, std::string message) {
 // The primitive after import: vertices and the full-resolution triangle list, before optimisation.
 struct Primitive {
     std::vector<ModelVertex> vertices;
+    std::vector<ModelSkinVertex> skin; // empty, or one per vertex (Task 7.8b)
     std::vector<unsigned int> indices;
     uint32_t materialSlot = MODEL_NO_MATERIAL;
     bool hasTangents = false;
@@ -176,8 +177,9 @@ const fg::Accessor *findAttribute(const fg::Asset &asset, const fg::Primitive &p
     return &asset.accessors[it->accessorIndex];
 }
 
-bool readPrimitive(const fg::Asset &asset, const fg::Primitive &source, size_t meshIndex, size_t primitiveIndex, Primitive *out,
-                   std::string *error) {
+// `jointRemap` is empty for a mesh without a skin, else the skeleton index of each entry of the glTF skin's joint list.
+bool readPrimitive(const fg::Asset &asset, const fg::Primitive &source, size_t meshIndex, size_t primitiveIndex,
+                   const std::vector<uint16_t> &jointRemap, Primitive *out, std::string *error) {
     const std::string where = std::format("mesh {} primitive {}", meshIndex, primitiveIndex);
     const fg::Accessor *positions = findAttribute(asset, source, "POSITION");
     if (positions == nullptr) {
@@ -228,6 +230,39 @@ bool readPrimitive(const fg::Asset &asset, const fg::Primitive &source, size_t m
         p.hasTangents = true;
     }
 
+    const fg::Accessor *joints = findAttribute(asset, source, "JOINTS_0");
+    const fg::Accessor *weights = findAttribute(asset, source, "WEIGHTS_0");
+    if (!jointRemap.empty() && joints != nullptr && weights != nullptr) {
+        if (joints->count != vertexCount || weights->count != vertexCount) {
+            return fail(error, std::format("{}: JOINTS_0 / WEIGHTS_0 have {} / {} elements for {} vertices", where, joints->count,
+                                           weights->count, vertexCount));
+        }
+        p.skin.assign(vertexCount, ModelSkinVertex{});
+        bool badJoint = false;
+        fg::iterateAccessorWithIndex<fg::math::uvec4>(asset, *joints, [&](fg::math::uvec4 v, size_t i) {
+            for (int c = 0; c < 4; ++c) {
+                if (v[c] >= jointRemap.size()) {
+                    badJoint = true;
+                } else {
+                    p.skin[i].joints[c] = jointRemap[v[c]];
+                }
+            }
+        });
+        if (badJoint) {
+            return fail(error, where + " has a joint index outside the skin's joint list");
+        }
+        fg::iterateAccessorWithIndex<fg::math::fvec4>(asset, *weights, [&p](fg::math::fvec4 v, size_t i) {
+            float sum = 0.0f;
+            for (int c = 0; c < 4; ++c) {
+                p.skin[i].weights[c] = std::max(v[c], 0.0f);
+                sum += p.skin[i].weights[c];
+            }
+            for (int c = 0; c < 4 && sum > 0.0f; ++c) {
+                p.skin[i].weights[c] /= sum; // exporters round; the shader expects 1
+            }
+        });
+    }
+
     if (source.indicesAccessor.has_value()) {
         const fg::Accessor &indices = asset.accessors[*source.indicesAccessor];
         p.indices.resize(indices.count);
@@ -265,13 +300,20 @@ bool readPrimitive(const fg::Asset &asset, const fg::Primitive &source, size_t m
 void optimize(Primitive &p, const ModelImportSettings &settings, std::vector<Level> *levels) {
     STOK_PROFILE_ZONE("optimize primitive");
     // 1. weld
+    // (two vertices only weld when their skin entries are equal too)
     std::vector<unsigned int> remap(p.vertices.size());
-    const size_t unique = meshopt_generateVertexRemap(remap.data(), p.indices.data(), p.indices.size(), p.vertices.data(),
-                                                      p.vertices.size(), sizeof(ModelVertex));
+    const meshopt_Stream streams[2] = {{p.vertices.data(), sizeof(ModelVertex), sizeof(ModelVertex)},
+                                       {p.skin.data(), sizeof(ModelSkinVertex), sizeof(ModelSkinVertex)}};
+    const size_t unique = meshopt_generateVertexRemapMulti(remap.data(), p.indices.data(), p.indices.size(), p.vertices.size(), streams,
+                                                           p.skin.empty() ? 1 : 2);
     std::vector<unsigned int> welded(p.indices.size());
     meshopt_remapIndexBuffer(welded.data(), p.indices.data(), p.indices.size(), remap.data());
     std::vector<ModelVertex> vertices(unique);
     meshopt_remapVertexBuffer(vertices.data(), p.vertices.data(), p.vertices.size(), sizeof(ModelVertex), remap.data());
+    std::vector<ModelSkinVertex> skin(p.skin.empty() ? 0 : unique);
+    if (!p.skin.empty()) {
+        meshopt_remapVertexBuffer(skin.data(), p.skin.data(), p.skin.size(), sizeof(ModelSkinVertex), remap.data());
+    }
 
     const float *positions = vertices[0].position;
     // 2. level 0: vertex cache order, then overdraw order
@@ -306,6 +348,11 @@ void optimize(Primitive &p, const ModelImportSettings &settings, std::vector<Lev
     std::vector<ModelVertex> ordered(used);
     meshopt_remapVertexBuffer(ordered.data(), vertices.data(), vertices.size(), sizeof(ModelVertex), fetch.data());
     p.vertices = std::move(ordered);
+    if (!skin.empty()) {
+        std::vector<ModelSkinVertex> orderedSkin(used);
+        meshopt_remapVertexBuffer(orderedSkin.data(), skin.data(), skin.size(), sizeof(ModelSkinVertex), fetch.data());
+        p.skin = std::move(orderedSkin);
+    }
 }
 
 glm::mat4 localTransform(const fg::Node &node) {
@@ -508,6 +555,289 @@ bool convertMaterials(const Vfs &vfs, std::string_view sourcePath, const fg::Ass
     return true;
 }
 
+// ---- skin and animation (Task 7.8b, decision 054) -------------------------------------------------------------------------------------
+
+struct Trs {
+    glm::vec3 t{0.0f};
+    glm::quat r{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 s{1.0f};
+};
+
+Trs decompose(const glm::mat4 &m) {
+    Trs out;
+    out.t = glm::vec3(m[3]);
+    glm::vec3 x(m[0]), y(m[1]), z(m[2]);
+    out.s = glm::vec3(glm::length(x), glm::length(y), glm::length(z));
+    if (glm::determinant(glm::mat3(m)) < 0.0f) {
+        out.s.x = -out.s.x; // a mirrored node: the sign goes on x
+    }
+    if (out.s.x != 0.0f && out.s.y != 0.0f && out.s.z != 0.0f) {
+        out.r = glm::normalize(glm::quat_cast(glm::mat3(x / out.s.x, y / out.s.y, z / out.s.z)));
+    }
+    return out;
+}
+
+Trs nodeTrs(const fg::Node &node) {
+    if (const auto *trs = std::get_if<fg::TRS>(&node.transform)) {
+        Trs out;
+        out.t = glm::vec3(trs->translation[0], trs->translation[1], trs->translation[2]);
+        out.r = glm::normalize(glm::quat(trs->rotation[3], trs->rotation[0], trs->rotation[1], trs->rotation[2]));
+        out.s = glm::vec3(trs->scale[0], trs->scale[1], trs->scale[2]);
+        return out;
+    }
+    return decompose(localTransform(node));
+}
+
+glm::mat4 toMatrix(const Trs &t) {
+    return glm::translate(glm::mat4(1.0f), t.t) * glm::mat4_cast(t.r) * glm::scale(glm::mat4(1.0f), t.s);
+}
+
+// The first glTF skin as a skeleton: joints sorted parent before child (stable by depth in the joint hierarchy), the bind pose from the
+// joint nodes' local transforms (a root joint under non-joint nodes takes their accumulated transform with it, because glTF ignores the
+// skinned mesh node's own transform). `jointRemap[i]` is the skeleton index of the skin's joint i; `nodeToJoint` maps node -> skeleton index
+// (-1 = not a joint).
+bool buildSkeleton(const fg::Asset &asset, std::string_view sourcePath, ModelData *model, std::vector<uint16_t> *jointRemap,
+                   std::vector<int32_t> *nodeToJoint, std::string *error) {
+    const fg::Skin &skin = asset.skins[0];
+    if (skin.joints.empty() || skin.joints.size() > MODEL_MAX_JOINTS) {
+        return fail(error, std::format("skin 0 has {} joints (1 to {} are supported)", skin.joints.size(), MODEL_MAX_JOINTS));
+    }
+    if (asset.skins.size() > 1) {
+        STOK_LOG_WARN(Cooker, "{}: {} skins; only skin 0 is imported", sourcePath, asset.skins.size());
+    }
+    const size_t nodeCount = asset.nodes.size();
+    std::vector<int64_t> parentOf(nodeCount, -1);
+    for (size_t n = 0; n < nodeCount; ++n) {
+        for (const size_t child : asset.nodes[n].children) {
+            if (child < nodeCount) {
+                parentOf[child] = static_cast<int64_t>(n);
+            }
+        }
+    }
+    std::vector<int32_t> slotOfNode(nodeCount, -1); // node -> index in the skin's joint list
+    for (size_t i = 0; i < skin.joints.size(); ++i) {
+        if (skin.joints[i] >= nodeCount || slotOfNode[skin.joints[i]] >= 0) {
+            return fail(error, std::format("skin 0 joint {} is not a node or is listed twice", i));
+        }
+        slotOfNode[skin.joints[i]] = static_cast<int32_t>(i);
+    }
+    const auto depth = [&](size_t slot) {
+        size_t d = 0;
+        for (int64_t n = parentOf[skin.joints[slot]]; n >= 0 && d <= nodeCount; n = parentOf[static_cast<size_t>(n)]) {
+            d += slotOfNode[static_cast<size_t>(n)] >= 0 ? 1 : 0;
+        }
+        return d;
+    };
+    std::vector<size_t> order(skin.joints.size());
+    for (size_t i = 0; i < order.size(); ++i) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return depth(a) < depth(b); });
+
+    jointRemap->assign(skin.joints.size(), 0);
+    nodeToJoint->assign(nodeCount, -1);
+    for (size_t k = 0; k < order.size(); ++k) {
+        (*jointRemap)[order[k]] = static_cast<uint16_t>(k);
+        (*nodeToJoint)[skin.joints[order[k]]] = static_cast<int32_t>(k);
+    }
+    const auto worldOfParent = [&](size_t node) {
+        std::vector<size_t> chain;
+        for (int64_t n = parentOf[node]; n >= 0 && chain.size() <= nodeCount; n = parentOf[static_cast<size_t>(n)]) {
+            chain.push_back(static_cast<size_t>(n));
+        }
+        glm::mat4 world(1.0f);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            world = world * localTransform(asset.nodes[*it]);
+        }
+        return world;
+    };
+
+    std::vector<glm::mat4> modelSpace(order.size());
+    std::vector<std::string> used;
+    for (size_t k = 0; k < order.size(); ++k) {
+        const size_t node = skin.joints[order[k]];
+        ModelJoint joint;
+        joint.name = std::string(asset.nodes[node].name);
+        if (joint.name.empty()) {
+            joint.name = std::format("joint_{}", k);
+        }
+        while (std::find(used.begin(), used.end(), joint.name) != used.end()) {
+            joint.name += std::format("#{}", k);
+        }
+        used.push_back(joint.name);
+        int64_t jointParent = -1; // the nearest joint ancestor
+        for (int64_t n = parentOf[node]; n >= 0; n = parentOf[static_cast<size_t>(n)]) {
+            if ((*nodeToJoint)[static_cast<size_t>(n)] >= 0) {
+                jointParent = n;
+                break;
+            }
+        }
+        glm::mat4 local = localTransform(asset.nodes[node]);
+        if (jointParent < 0) {
+            local = worldOfParent(node) * local;
+            joint.parent = -1;
+            modelSpace[k] = local;
+        } else {
+            joint.parent = (*nodeToJoint)[static_cast<size_t>(jointParent)];
+            // nodes between the two joints (rare) fold into this joint's local transform
+            glm::mat4 between(1.0f);
+            std::vector<size_t> chain;
+            for (int64_t n = parentOf[node]; n != jointParent; n = parentOf[static_cast<size_t>(n)]) {
+                chain.push_back(static_cast<size_t>(n));
+            }
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                between = between * localTransform(asset.nodes[*it]);
+            }
+            local = between * local;
+            modelSpace[k] = modelSpace[static_cast<size_t>(joint.parent)] * local;
+        }
+        const Trs trs = decompose(local);
+        std::copy_n(&trs.t[0], 3, joint.translation);
+        joint.rotation[0] = trs.r.x;
+        joint.rotation[1] = trs.r.y;
+        joint.rotation[2] = trs.r.z;
+        joint.rotation[3] = trs.r.w;
+        std::copy_n(&trs.s[0], 3, joint.scale);
+        model->joints.push_back(std::move(joint));
+    }
+
+    // The runtime derives the inverse bind matrices from the pose above; say so when the file's own matrices disagree.
+    if (skin.inverseBindMatrices.has_value()) {
+        const fg::Accessor &accessor = asset.accessors[*skin.inverseBindMatrices];
+        if (accessor.count == skin.joints.size()) {
+            float worst = 0.0f;
+            fg::iterateAccessorWithIndex<fg::math::fmat4x4>(asset, accessor, [&](fg::math::fmat4x4 m, size_t slot) {
+                glm::mat4 file;
+                for (int c = 0; c < 4; ++c) {
+                    for (int r = 0; r < 4; ++r) {
+                        file[c][r] = m[c][r];
+                    }
+                }
+                const glm::mat4 derived = glm::inverse(modelSpace[(*jointRemap)[slot]]);
+                for (int c = 0; c < 4; ++c) {
+                    for (int r = 0; r < 4; ++r) {
+                        worst = std::max(worst, std::abs(file[c][r] - derived[c][r]));
+                    }
+                }
+            });
+            if (worst > 1e-3f) {
+                STOK_LOG_WARN(Cooker,
+                              "{}: the skin's inverse bind matrices differ from its joint node pose by {:.4f}; the node pose is used",
+                              sourcePath, worst);
+            }
+        }
+    }
+    return true;
+}
+
+// Reads a sampler's input times and output values; CubicSpline outputs keep the spline vertex of each key, Step is treated as linear.
+bool readSampler(const fg::Asset &asset, const fg::AnimationSampler &sampler, size_t components, std::string_view where,
+                 std::vector<float> *times, std::vector<float> *values, std::string *error) {
+    const fg::Accessor &input = asset.accessors[sampler.inputAccessor];
+    const fg::Accessor &output = asset.accessors[sampler.outputAccessor];
+    const bool cubic = sampler.interpolation == fg::AnimationInterpolation::CubicSpline;
+    if (sampler.interpolation == fg::AnimationInterpolation::Step) {
+        STOK_LOG_WARN(Cooker, "{}: step interpolation is played as linear", where);
+    } else if (cubic) {
+        STOK_LOG_WARN(Cooker, "{}: cubic spline tangents are dropped; the keys are played as linear", where);
+    }
+    if (input.count == 0 || output.count != input.count * (cubic ? 3 : 1)) {
+        return fail(error, std::format("{}: {} key times but {} values", where, input.count, output.count));
+    }
+    times->resize(input.count);
+    fg::iterateAccessorWithIndex<float>(asset, input, [&](float v, size_t i) { (*times)[i] = v; });
+    values->resize(input.count * components);
+    const auto store = [&](const auto &v, size_t i) {
+        const size_t key = cubic ? i / 3 : i;
+        if (cubic && i % 3 != 1) {
+            return;
+        }
+        for (size_t c = 0; c < components; ++c) {
+            (*values)[key * components + c] = v[c];
+        }
+    };
+    if (components == 3) {
+        fg::iterateAccessorWithIndex<fg::math::fvec3>(asset, output, [&](fg::math::fvec3 v, size_t i) { store(v, i); });
+    } else {
+        fg::iterateAccessorWithIndex<fg::math::fvec4>(asset, output, [&](fg::math::fvec4 v, size_t i) { store(v, i); });
+    }
+    return true;
+}
+
+bool buildClips(const fg::Asset &asset, std::string_view sourcePath, const std::vector<int32_t> &nodeToJoint, ModelData *model,
+                std::string *error) {
+    std::vector<std::string> usedNames;
+    for (size_t a = 0; a < asset.animations.size(); ++a) {
+        const fg::Animation &animation = asset.animations[a];
+        ModelClip clip;
+        clip.name = std::string(animation.name);
+        if (clip.name.empty()) {
+            clip.name = std::format("animation_{}", a);
+        }
+        while (std::find(usedNames.begin(), usedNames.end(), clip.name) != usedNames.end()) {
+            clip.name += std::format("#{}", a);
+        }
+        std::vector<int32_t> trackOfJoint(model->joints.size(), -1);
+        size_t ignored = 0;
+        for (size_t c = 0; c < animation.channels.size(); ++c) {
+            const fg::AnimationChannel &channel = animation.channels[c];
+            const std::string where = std::format("{}: animation \"{}\" channel {}", sourcePath, clip.name, c);
+            if (!channel.nodeIndex.has_value() || *channel.nodeIndex >= nodeToJoint.size() || nodeToJoint[*channel.nodeIndex] < 0 ||
+                channel.path == fg::AnimationPath::Weights) {
+                ++ignored;
+                continue;
+            }
+            if (channel.samplerIndex >= animation.samplers.size()) {
+                return fail(error, where + " refers to a missing sampler");
+            }
+            const int32_t joint = nodeToJoint[*channel.nodeIndex];
+            if (trackOfJoint[static_cast<size_t>(joint)] < 0) {
+                trackOfJoint[static_cast<size_t>(joint)] = static_cast<int32_t>(clip.tracks.size());
+                clip.tracks.emplace_back();
+                clip.tracks.back().joint = static_cast<uint32_t>(joint);
+            }
+            ModelClipTrack &track = clip.tracks[static_cast<size_t>(trackOfJoint[static_cast<size_t>(joint)])];
+            std::vector<float> *times = nullptr, *values = nullptr;
+            size_t components = 3;
+            switch (channel.path) {
+            case fg::AnimationPath::Translation:
+                times = &track.translationTimes, values = &track.translations;
+                break;
+            case fg::AnimationPath::Rotation:
+                times = &track.rotationTimes, values = &track.rotations;
+                components = 4;
+                break;
+            default:
+                times = &track.scaleTimes, values = &track.scales;
+                break;
+            }
+            if (!times->empty()) {
+                return fail(error, where + " animates the same property of a joint twice");
+            }
+            if (!readSampler(asset, animation.samplers[channel.samplerIndex], components, where, times, values, error)) {
+                return false;
+            }
+            for (size_t k = 0; k < times->size(); ++k) {
+                if (!std::isfinite((*times)[k]) || (*times)[k] < 0.0f || (k > 0 && (*times)[k] <= (*times)[k - 1])) {
+                    return fail(error, where + " has key times that are negative, not finite or not strictly increasing");
+                }
+                clip.duration = std::max(clip.duration, (*times)[k]);
+            }
+        }
+        if (ignored > 0) {
+            STOK_LOG_WARN(Cooker, "{}: animation \"{}\": {} channels target nodes outside the skin or morph weights and are ignored", sourcePath,
+                          clip.name, ignored);
+        }
+        if (clip.tracks.empty() || !(clip.duration > 0.0f)) {
+            STOK_LOG_WARN(Cooker, "{}: animation \"{}\" has no joint keys or lasts 0 seconds and is skipped", sourcePath, clip.name);
+            continue;
+        }
+        usedNames.push_back(clip.name);
+        model->clips.push_back(std::move(clip));
+    }
+    return true;
+}
+
 } // namespace
 
 bool ModelImportSettings::parse(std::string_view settingsJson, ModelImportSettings *out, std::string *error) {
@@ -573,6 +903,22 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
     model.lodCount = static_cast<uint32_t>(1 + settings.lodRatios.size());
     std::vector<size_t> meshFirstSubmesh;
 
+    // Skin 0 (Task 7.8b): the skeleton first, because the primitives' JOINTS_0 refer to it.
+    std::vector<uint16_t> jointRemap;
+    std::vector<int32_t> nodeToJoint;
+    std::vector<bool> meshIsSkinned(asset.meshes.size(), false);
+    if (!asset.skins.empty()) {
+        if (!buildSkeleton(asset, sourcePath, &model, &jointRemap, &nodeToJoint, error)) {
+            return false;
+        }
+        for (const fg::Node &node : asset.nodes) {
+            if (node.skinIndex.has_value() && *node.skinIndex == 0 && node.meshIndex.has_value() && *node.meshIndex < meshIsSkinned.size()) {
+                meshIsSkinned[*node.meshIndex] = true;
+            }
+        }
+    }
+    const std::vector<uint16_t> noJoints;
+
     for (size_t m = 0; m < asset.meshes.size(); ++m) {
         ModelMesh mesh{};
         mesh.firstSubmesh = static_cast<uint32_t>(model.submeshes.size());
@@ -584,7 +930,7 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
                 continue;
             }
             Primitive primitive;
-            if (!readPrimitive(asset, primitives[pi], m, pi, &primitive, error)) {
+            if (!readPrimitive(asset, primitives[pi], m, pi, meshIsSkinned[m] ? jointRemap : noJoints, &primitive, error)) {
                 return false;
             }
             if (primitive.indices.empty()) {
@@ -602,6 +948,12 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
             submesh.flags = (primitive.hasTangents ? SUBMESH_HAS_TANGENTS : 0u) | (primitive.generatedTangents ? SUBMESH_TANGENTS_GENERATED : 0u);
             submesh.bounds = computeBounds(primitive.vertices);
             model.vertices.insert(model.vertices.end(), primitive.vertices.begin(), primitive.vertices.end());
+            if (model.skinned()) {
+                if (primitive.skin.empty()) {
+                    primitive.skin.assign(primitive.vertices.size(), ModelSkinVertex{}); // zero weights: not driven by the skin
+                }
+                model.skin.insert(model.skin.end(), primitive.skin.begin(), primitive.skin.end());
+            }
             for (size_t li = 0; li < levels.size(); ++li) {
                 const Level &level = levels[li];
                 ModelLod lod{};
@@ -675,7 +1027,9 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
             }
             if (model.meshes[*node.meshIndex].submeshCount > 0) {
                 ModelInstance instance{};
-                std::memcpy(instance.world, &world[0][0], sizeof(instance.world));
+                // glTF: the node transform of a skinned mesh is ignored, the joints place it
+                const glm::mat4 placed = node.skinIndex.has_value() && *node.skinIndex == 0 && model.skinned() ? glm::mat4(1.0f) : world;
+                std::memcpy(instance.world, &placed[0][0], sizeof(instance.world));
                 instance.meshIndex = static_cast<uint32_t>(*node.meshIndex);
                 model.instances.push_back(instance);
             }
@@ -688,6 +1042,13 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
         return fail(error, "no node of the scene uses a mesh");
     }
 
+    if (model.skinned() && !buildClips(asset, sourcePath, nodeToJoint, &model, error)) {
+        return false;
+    }
+    if (!asset.animations.empty() && !model.skinned()) {
+        STOK_LOG_WARN(Cooker, "{}: {} animations but no skin; they are ignored", sourcePath, asset.animations.size());
+    }
+
     if (materials != nullptr && !convertMaterials(vfs, sourcePath, asset, modelGuid, materials, error)) {
         return false;
     }
@@ -697,9 +1058,9 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
     localStats.instances = static_cast<int64_t>(model.instances.size());
     localStats.vertices = static_cast<int64_t>(model.vertices.size());
     localStats.importMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    STOK_LOG_INFO(Cooker, "imported {}: {} meshes, {} submeshes, {} instances, {} vertices, {} triangles ({:.1f} ms)", sourcePath,
-                  localStats.meshes, localStats.submeshes, localStats.instances, localStats.vertices, model.triangleCount(0),
-                  localStats.importMs);
+    STOK_LOG_INFO(Cooker, "imported {}: {} meshes, {} submeshes, {} instances, {} vertices, {} triangles, {} joints, {} clips ({:.1f} ms)",
+                  sourcePath, localStats.meshes, localStats.submeshes, localStats.instances, localStats.vertices, model.triangleCount(0),
+                  model.joints.size(), model.clips.size(), localStats.importMs);
     if (stats != nullptr) {
         *stats = localStats;
     }

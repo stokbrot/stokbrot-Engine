@@ -71,6 +71,7 @@ add_library(stok_engine STATIC
     src/render/test_scene.cpp
     src/render/ui_input.cpp
     src/render/ui_theme.cpp
+    src/runtime/model_animation.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/serialization.cpp
