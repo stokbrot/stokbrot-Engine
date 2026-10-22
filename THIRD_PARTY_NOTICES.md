@@ -28,6 +28,7 @@ Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`
 | Content | Source | License | Used by |
 |---|---|---|---|
 | Sponza (Crytek Sponza by Frank Meinl, glTF conversion) | [KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) `Models/Sponza`, commit 15cd02d304e54cb42a4db4eefe719f76190f4b68, fetched by `tools/fetch_test_assets.py` into the git-ignored `test_assets/external/` | CC BY 3.0 (credit: Frank Meinl, Crytek; glTF conversion by Khronos / Morgan McGuire) | ctest `golden_sponza` (Task 3.8); the golden images in `tests/golden/sponza_*` are renderings of it |
+| NormalTangentTest (mesh and textures by Ed Mackey, Analytical Graphics, Inc.) | [KhronosGroup/glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) `Models/NormalTangentTest`, commit 15cd02d304e54cb42a4db4eefe719f76190f4b68, fetched by `tools/fetch_test_assets.py` into the git-ignored `test_assets/external/` | CC BY 4.0 as stated in the glTF file (the Khronos README says CC0; the stricter one is honoured; credit: Ed Mackey, Analytical Graphics, Inc.) | ctest `golden_normal_tangent` (Task 5.2); the golden image `tests/golden/normal_tangent_*` is a rendering of it |
 
 ## Tools (not redistributed)
 

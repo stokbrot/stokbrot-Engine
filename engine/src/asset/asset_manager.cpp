@@ -109,6 +109,7 @@ struct AssetCore {
     std::map<Key, std::shared_ptr<AssetEntry>> entries; // only assets with at least one handle
     uint64_t generation = 1;                             // bumped whenever an asset changes state
     TextureHandle checker;
+    MaterialHandle checkerMaterial; // base colour: the checker
     MeshHandle cube;
     std::vector<MeshDraw> fallbackDraws;
     AssetManagerStats stats;
@@ -134,6 +135,11 @@ struct AssetCore {
     void fail(AssetEntry &entry, std::string message);
     void unload(AssetEntry &entry);
     void destroyPayload(AssetEntry &entry);
+    // Task 5.1: the renderer material of a Material asset follows its textures: the ones that are Ready are in it, the others read as none.
+    void refreshMaterialTextures(AssetEntry &entry);
+    MaterialDesc describeMaterial(const AssetEntry &entry) const;
+    void syncMaterial(AssetEntry &entry); // updates the renderer material if a texture changed state since the last sync
+    void syncMaterials();
     void shutdown();
     AssetTypeStats &typeStats(AssetType type);
 };
@@ -158,7 +164,10 @@ struct AssetEntry {
 
     TextureHandle texture;           // Texture
     MaterialData material;           // Material
-    TextureRef baseColor;            //   its base colour texture (kept loaded)
+    TextureRef textures[MATERIAL_TEXTURE_COUNT]; //   its textures (kept loaded)
+    MaterialHandle gpuMaterial;      //   the renderer material (null until Ready)
+    MaterialDesc gpuDesc;            //   what gpuMaterial holds
+    uint64_t materialGeneration = 0; //   core->generation at the last sync
     UploadedModel model;             // Model: the mesh and the draws with debug colours
     std::map<uint32_t, MaterialRef> materials; //   the material of every slot the draws use
     std::vector<MeshDraw> draws;     //   model.draws with the materials applied as far as they are Ready
@@ -243,8 +252,10 @@ void AssetCore::reloadTree(const std::shared_ptr<AssetEntry> &entry, std::set<As
     for (auto &[slot, material] : entry->materials) {
         reloadTree(material.entry_, visited);
     }
-    if (entry->baseColor.valid()) {
-        reloadTree(entry->baseColor.entry_, visited);
+    for (TextureRef &texture : entry->textures) {
+        if (texture.valid()) {
+            reloadTree(texture.entry_, visited);
+        }
     }
 }
 
@@ -253,6 +264,7 @@ void AssetCore::finalizeReload(AssetEntry &entry) {
     const auto started = std::chrono::steady_clock::now();
     std::string error = std::move(entry.decodeError);
     bool replaced = false;
+    bool texturesChanged = false;
     switch (entry.type) {
     case AssetType::Texture:
         if (entry.decodedTexture) {
@@ -262,18 +274,15 @@ void AssetCore::finalizeReload(AssetEntry &entry) {
                 entry.texture = fresh;
                 entry.gpuBytes = static_cast<int64_t>(entry.decodedTexture->pixels.size());
                 replaced = true;
+                texturesChanged = true;
             }
         }
         break;
     case AssetType::Material:
         if (error.empty()) {
             entry.material = entry.decodedMaterial;
-            const Guid textureGuid = entry.material.textures[static_cast<size_t>(MaterialTexture::BaseColor)];
-            if (textureGuid.isNull()) {
-                entry.baseColor.reset();
-            } else if (!entry.baseColor.valid() || !(entry.baseColor.guid() == textureGuid)) {
-                entry.baseColor = TextureRef(acquire(AssetType::Texture, textureGuid));
-            }
+            refreshMaterialTextures(entry);
+            entry.materialGeneration = 0; // synced below, once the generation has moved on
             replaced = true;
         }
         break;
@@ -281,7 +290,7 @@ void AssetCore::finalizeReload(AssetEntry &entry) {
         if (entry.decodedModel) {
             UploadedModel fresh;
             if (uploadModel(*renderer, *entry.decodedModel, "asset.model." + entry.guid.toString(), &fresh, &error)) {
-                renderer->destroyMesh(entry.model.mesh);
+                destroyModel(*renderer, entry.model); // the mesh and the debug materials of the old version
                 entry.model = std::move(fresh);
                 entry.gpuBytes = static_cast<int64_t>(entry.decodedModel->vertices.size() * sizeof(ModelVertex) +
                                                       entry.decodedModel->indices.size() * sizeof(uint32_t));
@@ -300,6 +309,12 @@ void AssetCore::finalizeReload(AssetEntry &entry) {
     entry.decodedMaterial = {};
     entry.reloading = false;
     ++generation;
+    if (entry.type == AssetType::Material && replaced) {
+        syncMaterial(entry);
+    }
+    if (texturesChanged) {
+        syncMaterials(); // the old texture's slot must not stay in a material another frame could draw with
+    }
     const char *kind = entry.type == AssetType::Texture ? "texture" : entry.type == AssetType::Material ? "material" : "model";
     if (replaced) {
         ++stats.reloadedTotal;
@@ -357,10 +372,10 @@ void AssetCore::finalize(AssetEntry &entry) {
     case AssetType::Material:
         if (error.empty()) {
             entry.material = entry.decodedMaterial;
-            const Guid textureGuid = entry.material.textures[static_cast<size_t>(MaterialTexture::BaseColor)];
-            if (!textureGuid.isNull()) {
-                entry.baseColor = TextureRef(acquire(AssetType::Texture, textureGuid)); // a texture that fails leaves the material without it
-            }
+            refreshMaterialTextures(entry); // a texture that fails leaves the material without it
+            entry.gpuDesc = describeMaterial(entry);
+            entry.gpuMaterial = renderer->createMaterial(entry.gpuDesc, "asset.material." + entry.guid.toString(), &error);
+            entry.materialGeneration = generation;
         }
         break;
     case AssetType::Model:
@@ -438,18 +453,66 @@ void AssetCore::update(bool ignoreBudget) {
         complete(*keep);
     }
     stats.lastUpdateUploadedBytes = spent;
+    syncMaterials();
+}
+
+void AssetCore::refreshMaterialTextures(AssetEntry &entry) {
+    for (size_t i = 0; i < MATERIAL_TEXTURE_COUNT; ++i) {
+        const Guid textureGuid = entry.material.textures[i];
+        if (textureGuid.isNull()) {
+            entry.textures[i].reset();
+        } else if (!entry.textures[i].valid() || !(entry.textures[i].guid() == textureGuid)) {
+            entry.textures[i] = TextureRef(acquire(AssetType::Texture, textureGuid));
+        }
+    }
+}
+
+MaterialDesc AssetCore::describeMaterial(const AssetEntry &entry) const {
+    TextureHandle handles[MATERIAL_TEXTURE_COUNT];
+    for (size_t i = 0; i < MATERIAL_TEXTURE_COUNT; ++i) {
+        if (entry.textures[i].valid() && entry.textures[i].ready()) {
+            handles[i] = entry.textures[i].entry_->texture;
+        }
+    }
+    return makeMaterialDesc(entry.material, handles);
+}
+
+void AssetCore::syncMaterial(AssetEntry &entry) {
+    if (renderer == nullptr || entry.type != AssetType::Material || entry.state != AssetState::Ready || entry.materialGeneration == generation) {
+        return;
+    }
+    entry.materialGeneration = generation;
+    const MaterialDesc desc = describeMaterial(entry);
+    std::string error;
+    if (entry.gpuMaterial.isNull()) {
+        entry.gpuMaterial = renderer->createMaterial(desc, "asset.material." + entry.guid.toString(), &error);
+    } else if (!(desc == entry.gpuDesc) && !renderer->updateMaterial(entry.gpuMaterial, desc, &error)) {
+        STOK_LOG_WARN(Asset, "material {} keeps its old version: {}", entry.guid.toString(), error);
+        return;
+    }
+    entry.gpuDesc = desc;
+}
+
+void AssetCore::syncMaterials() {
+    for (auto &[key, entry] : entries) {
+        syncMaterial(*entry);
+    }
 }
 
 void AssetCore::destroyPayload(AssetEntry &entry) {
     if (renderer != nullptr) {
+        renderer->destroyMaterial(entry.gpuMaterial); // before the textures it uses
         renderer->destroyTexture(entry.texture);
-        renderer->destroyMesh(entry.model.mesh);
+        destroyModel(*renderer, entry.model);
     }
+    entry.gpuMaterial = {};
     entry.texture = {};
     entry.model = {};
     entry.gpuBytes = 0;
     entry.draws.clear();
-    entry.baseColor.reset();
+    for (TextureRef &texture : entry.textures) {
+        texture.reset();
+    }
     entry.materials.clear(); // releases the dependencies, which may unload them
 }
 
@@ -476,9 +539,11 @@ void AssetCore::shutdown() {
         entry->error = "asset manager shut down";
     }
     if (renderer != nullptr) {
+        renderer->destroyMaterial(checkerMaterial);
         renderer->destroyTexture(checker);
         renderer->destroyMesh(cube);
     }
+    checkerMaterial = {};
     checker = {};
     cube = {};
     fallbackDraws.clear();
@@ -561,10 +626,19 @@ const MaterialData &MaterialRef::data() const {
 }
 
 TextureHandle MaterialRef::baseColor() const {
-    if (!entry_ || entry_->state != AssetState::Ready || !entry_->baseColor.ready()) {
+    const TextureRef &texture = entry_ ? entry_->textures[static_cast<size_t>(MaterialTexture::BaseColor)] : TextureRef();
+    if (!entry_ || entry_->state != AssetState::Ready || !texture.ready()) {
         return {};
     }
-    return entry_->baseColor.gpu();
+    return texture.gpu();
+}
+
+MaterialHandle MaterialRef::gpu() const {
+    if (!entry_ || entry_->core == nullptr || entry_->state != AssetState::Ready) {
+        return {};
+    }
+    entry_->core->syncMaterial(*entry_);
+    return entry_->gpuMaterial;
 }
 
 const std::vector<MeshDraw> &ModelRef::draws() const {
@@ -582,12 +656,9 @@ const std::vector<MeshDraw> &ModelRef::draws() const {
             if (found == entry.materials.end() || !found->second.ready()) {
                 continue;
             }
-            const MaterialData &material = found->second.data();
-            MeshDraw &draw = entry.draws[i];
-            std::copy(material.baseColorFactor, material.baseColorFactor + 4, draw.baseColor);
-            draw.texture = found->second.baseColor();
-            draw.alphaCutoff = material.alphaMode == AlphaMode::Mask ? std::max(material.alphaCutoff, 1.0f / 255.0f) : 0.0f;
-            draw.doubleSided = material.doubleSided;
+            if (const MaterialHandle material = found->second.gpu(); !material.isNull()) {
+                entry.draws[i].material = material;
+            }
         }
         entry.drawsGeneration = entry.core->generation;
     }
@@ -632,9 +703,12 @@ AssetManager::AssetManager(Renderer &renderer, Vfs &vfs, const AssetManagerConfi
     std::string error;
     core_->checker = renderer.createTexture(checkerTexture(), "asset.fallback.checker", &error);
     core_->cube = renderer.createMesh(cubeMesh(), "asset.fallback.cube", &error);
+    MaterialDesc checkerDesc;
+    checkerDesc.textures[static_cast<size_t>(MaterialTexture::BaseColor)] = core_->checker;
+    core_->checkerMaterial = renderer.createMaterial(checkerDesc, "asset.fallback.checker", &error);
     MeshDraw draw;
     draw.mesh = core_->cube;
-    draw.texture = core_->checker;
+    draw.material = core_->checkerMaterial;
     core_->fallbackDraws.push_back(draw);
 }
 

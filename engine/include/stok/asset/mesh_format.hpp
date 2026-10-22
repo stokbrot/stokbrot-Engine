@@ -11,8 +11,8 @@ namespace stok {
 //   position  object space, metres
 //   normal    unit length; generated (area-weighted) when the source has none
 //   uv        glTF convention (origin top left), 0 when the source has none
-//   tangent   xyz + handedness w; all zero when the source has no tangents (the submesh flag says so;
-//             generating tangents is Phase 5)
+//   tangent   xyz + handedness w; from the source, or (Task 5.2) generated from the UVs by the importer (submesh flags say which);
+//             all zero when there are neither tangents nor UVs
 struct ModelVertex {
     float position[3];
     float normal[3];

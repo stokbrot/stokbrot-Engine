@@ -95,6 +95,10 @@ class STOK_API MaterialRef : public AssetRef {
     const MaterialData &data() const;
     // The base colour texture once the material and that texture are Ready (the material keeps its textures loaded); null otherwise.
     TextureHandle baseColor() const;
+    // Task 5.1: the renderer material once this asset is Ready (null before and after Failed). It follows the textures: one that is not
+    // Ready yet reads as none (white, or a flat normal), and the material is updated in place when it arrives, so the handle stays valid
+    // (until the next hot reload or unload of this asset) and a draw that holds it never needs to be rebuilt.
+    MaterialHandle gpu() const;
 
   private:
     using AssetRef::AssetRef;
@@ -105,8 +109,8 @@ class STOK_API MaterialRef : public AssetRef {
 class STOK_API ModelRef : public AssetRef {
   public:
     ModelRef() = default;
-    // The draws of the model with the base colour, texture, alpha mask and double-sidedness of its materials as far as they are Ready
-    // (the other draws keep the debug colour of their slot). While the model is not Ready and when it Failed: one draw of a grey cube.
+    // The draws of the model with the renderer material of each slot as far as the material asset is Ready (the other draws keep the debug
+    // colour of their slot). While the model is not Ready and when it Failed: one draw of a cube with the checker texture.
     // The reference stays valid until the next call after any asset changed state.
     const std::vector<MeshDraw> &draws() const;
 

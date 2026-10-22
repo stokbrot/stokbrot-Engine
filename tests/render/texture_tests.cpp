@@ -27,6 +27,11 @@
 namespace {
 
 using namespace stok;
+// The renderer uploads two 1x1 fallback textures (white, flat normal) when it is created (Task 5.1).
+constexpr uint64_t FALLBACK_UPLOADS = 2;
+constexpr uint64_t FALLBACK_BYTES = 8;
+constexpr uint64_t FALLBACK_TEXTURES = 2;
+
 namespace fs = std::filesystem;
 
 struct CleanRun {
@@ -140,7 +145,7 @@ TEST_CASE("Texture: createTexture refuses bad input and counts live textures") {
     const TextureHandle texture = renderer.createTexture(data, "checker", &error);
     REQUIRE_MESSAGE(!texture.isNull(), error);
     CHECK(renderer.textureCount() == 1);
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Texture)] == 1);
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Texture)] == 1 + FALLBACK_TEXTURES);
     // 16x16 with 5 levels: 16*16 + 8*8 + 4*4 + 2*2 + 1 = 341 texels of 4 bytes
     CHECK(scene.device->memoryStats().bytes[static_cast<int>(GpuMemoryTag::Texture)] >= 341 * 4);
 
@@ -151,7 +156,7 @@ TEST_CASE("Texture: createTexture refuses bad input and counts live textures") {
     for (int i = 0; i < 3; ++i) { // the deletion queue frees the image once the frames in flight are done
         renderer.renderFrame({}, false);
     }
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Texture)] == 0);
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Texture)] == FALLBACK_TEXTURES);
 }
 
 TEST_CASE("Texture: sRGB textures are decoded and data textures are not") {
@@ -282,14 +287,17 @@ TEST_CASE("HDR: values above 1.0 survive in the scene target until the blit clam
     const MeshHandle mesh = scene.renderer->createMesh(makeColorCube(), "bright_cube", &error);
     REQUIRE_MESSAGE(!mesh.isNull(), error);
 
+    MaterialDesc brightMaterial;
+    brightMaterial.baseColor[0] = 4.0f; // the colour is a factor
+    brightMaterial.baseColor[1] = 2.0f;
+    brightMaterial.baseColor[2] = 0.25f;
     MeshDraw draw;
     draw.mesh = mesh;
-    draw.baseColor[0] = 4.0f; // the colour is a factor now
-    draw.baseColor[1] = 2.0f;
-    draw.baseColor[2] = 0.25f;
+    draw.material = scene.renderer->createMaterial(brightMaterial, "bright", &error);
+    REQUIRE_MESSAGE(!draw.material.isNull(), error);
     const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::memcpy(draw.model, identity, sizeof(identity));
-    RenderView view{.clearColor = {0.0f, 0.0f, 8.0f, 1.0f}}; // the clear colour is HDR too: blue 8.0
+    RenderView view{.clearColor = {0.0f, 0.0f, 8.0f, 1.0f}, .debugView = DebugView::BaseColor}; // the clear colour is HDR too: blue 8.0
     makeTestCubeViewProjection(1.0f, view.list.camera.viewProjection);
     view.list.draws = std::span<const MeshDraw>(&draw, 1);
     scene.renderer->renderFrame(view, true);

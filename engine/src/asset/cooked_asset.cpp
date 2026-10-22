@@ -62,8 +62,8 @@ uint16_t cookedTypeVersion(AssetType) {
     return 1;
 }
 
-uint16_t cookedImporterVersion(AssetType) {
-    return 1;
+uint16_t cookedImporterVersion(AssetType type) {
+    return type == AssetType::Model ? 2 : 1; // 2: the model importer generates missing tangents (Task 5.2)
 }
 
 std::string cookedPath(Guid guid) {

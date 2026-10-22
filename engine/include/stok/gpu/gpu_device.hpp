@@ -25,6 +25,9 @@ class Window;
 struct GpuDeviceConfig {
     std::string appName = "Stokbrot";
     bool validation = true; // enable VK_LAYER_KHRONOS_validation if it is installed (a warning if not)
+    // Task 5.4b: also enable the layer's synchronization validation (missing barriers show up as validation errors). Slower; the environment
+    // variable STOK_SYNC_VALIDATION=1 turns it on for every device, which is how the test suite is run with it (cvar gpu.sync_validation).
+    bool syncValidation = false;
     // With a window the device also creates a Vulkan surface and a swapchain for it (the window must have been created with
     // WindowConfig::vulkan), picks a GPU that can present to it, and the Renderer presents into it. nullptr = no presentation.
     // The window must outlive the device.
@@ -39,6 +42,7 @@ struct GpuDeviceInfo {
     std::string apiVersion; // "1.4.341": what the device supports (the engine uses 1.3)
     std::string driver;     // "NVIDIA 610.88"
     bool validation = false; // the validation layer is really active
+    bool syncValidation = false; // ... with synchronization validation
 };
 
 enum class GpuPresentMode { Fifo, FifoRelaxed, Mailbox, Immediate }; // vsync, vsync unless late, triple buffer, no sync
@@ -135,7 +139,7 @@ class STOK_API GpuDevice {
     // Debug label and GPU timing around a group of commands in the open frame (Task 2.12a). The label shows up in RenderDoc and
     // in validation messages (when validation is on); the time is the GPU time between the start and the end of the pass. Passes
     // do not nest, at most MAX_PASSES per frame (more are labelled but not timed), names are lowercase words ("scene", "blit").
-    static constexpr uint32_t MAX_PASSES = 8;
+    static constexpr uint32_t MAX_PASSES = 32; // Task 5.1: raised from 8 so every pass of Phase 5 is timed
     void beginPass(const char *name);
     void endPass();
     // The timings of every pass name seen so far, in the order they were first used. Only frames the GPU has finished count, so

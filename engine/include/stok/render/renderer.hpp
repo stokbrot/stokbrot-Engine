@@ -39,6 +39,8 @@ struct RendererConfig {
     // Task 2.12b: creates a Dear ImGui context (themed, stok/render/ui_theme.hpp) and draws RenderView::ui on top of every frame,
     // after the blit, in the 8-bit target. Needs vfs. The ImGui context is the current one while RenderView::ui runs.
     bool ui = false;
+    // Task 5.5: texels per side of one cascade of the sun's shadow map (a 4-layer D32 array, 64 MiB at 2048); 256..8192.
+    uint32_t shadowMapSize = 2048;
 };
 
 // A mesh for the renderer (Task 2.7, vertex format since Task 3.3b): the engine vertex of stok/asset/mesh_format.hpp (ModelVertex, the
@@ -85,25 +87,47 @@ enum DrawFlags : uint32_t {
     DRAW_CASTS_SHADOW = 1u << 3,
 };
 
-// One draw of (a range of) a mesh, unlit (Task 3.3b): colour = baseColor * texture (when there is one). A cooked model is one mesh
-// with a draw per submesh and instance.
+// Task 5.1: the textures of a material, in the order of the GPU material (asset/material_asset.hpp has the same order).
+enum class MaterialTextureSlot : uint32_t { BaseColor = 0, Normal, MetallicRoughness, Occlusion, Emissive, Count_ };
+inline constexpr size_t MATERIAL_TEXTURE_SLOTS = static_cast<size_t>(MaterialTextureSlot::Count_);
+
+// The three kinds of surface the renderer tells apart. Blend (Task 5.2) is alpha blended after all opaque and masked draws, back to front, and
+// does not write depth; in the unlit debug views (base_color, normals) it still draws like Opaque.
+enum class MaterialAlphaMode : uint8_t { Opaque, Mask, Blend };
+
+// A material for the renderer (Task 5.1): the factors and textures of the glTF metallic-roughness model. Created with
+// Renderer::createMaterial, referenced by MeshDraw::material. Colours are linear. A null texture handle means "none": the renderer
+// reads a 1x1 fallback instead (white, or a flat normal for the normal map), so the factor alone decides.
+struct MaterialDesc {
+    float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float emissive[3] = {0.0f, 0.0f, 0.0f}; // emissive factor (times the emissive texture)
+    float metallic = 0.0f;
+    float roughness = 0.5f;
+    MaterialAlphaMode alphaMode = MaterialAlphaMode::Opaque;
+    float alphaCutoff = 0.5f; // 0..1, Mask only; quantised to 1/255 on the GPU
+    bool doubleSided = false; // both faces are drawn (the default culls back faces)
+    // Colour textures (base colour, emissive) are Rgba8Srgb, data textures (normal, metallic-roughness, occlusion) Rgba8Unorm (CONVENTIONS).
+    TextureHandle textures[MATERIAL_TEXTURE_SLOTS];
+
+    friend bool operator==(const MaterialDesc &, const MaterialDesc &) = default;
+};
+struct MaterialTag;
+using MaterialHandle = Handle<MaterialTag>; // null/stale handles are harmless: destroyMaterial returns false
+
+// One draw of (a range of) a mesh (Task 3.3b). A cooked model is one mesh with a draw per submesh and instance. What the surface looks
+// like comes from `material` (Task 5.1); until the lighting of Task 5.2 the colour is baseColor * the base colour texture.
 struct MeshDraw {
     MeshHandle mesh;
     float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; // column-major, object -> world
-    float baseColor[4] = {1.0f, 1.0f, 1.0f, 1.0f};                       // linear factor
-    TextureHandle texture;                                                // null = untextured; sampled with the Trilinear sampler
-    uint32_t firstIndex = 0;                                              // the range drawn: indexCount 0 = from firstIndex to the end
+    MaterialHandle material; // null = the renderer's default material (white, opaque, single sided)
+    uint32_t firstIndex = 0; // the range drawn: indexCount 0 = from firstIndex to the end
     uint32_t indexCount = 0;
     int32_t vertexOffset = 0; // added to every index (a submesh of a shared vertex array)
     // Test aid: multiplies the colour by one that depends on the face normal (+X red, -X cyan, +Y green, -Y magenta, +Z blue,
     // -Z yellow, from the object-space normal), so the flat-coloured test cube needs no vertex colours.
     bool axisColors = false;
-    // Material state (Task 3.5). alphaCutoff > 0 discards fragments whose alpha (baseColor.a times the texture's alpha) is below it
-    // (alpha mask; quantised to 1/255); 0 = opaque. doubleSided draws both faces (the default culls back faces).
-    float alphaCutoff = 0.0f;
-    bool doubleSided = false;
     // Task 4.3a: the object -> world matrix at the start of the current fixed tick (the extraction fills it from the transform's
-    // `previous`); nothing reads it before motion vectors (Phase 5). Leave it as the identity when nothing moves.
+    // `previous`); the renderer uploads it with the draw for the motion vectors of Phase 11. Leave it as the identity when nothing moves.
     float previousModel[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
 };
@@ -126,8 +150,9 @@ struct QuadDraw {
     float uvScale[2] = {1.0f, 1.0f};
 };
 
-// Task 3.3b: what the mesh pass shows instead of the base colour.
-enum class DebugView { None, Normals }; // Normals: the world-space normal as colour (n * 0.5 + 0.5)
+// Task 3.3b: what the mesh pass shows. None (Task 5.2): the lit PBR image. Normals: the world-space normal as colour (n * 0.5 + 0.5).
+// BaseColor (Task 5.1): the unlit base colour (factor times texture), what every mesh looked like before lighting (the old goldens).
+enum class DebugView { None, Normals, BaseColor };
 
 // Task 4.3a: the renderer's only picture of the scene. The extraction (runtime module, Task 4.3b) fills it from the world every frame; test
 // scenes and the player's debug model fill it by hand. The renderer never sees entities or components.
@@ -136,27 +161,47 @@ struct RenderCamera {
     // viewProjection * model. previousViewProjection is the one of the previous frame (motion vectors, Phase 5).
     float viewProjection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     float previousViewProjection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float position[3] = {0, 0, 0}; // Task 5.2: the camera in world space (the specular term needs the view direction)
 };
 
 enum class LightType : uint8_t { Directional, Point, Spot };
 
-// Stored and counted (render.lights) but not shaded before Phase 5.
+// Task 5.2: shaded by the lit view (up to MAX_SHADED_LIGHTS per frame; the rest are counted in render.lights.dropped). Physical units:
+// `intensity` is lux for a directional light (illuminance on a surface facing it) and candela for point and spot lights (the radiant
+// intensity is intensity * color, falling off with the square of the distance). The lit colour is multiplied by RenderView::exposure.
 struct RenderLight {
     LightType type = LightType::Point;
     float position[3] = {0, 0, 0};
     float direction[3] = {0, -1, 0}; // directional and spot: the way the light travels
     float color[3] = {1, 1, 1};      // linear
     float intensity = 1.0f;
-    float range = 10.0f;
-    bool castsShadows = false;
+    float range = 10.0f;             // point and spot: smooth cut-off distance in metres, 0 = none
+    float innerConeDegrees = 20.0f;  // spot: full intensity inside this half angle
+    float outerConeDegrees = 30.0f;  // spot: no light outside this half angle
+    bool castsShadows = false;       // Task 5.5: only the first directional light that sets it is shadowed (cascaded shadow maps)
 };
+inline constexpr uint32_t MAX_SHADED_LIGHTS = 256;
 
 struct RenderList {
     RenderCamera camera;
+    // Task 5.2: constant ambient radiance (linear), times the diffuse colour and occlusion; the image-based lighting of Task 5.7 replaces it.
+    float ambient[3] = {0, 0, 0};
     // Meshes drawn after the clear (and the triangle). Depth is tested against a D32 buffer cleared to 0 with GREATER, so the
     // order of the draws does not matter (Task 2.8).
     std::span<const MeshDraw> draws;
     std::span<const RenderLight> lights;
+};
+
+// Task 5.5: the sun's cascaded shadow maps. The first directional light with RenderLight::castsShadows is shadowed; the casters are the draws with
+// DRAW_CASTS_SHADOW or DRAW_SHADOW_ONLY and a material that is not Blend. The lit view only.
+struct ShadowSettings {
+    bool enabled = true;
+    float distance = 120.0f;         // the shadows end this far from the camera (along its view direction)
+    float splitLambda = 0.85f;       // 0 = equal slices, 1 = logarithmic
+    float normalBiasTexels = 1.5f;   // the lit position is moved this many shadow texels along the normal (scaled up at grazing angles)
+    float depthBiasMeters = 0.01f;   // the stored depth is pulled this far towards the light
+    int pcfRadius = 1;               // taps either side of the filter, each a 2x2 hardware comparison: 0 = 2x2, 1 = 3x3 taps, ...
+    bool stabilize = true;           // snap the cascades to the texel grid (off: the edges shimmer when the camera moves)
 };
 
 struct RenderView {
@@ -168,6 +213,16 @@ struct RenderView {
     // Task 4.3a: the camera, the mesh draws and the lights (formerly viewProjection and meshes).
     RenderList list;
     DebugView debugView = DebugView::None;
+    ShadowSettings shadow; // Task 5.5
+    // Task 5.2: linear multiplier on the lit colour (the sun is ~100000 lux, so a physical scene needs a small one); manual EV and auto
+    // exposure replace it in Task 5.8. The unlit views ignore it.
+    float exposure = 1.0f;
+    // Task 5.3: the lit view first draws the opaque and alpha-masked meshes depth-only (pass `depth_prepass`), then shades only the visible
+    // fragment of each pixel (depth test EQUAL, no depth write). The image is identical either way; with it off the lit pass draws as before.
+    bool depthPrepass = true;
+    // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame
+    // slot is reused). Costs an atomic per fragment, so it is off by default.
+    bool countOverdraw = false;
     // Task 2.9: textured quads, drawn after the meshes with the same camera and the same depth buffer.
     std::span<const QuadDraw> quads;
     // Task 2.12b: called once per frame between ImGui::NewFrame and ImGui::Render when RendererConfig::ui is on; build windows
@@ -200,7 +255,21 @@ class STOK_API Renderer {
     TextureHandle createTexture(const TextureData &data, const std::string &name, std::string *error);
     // The GPU may still draw with it: freed once the frames in flight are done. False for a null or stale handle.
     bool destroyTexture(TextureHandle texture);
-    int64_t textureCount() const; // live textures
+    int64_t textureCount() const; // live textures (the renderer's own fallback textures are not counted)
+
+    // Materials (Task 5.1). A material is a record in a GPU storage buffer, not a GPU object of its own: creating, updating and destroying
+    // one is cheap (no allocation, no waiting), and a draw uses it by handle. Every texture handle in `desc` must be live; a material
+    // must be destroyed or updated before a texture it uses is destroyed (the slot of a destroyed texture is reused after two frames).
+    // Fails with a message for a stale texture handle, a non-finite factor, a cutoff outside 0..1, or a renderer without vfs.
+    MaterialHandle createMaterial(const MaterialDesc &desc, const std::string &name, std::string *error);
+    // Replaces the material in place; every draw that holds the handle shows the new version in the next frame. False (and a message)
+    // for a stale handle or an invalid desc, which leaves the material as it was.
+    bool updateMaterial(MaterialHandle material, const MaterialDesc &desc, std::string *error = nullptr);
+    bool destroyMaterial(MaterialHandle material); // False for a null or stale handle; draws that still hold it are an error
+    // The description a material was last created or updated with; nullptr for a null or stale handle. Valid until the next call that
+    // creates, updates or destroys a material.
+    const MaterialDesc *materialDesc(MaterialHandle material) const;
+    int64_t materialCount() const; // live materials (the built-in default material is not counted)
 
     // Runs one GPU frame (beginFrame ... endFrame) that draws `view` into the target. With `captureForReadback` the target
     // is also copied to the readback buffer, replacing the previous capture. Main thread only.
@@ -220,7 +289,14 @@ class STOK_API Renderer {
 
     // Sets counters render.frames, render.width, render.height, render.captures, render.resizes, render.targetBytes, render.drawCalls,
     // render.meshes, render.triangles (drawn so far), render.textures, render.quads (drawn so far), render.lights (submitted so far),
-    // render.hdrBytes, render.ui (1 = overlay on), render.uiDraws (draw calls so far), render.uiVertices (last frame).
+    // render.hdrBytes, render.ui (1 = overlay on), render.uiDraws (draw calls so far), render.uiVertices (last frame), render.materials (live),
+    // render.materialBufferBytes (the GPU material buffers of all frames in flight), render.drawBufferBytes (the per-frame draw data buffers),
+    // render.lights.shaded (lights shaded so far, one per light per frame), render.lights.dropped (over MAX_SHADED_LIGHTS), render.draws.opaque,
+    // render.draws.blend (mesh draws of the last frame, by kind), render.sceneBufferBytes, render.depth_prepass (1 = the last frame had the
+    // pre-pass), render.overdraw.fragments (lit fragment invocations of the last counted frame whose slot was reused; 0 until then),
+    // render.overdraw.pixels (target pixels), render.depthPrepass.draws (draws of the last pre-pass), render.graph.passes / .barriers /
+    // .transients / .culled (Task 5.4b, the last frame's render graph), render.shadow.cascades (0 = no shadow pass in the last frame),
+    // render.shadow.casters (draws that cast), render.shadow.draws (casters x cascades recorded), render.shadow.size, render.shadow.mapBytes (Task 5.5).
     void reportStats(FrameStats &stats) const;
 
     struct Impl;
@@ -232,9 +308,11 @@ class STOK_API Renderer {
 
 // render.width and render.height (the offscreen target size the player uses, read at startup), render.clear_color
 // (string "r g b" or "r g b a", linear) and render.test_triangle (bool) and render.test_cube (bool), render.camera_position and
-// render.camera_target ("x y z", Task 3.3b), render.debug_view (none|normals). Safe to call twice.
+// render.camera_target ("x y z", Task 3.3b), render.debug_view (none|normals|base_color), render.exposure and render.ambient (Task 5.2),
+// render.shadow, render.shadow.size, .distance, .lambda, .normal_bias, .depth_bias, .pcf and .stabilize (Task 5.5).
+// Safe to call twice.
 STOK_API void registerRenderCVars(CVarRegistry &registry);
-// Parses a render.debug_view value ("none" or "normals").
+// Parses a render.debug_view value ("none", "normals" or "base_color").
 STOK_API bool parseDebugView(const std::string &text, DebugView *out, std::string *error);
 // Parses a vec3 cvar value ("x y z"); false and a message in `error` otherwise.
 STOK_API bool parseVec3(const std::string &text, float out[3], std::string *error);

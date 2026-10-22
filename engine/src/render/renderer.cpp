@@ -11,6 +11,8 @@
 #include "stok/core/handle.hpp"
 #include "stok/core/memory.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/render/render_graph.hpp"
+#include "stok/render/shadow_cascades.hpp"
 #include "stok/render/test_scene.hpp"
 #include "stok/render/ui_theme.hpp"
 
@@ -50,8 +52,82 @@ struct TextureEntry {
     std::string name;
 };
 
-constexpr uint32_t MAX_TEXTURES = 256;
+constexpr uint32_t MAX_TEXTURES = 256; // textures callers can hold; the table has FALLBACK_TEXTURES more slots for the renderer's own
+constexpr uint32_t FALLBACK_TEXTURES = 2; // 1x1 white (base colour, metallic-roughness, occlusion, emissive) and flat normal
 constexpr int SAMPLER_KIND_COUNT = static_cast<int>(SamplerKind::Count_);
+
+// Task 5.1: one material in the GPU material buffer (96 bytes), mirrored by MaterialGpu in shaders/mesh.slang. Texture fields are slots of
+// the bindless table; a material without a texture holds the slot of a fallback, so the shader never branches on "has a texture".
+struct MaterialGpu {
+    float baseColor[4];
+    float emissive[4]; // xyz
+    float surface[4];  // x: metallic, y: roughness
+    uint32_t info[4];  // x: MATERIAL_FLAG_*, y: alpha cutoff in 1/255 steps
+    uint32_t textures0[4]; // base colour, normal, metallic-roughness, occlusion
+    uint32_t textures1[4]; // x: emissive
+};
+static_assert(sizeof(MaterialGpu) == 96);
+constexpr uint32_t MATERIAL_FLAG_ALPHA_MASK = 1u << 0;
+constexpr uint32_t MATERIAL_FLAG_BLEND = 1u << 1;
+constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 2;
+
+// One draw in the per-frame draw buffer (256 bytes), mirrored by DrawGpu in shaders/mesh.slang. The matrices are column-major like GLM;
+// the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4.
+struct DrawGpu {
+    float mvp[16];
+    float model[16];
+    float previousModel[16];
+    float normalMatrix[12];
+    uint32_t material; // index into the material buffer
+    uint32_t flags;    // DRAW_GPU_FLAG_*
+    uint32_t padding[2];
+};
+static_assert(sizeof(DrawGpu) == 256);
+constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
+
+// Task 5.2: one light in the light buffer (80 bytes), mirrored by LightGpu in shaders/lib/mesh_common.slang.
+struct LightGpu {
+    float positionRange[4]; // xyz position, w range
+    float direction[4];
+    float radiance[4];      // colour * intensity
+    float spot[4];          // x: angle scale, y: angle offset
+    uint32_t info[4];       // x: LIGHT_GPU_*, y: 1 = shadowed by the cascades
+};
+static_assert(sizeof(LightGpu) == 80);
+constexpr uint32_t LIGHT_GPU_DIRECTIONAL = 0;
+constexpr uint32_t LIGHT_GPU_POINT = 1;
+constexpr uint32_t LIGHT_GPU_SPOT = 2;
+
+// The head of the per-frame scene buffer, followed by the lights: SceneGpu in shaders/lib/mesh_common.slang.
+struct SceneGpu {
+    float cameraExposure[4]; // xyz camera position, w exposure
+    float ambient[4];
+    uint32_t counts[4];      // x: lights
+    float cameraForward[4];  // xyz forward axis, w: end of the shadows (camera depth, 0 = none)
+    float shadowParams[4];   // x normal offset (texels), y depth bias (m), z PCF radius, w 1 / map size
+    float cascadeSplits[4];
+    float cascadeTexel[4];
+    float cascadeDepthRange[4];
+    float cascadeViewProjection[MAX_SHADOW_CASCADES][16];
+};
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64);
+
+struct MaterialEntry {
+    MaterialDesc desc;
+    uint32_t index = 0; // position in the material buffer
+    std::string name;
+};
+
+// What a mesh draw needs once it passed validation: collected before the scene pass so the draw buffer can be filled first.
+struct PreparedDraw {
+    const MeshEntry *mesh = nullptr;
+    VkBuffer indexBuffer = VK_NULL_HANDLE;
+    uint32_t indexCount = 0;
+    uint32_t firstIndex = 0;
+    int32_t vertexOffset = 0;
+    VkPipeline pipeline = VK_NULL_HANDLE; // chosen from the view (lit or unlit), the material (blend, double sided), the pre-pass
+    VkPipeline depthPipeline = VK_NULL_HANDLE; // the pre-pass pipeline of an opaque or masked draw (null when there is no pre-pass or for blend)
+};
 
 // What shaders/ui.slang reads from the push constants (32 bytes).
 struct UiPushConstants {
@@ -94,6 +170,20 @@ struct Renderer::Impl {
     VkPipeline trianglePipeline = VK_NULL_HANDLE;
     VkPipeline meshPipeline = VK_NULL_HANDLE;
     VkPipeline meshPipelineDoubleSided = VK_NULL_HANDLE; // same shader, no face culling
+    // Task 5.2: the lit shader (shaders/pbr.slang), one pipeline per material kind known up front: [blend][double sided]. Blend does not write depth.
+    VkPipeline litPipelines[2][2] = {};
+    // Task 5.3: the depth pre-pass ([double sided]; vertex stage of pbr.spv, fragment stage of depth.spv, depth write, no colour) and the lit
+    // opaque pipelines for the pass after it (depth test EQUAL, no depth write).
+    VkPipeline depthPipelines[2] = {};
+    VkPipeline litEqualPipelines[2] = {};
+    bool prepassThisFrame = false;   // the last prepared frame draws opaque meshes twice (pre-pass, then lit)
+    bool countingThisFrame = false;  // the lit shader counts its fragments into this slot's overdraw buffer
+    int64_t overdrawFragments = 0;   // the last counter value read back (see RenderView::countOverdraw)
+    int64_t prepassDraws = 0;        // mesh draws recorded into the depth pre-pass so far
+    int64_t lightsShaded = 0;   // lights shaded so far (one per light per frame with a lit mesh pass)
+    int64_t lightsDropped = 0;  // lights over MAX_SHADED_LIGHTS
+    int64_t drawsOpaque = 0;    // the last frame's mesh draws by kind
+    int64_t drawsBlend = 0;
     size_t loadedCacheBytes = 0;
     HandlePool<MeshEntry, MeshTag> meshes{MemoryTag::Render};
     int64_t trianglesDrawn = 0;
@@ -117,6 +207,38 @@ struct Renderer::Impl {
     int64_t quadsDrawn = 0;
     int64_t lightsSubmitted = 0; // lights in the render lists so far (stored, not shaded before Phase 5)
 
+    // Materials and per-draw data (Task 5.1). `materialRecords` is the CPU copy of the material buffer, indexed like MaterialEntry::index
+    // ([0] is the built-in default material, used by draws without a material). Every frame slot has its own GPU copy and its own
+    // draw buffer, so changing a material while earlier frames are in flight is safe, and an index can be reused at once.
+    HandlePool<MaterialEntry, MaterialTag> materials{MemoryTag::Render};
+    std::vector<MaterialGpu> materialRecords;
+    std::vector<uint32_t> freeMaterialIndices;
+    uint64_t materialVersion = 1; // bumped by every create/update/destroy; a frame slot's copy is current when it has seen this version
+    TextureHandle fallbackWhite;
+    TextureHandle fallbackNormal;
+    struct FrameData {
+        GpuBufferHandle materialBuffer;
+        GpuBufferHandle drawBuffer;
+        GpuBufferHandle sceneBuffer; // Task 5.2: SceneGpu, then the lights
+        GpuBufferHandle overdrawBuffer; // Task 5.3: one uint, the lit fragment counter of the frame in this slot (made when counting)
+        uint64_t overdrawAddress = 0;
+        bool overdrawPending = false;   // the last frame in this slot counted: read the value when the slot is next prepared
+        uint64_t materialCapacity = 0; // bytes
+        uint64_t drawCapacity = 0;
+        uint64_t sceneCapacity = 0;
+        uint64_t materialVersionSeen = 0;
+        uint64_t materialAddress = 0;
+        uint64_t drawAddress = 0;
+        uint64_t sceneAddress = 0;
+    };
+    FrameData frameData[GpuDevice::FRAMES_IN_FLIGHT];
+    std::vector<PreparedDraw> prepared; // this frame's mesh draws, in draw buffer order (reused every frame)
+    bool createFallbacks(std::string *error);
+    bool packMaterial(const MaterialDesc &desc, MaterialGpu *out, std::string *why);
+    void prepareDraws(const RenderView &view);
+    void destroyFrameData();
+    int64_t userTextureCount() const;
+
     // Dear ImGui overlay (Task 2.12b): drawn into the 8-bit target after the blit, through a UNORM view because ImGui colours are
     // already gamma-encoded. Vertex and index data live in one pair of upload buffers per frame slot.
     bool uiEnabled = false;
@@ -134,8 +256,47 @@ struct Renderer::Impl {
     int64_t uiVertices = 0;
     bool createUiPipeline(std::string *error);
     void updateUiTextures(ImDrawData *data);
-    bool drawUi(const RenderView &view, VkCommandBuffer commands); // true when it recorded a pass into the 8-bit target
+    bool prepareUi(const RenderView &view); // builds the UI and fills this slot's buffers; true when there is something to draw
+    void recordUi(VkCommandBuffer commands); // the draw commands of what prepareUi found (inside the graph's ui pass)
+    ImDrawData *uiData = nullptr;
+    VkBuffer uiIndexBuffer = VK_NULL_HANDLE;
+    uint64_t uiVertexAddress = 0;
     void destroyUi();
+
+    // Render graph (Task 5.4b, decision 029): rebuilt every frame; the long-lived resources carry their state from frame to frame.
+    RenderGraph graph;
+    RgState depthState;
+    RgState hdrState;
+    RgState targetState;
+    RgState readbackState;
+    RgState hdrReadbackState;
+    int64_t graphPasses = 0;     // the last frame's graph: passes that ran, barriers recorded, transient images, passes culled
+    int64_t graphBarriers = 0;
+    int64_t graphTransients = 0;
+    int64_t graphCulled = 0;
+
+    // Cascaded shadow maps (Task 5.5, decision 034): one D32 2D array with a layer per cascade, written by the `shadow` pass, read by the lit
+    // shader through set 2 (the array view and a comparison sampler). Created once, with the pipelines, at RendererConfig::shadowMapSize.
+    uint32_t shadowSize = 2048;
+    GpuImageHandle shadowMap;
+    VkImage shadowImage = VK_NULL_HANDLE;
+    VkImageView shadowArrayView = VK_NULL_HANDLE;
+    VkImageView shadowLayerViews[MAX_SHADOW_CASCADES] = {};
+    VkSampler shadowSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout shadowSetLayout = VK_NULL_HANDLE;
+    VkDescriptorSet shadowSet = VK_NULL_HANDLE;
+    VkPipeline shadowPipeline = VK_NULL_HANDLE;
+    RgState shadowState;
+    ShadowCascades cascades;
+    bool litThisFrame = false;     // the last prepared frame draws meshes with the lit shader (it reads the shadow map)
+    bool shadowsThisFrame = false; // ... and the shadow pass runs for it
+    bool shadowWarned = false;
+    std::vector<PreparedDraw> shadowCasters; // this frame's casters, in the draw buffer after the colour draws
+    uint32_t shadowDrawBase = 0;             // draw buffer index of the first caster
+    int64_t shadowDrawCalls = 0;             // casters x cascades recorded into the last shadow pass
+    int64_t shadowCasterCount = 0;           // casters of the last frame
+    int64_t shadowCascadeCount = 0;          // cascades of the last frame (0 = no shadow pass)
+    bool createShadowResources(std::string *error);
 
     bool createTarget(uint32_t newWidth, uint32_t newHeight, std::string *error);
     void retireTarget(); // the GPU may still use it: freed once the frames in flight are done
@@ -152,19 +313,22 @@ namespace {
 // The size of the push constant range shared by the mesh, quad and UI pipelines: the 128 bytes every Vulkan 1.3 device guarantees.
 constexpr uint32_t PUSH_CONSTANT_BYTES = 128;
 
-// What shaders/mesh.slang reads from the push constants.
-constexpr uint32_t MESH_FLAG_AXIS_COLORS = 1u << 16;
-constexpr uint32_t MESH_FLAG_NORMALS_VIEW = 1u << 17;
-constexpr uint32_t MESH_FLAG_ALPHA_MASK = 1u << 18; // bits 24..31 then hold the cutoff in 1/255 steps
-constexpr uint32_t MESH_ALPHA_CUTOFF_SHIFT = 24;
+// What shaders/mesh.slang and pbr.slang read from the push constants (Task 5.1, 5.2): the addresses of the draw and material buffers, of the
+// mesh's vertices, of the scene record and the lights (both in the scene buffer), and which draw of the draw buffer this is.
+constexpr uint32_t MESH_VIEW_FLAG_NORMALS = 1u << 0;
+constexpr uint32_t MESH_VIEW_FLAG_COUNT_OVERDRAW = 1u << 1; // Task 5.3
 struct MeshPushConstants {
-    float mvp[16];
-    float baseColor[4];
+    uint64_t drawAddress;
+    uint64_t materialAddress;
     uint64_t vertexAddress;
-    uint32_t flags; // bits 0..15: texture slot + 1 (0 = none), then MESH_FLAG_*
-    float normalMatrix[9];
+    uint64_t sceneAddress;
+    uint64_t lightAddress;
+    uint64_t overdrawAddress; // Task 5.3: the fragment counter (0 when not counting)
+    uint32_t drawIndex;
+    uint32_t viewFlags; // MESH_VIEW_FLAG_*
 };
-static_assert(sizeof(MeshPushConstants) == PUSH_CONSTANT_BYTES);
+static_assert(sizeof(MeshPushConstants) == 56);
+static_assert(sizeof(MeshPushConstants) <= PUSH_CONSTANT_BYTES);
 
 // out = a * b, all column-major 4x4
 void multiply(const float *a, const float *b, float *out) {
@@ -214,7 +378,7 @@ constexpr const char *PIPELINE_CACHE_PATH = "cache://pipeline_cache.bin";
 
 VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage,
                                    VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess,
-                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT) {
+                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT, uint32_t layers = 1) {
     VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     barrier.srcStageMask = srcStage;
     barrier.srcAccessMask = srcAccess;
@@ -225,7 +389,7 @@ VkImageMemoryBarrier2 imageBarrier(VkImage image, VkImageLayout from, VkImageLay
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {aspect, 0, 1, 0, 1};
+    barrier.subresourceRange = {aspect, 0, 1, 0, layers};
     return barrier;
 }
 
@@ -254,6 +418,112 @@ void pipelineBarrier(VkCommandBuffer commands, const VkImageMemoryBarrier2 *imag
     vkCmdPipelineBarrier2(commands, &dependency);
 }
 
+// Task 5.4b: the render graph planner speaks in RgAccess; these turn its barriers into Vulkan.
+VkPipelineStageFlags2 vkStages(uint32_t stages) {
+    VkPipelineStageFlags2 flags = 0;
+    if ((stages & RG_STAGE_TRANSFER) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+    }
+    if ((stages & RG_STAGE_COLOR_OUTPUT) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    }
+    if ((stages & RG_STAGE_FRAGMENT_TESTS) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    }
+    if ((stages & RG_STAGE_FRAGMENT_SHADER) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    }
+    if ((stages & RG_STAGE_COMPUTE_SHADER) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    }
+    if ((stages & RG_STAGE_HOST) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_HOST_BIT;
+    }
+    if ((stages & RG_STAGE_ALL) != 0) {
+        flags |= VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    }
+    return flags;
+}
+
+VkAccessFlags2 vkAccess(RgAccess access) {
+    switch (access) {
+    case RgAccess::ColorTarget: return VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    case RgAccess::DepthTarget: return VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    case RgAccess::SampledRead: return VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    case RgAccess::StorageWrite: return VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    case RgAccess::TransferSrc: return VK_ACCESS_2_TRANSFER_READ_BIT;
+    case RgAccess::TransferDst: return VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    case RgAccess::HostRead: return VK_ACCESS_2_HOST_READ_BIT;
+    default: return 0;
+    }
+}
+
+VkImageLayout vkLayout(RgAccess access, VkImageAspectFlags aspect) {
+    switch (access) {
+    case RgAccess::ColorTarget: return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    case RgAccess::DepthTarget: return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    case RgAccess::SampledRead:
+        return (aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    case RgAccess::StorageWrite: return VK_IMAGE_LAYOUT_GENERAL;
+    case RgAccess::TransferSrc: return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    case RgAccess::TransferDst: return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    case RgAccess::Present: return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    default: return VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+}
+
+// The Vulkan objects behind the graph's resource ids of the frame being recorded.
+struct GraphResources {
+    std::vector<VkImage> images;
+    std::vector<VkBuffer> buffers;
+    std::vector<VkImageAspectFlags> aspects;
+    std::vector<uint32_t> layers;
+    void set(RgResource id, VkImage image, VkBuffer buffer, VkImageAspectFlags aspect, uint32_t layerCount = 1) {
+        if (images.size() <= id) {
+            images.resize(id + 1, VK_NULL_HANDLE);
+            buffers.resize(id + 1, VK_NULL_HANDLE);
+            aspects.resize(id + 1, VK_IMAGE_ASPECT_COLOR_BIT);
+            layers.resize(id + 1, 1);
+        }
+        images[id] = image;
+        buffers[id] = buffer;
+        aspects[id] = aspect;
+        layers[id] = layerCount;
+    }
+};
+
+void recordGraphBarriers(VkCommandBuffer commands, const std::vector<RgBarrier> &barriers, const GraphResources &resources) {
+    if (barriers.empty()) {
+        return;
+    }
+    std::vector<VkImageMemoryBarrier2> imageBarriers;
+    std::vector<VkBufferMemoryBarrier2> bufferBarriers;
+    for (const RgBarrier &barrier : barriers) {
+        VkPipelineStageFlags2 srcStage = 0;
+        VkAccessFlags2 srcAccess = 0; // only writes need to be made available; reads need the execution dependency alone
+        for (uint32_t bit = 0; bit < static_cast<uint32_t>(RgAccess::Count_); ++bit) {
+            if ((barrier.srcAccesses & (1u << bit)) != 0) {
+                const RgAccess earlier = static_cast<RgAccess>(bit);
+                srcStage |= vkStages(rgAccessStages(earlier));
+                if (rgAccessWrites(earlier)) {
+                    srcAccess |= vkAccess(earlier);
+                }
+            }
+        }
+        const VkPipelineStageFlags2 dstStage = vkStages(rgAccessStages(barrier.dst));
+        const VkAccessFlags2 dstAccess = vkAccess(barrier.dst);
+        if (resources.images[barrier.resource] != VK_NULL_HANDLE) {
+            const VkImageAspectFlags aspect = resources.aspects[barrier.resource];
+            imageBarriers.push_back(imageBarrier(resources.images[barrier.resource], vkLayout(barrier.srcLayout, aspect), vkLayout(barrier.dst, aspect),
+                                                 srcStage, srcAccess, dstStage, dstAccess, aspect, resources.layers[barrier.resource]));
+        } else {
+            bufferBarriers.push_back(bufferBarrier(resources.buffers[barrier.resource], srcStage, srcAccess, dstStage, dstAccess));
+        }
+    }
+    pipelineBarrier(commands, imageBarriers.data(), static_cast<uint32_t>(imageBarriers.size()), bufferBarriers.data(),
+                    static_cast<uint32_t>(bufferBarriers.size()));
+}
+
 bool fail(std::string *error, std::string message) {
     STOK_LOG_ERROR(Render, "{}", message);
     if (error != nullptr) {
@@ -278,6 +548,7 @@ Renderer::~Renderer() {
     });
     impl_->meshes.clear();
     impl_->destroyUi(); // its textures and buffers first: ImGui still points at the textures
+    impl_->destroyFrameData();
     impl_->textures.forEach([&](TextureHandle, TextureEntry &texture) { impl_->destroyTextureObjects(texture); });
     impl_->textures.clear();
     impl_->savePipelineCache();
@@ -416,6 +687,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     width = newWidth;
     height = newHeight;
     captureRecorded = false; // the new readback buffer is empty
+    depthState = hdrState = targetState = readbackState = hdrReadbackState = {}; // new images: undefined layout, nothing to wait for
     return true;
 }
 
@@ -497,6 +769,107 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     if (meshPipeline == VK_NULL_HANDLE || meshPipelineDoubleSided == VK_NULL_HANDLE) {
         return fail(error, message);
     }
+
+    // Task 5.2: the lit shader, one pipeline per kind of material (opaque or blend, single or double sided). Blend draws test depth but do not write it.
+    const std::string pbrPath = "engine://shaders/pbr.spv";
+    const std::optional<std::vector<uint8_t>> pbrSpirv = vfs->readFile(pbrPath, &readError);
+    if (!pbrSpirv) {
+        return fail(error, std::format("cannot load shader {}: {}", pbrPath, readError));
+    }
+    module = gpu.createShaderModule(pbrSpirv->data(), pbrSpirv->size(), "pbr.spv", message);
+    if (module == VK_NULL_HANDLE) {
+        return fail(error, message);
+    }
+    meshDesc.fragment = module;
+    meshDesc.vertex = module;
+    bool litOk = true;
+    for (int blend = 0; blend < 2 && litOk; ++blend) {
+        for (int doubleSided = 0; doubleSided < 2 && litOk; ++doubleSided) {
+            meshDesc.name = std::format("pipeline.pbr{}{}", blend ? "_blend" : "", doubleSided ? "_double_sided" : "");
+            meshDesc.blend = blend != 0;
+            meshDesc.depthWrite = blend == 0;
+            meshDesc.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+            litPipelines[blend][doubleSided] = gpu.createGraphicsPipeline(meshDesc, message);
+            litOk = litPipelines[blend][doubleSided] != VK_NULL_HANDLE;
+        }
+    }
+    // Task 5.3: the lit opaque pipelines that run after the depth pre-pass (EQUAL, no depth write), and the pre-pass pipelines themselves.
+    // The pre-pass takes its vertex stage from this same module, so both passes compute bit-identical depths.
+    if (litOk) {
+        meshDesc.blend = false;
+        meshDesc.depthWrite = false;
+        meshDesc.depthCompare = VK_COMPARE_OP_EQUAL;
+        meshDesc.fragmentEntry = "fsMainEqual"; // no discard, early depth test
+        for (int doubleSided = 0; doubleSided < 2 && litOk; ++doubleSided) {
+            meshDesc.name = std::format("pipeline.pbr_equal{}", doubleSided ? "_double_sided" : "");
+            meshDesc.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+            litEqualPipelines[doubleSided] = gpu.createGraphicsPipeline(meshDesc, message);
+            litOk = litEqualPipelines[doubleSided] != VK_NULL_HANDLE;
+        }
+    }
+    VkShaderModule depthModule = VK_NULL_HANDLE;
+    if (litOk) {
+        const std::string depthPath = "engine://shaders/depth.spv";
+        const std::optional<std::vector<uint8_t>> depthSpirv = vfs->readFile(depthPath, &readError);
+        if (!depthSpirv) {
+            message = std::format("cannot load shader {}: {}", depthPath, readError);
+            litOk = false;
+        } else {
+            depthModule = gpu.createShaderModule(depthSpirv->data(), depthSpirv->size(), "depth.spv", message);
+            litOk = depthModule != VK_NULL_HANDLE;
+        }
+    }
+    if (litOk) {
+        GpuGraphicsPipelineDesc depthDesc = meshDesc;
+        depthDesc.fragment = depthModule;
+        depthDesc.fragmentEntry = "fsMain";
+        depthDesc.colorFormats = {}; // depth only
+        depthDesc.depthWrite = true;
+        depthDesc.depthCompare = VK_COMPARE_OP_GREATER;
+        for (int doubleSided = 0; doubleSided < 2 && litOk; ++doubleSided) {
+            depthDesc.name = std::format("pipeline.depth_prepass{}", doubleSided ? "_double_sided" : "");
+            depthDesc.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+            depthPipelines[doubleSided] = gpu.createGraphicsPipeline(depthDesc, message);
+            litOk = depthPipelines[doubleSided] != VK_NULL_HANDLE;
+        }
+    }
+    if (depthModule != VK_NULL_HANDLE) {
+        vkDestroyShaderModule(gpu.device.device, depthModule, nullptr);
+    }
+    vkDestroyShaderModule(gpu.device.device, module, nullptr);
+    if (!litOk) {
+        return fail(error, message);
+    }
+    // Task 5.5: the shadow pass, casters depth-only into the cascade array (non-reversed depth: cleared to 1, LESS; no culling, the bias lives in
+    // the lit shader)
+    {
+        const std::string shadowPath = "engine://shaders/shadow.spv";
+        const std::optional<std::vector<uint8_t>> shadowSpirv = vfs->readFile(shadowPath, &readError);
+        if (!shadowSpirv) {
+            return fail(error, std::format("cannot load shader {}: {}", shadowPath, readError));
+        }
+        const VkShaderModule shadowModule = gpu.createShaderModule(shadowSpirv->data(), shadowSpirv->size(), "shadow.spv", message);
+        if (shadowModule == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+        GpuGraphicsPipelineDesc shadowDesc;
+        shadowDesc.name = "pipeline.shadow";
+        shadowDesc.layout = quadLayout;
+        shadowDesc.vertex = shadowModule;
+        shadowDesc.fragment = shadowModule;
+        shadowDesc.vertexEntry = "vsShadow";
+        shadowDesc.fragmentEntry = "fsShadow";
+        shadowDesc.depthFormat = DEPTH_VK_FORMAT;
+        shadowDesc.depthTest = true;
+        shadowDesc.depthWrite = true;
+        shadowDesc.depthCompare = VK_COMPARE_OP_LESS;
+        shadowDesc.cullMode = VK_CULL_MODE_NONE;
+        shadowPipeline = gpu.createGraphicsPipeline(shadowDesc, message);
+        vkDestroyShaderModule(gpu.device.device, shadowModule, nullptr);
+        if (shadowPipeline == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+    }
     return !uiEnabled || createUiPipeline(error);
 }
 
@@ -552,15 +925,16 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
         info.pBindings = &binding;
         return vkCreateDescriptorSetLayout(vkDevice, &info, nullptr, out) == VK_SUCCESS;
     };
-    if (!layoutFor(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES, &textureSetLayout) ||
+    if (!layoutFor(VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES, &textureSetLayout) ||
         !layoutFor(VK_DESCRIPTOR_TYPE_SAMPLER, 1, &samplerSetLayout)) {
         return fail(error, "cannot create the descriptor set layouts for textures");
     }
 
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT}};
+    // + 1 sampled image and sampler and a set for the shadow map (Task 5.5)
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 1}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 1}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-    poolInfo.maxSets = 1 + SAMPLER_KIND_COUNT;
+    poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
     poolInfo.poolSizeCount = 2;
     poolInfo.pPoolSizes = poolSizes;
     if (vkCreateDescriptorPool(vkDevice, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
@@ -629,10 +1003,13 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
         vkUpdateDescriptorSets(vkDevice, 1, &write, 0, nullptr);
     }
 
-    const VkDescriptorSetLayout setLayouts[] = {textureSetLayout, samplerSetLayout};
+    if (!createShadowResources(error)) {
+        return false;
+    }
+    const VkDescriptorSetLayout setLayouts[] = {textureSetLayout, samplerSetLayout, shadowSetLayout};
     const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_CONSTANT_BYTES};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    layoutInfo.setLayoutCount = 2;
+    layoutInfo.setLayoutCount = 3;
     layoutInfo.pSetLayouts = setLayouts;
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
@@ -669,8 +1046,127 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     return true;
 }
 
+bool Renderer::Impl::createShadowResources(std::string *error) {
+    STOK_PROFILE_ZONE("create shadow resources");
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    VkDevice vkDevice = gpu.device.device;
+
+    GpuImageDesc desc;
+    desc.width = desc.height = shadowSize;
+    desc.format = GpuFormat::Depth32Float;
+    desc.usage = GpuImageUsage::DepthTarget | GpuImageUsage::Sampled;
+    desc.tag = GpuMemoryTag::RenderTarget;
+    desc.layers = MAX_SHADOW_CASCADES;
+    desc.name = "renderer.shadow_cascades";
+    shadowMap = device->createImage(desc, error);
+    if (shadowMap.isNull()) {
+        return false;
+    }
+    {
+        std::lock_guard lock(gpu.resourceMutex);
+        shadowImage = gpu.images.get(shadowMap)->image;
+    }
+    std::string message;
+    GpuImageViewDesc viewDesc;
+    viewDesc.kind = GpuViewKind::Image2DArray;
+    viewDesc.layerCount = MAX_SHADOW_CASCADES;
+    viewDesc.name = "renderer.shadow_cascades.array";
+    shadowArrayView = gpu.createImageView(shadowMap, viewDesc, message);
+    for (uint32_t layer = 0; layer < MAX_SHADOW_CASCADES && shadowArrayView != VK_NULL_HANDLE; ++layer) {
+        GpuImageViewDesc layerDesc;
+        layerDesc.baseLayer = layer;
+        layerDesc.name = std::format("renderer.shadow_cascades.layer{}", layer);
+        shadowLayerViews[layer] = gpu.createImageView(shadowMap, layerDesc, message);
+        if (shadowLayerViews[layer] == VK_NULL_HANDLE) {
+            shadowArrayView = VK_NULL_HANDLE; // stop; the cleanup below frees what exists
+            break;
+        }
+    }
+    if (shadowArrayView == VK_NULL_HANDLE) {
+        return fail(error, message.empty() ? "cannot create the shadow map views" : message);
+    }
+    GpuSamplerDesc samplerDesc;
+    samplerDesc.filter = VK_FILTER_LINEAR; // a bilinear comparison: the hardware filters the four comparison results
+    samplerDesc.mipmap = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    samplerDesc.address = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    samplerDesc.compare = true;
+    samplerDesc.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL; // lit when the fragment is not behind the stored depth (non-reversed depth)
+    samplerDesc.name = "sampler.shadow";
+    shadowSampler = gpu.createSampler(samplerDesc, message);
+    if (shadowSampler == VK_NULL_HANDLE) {
+        return fail(error, message);
+    }
+
+    const VkDescriptorSetLayoutBinding bindings[2] = {
+        {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    layoutInfo.bindingCount = 2;
+    layoutInfo.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
+        return fail(error, "cannot create the shadow map descriptor set layout");
+    }
+    VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocate.descriptorPool = descriptorPool;
+    allocate.descriptorSetCount = 1;
+    allocate.pSetLayouts = &shadowSetLayout;
+    if (vkAllocateDescriptorSets(vkDevice, &allocate, &shadowSet) != VK_SUCCESS) {
+        return fail(error, "cannot allocate the shadow map descriptor set");
+    }
+    gpu.setObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(shadowSet), "renderer.shadowSet");
+    VkDescriptorImageInfo imageInfo{};
+    imageInfo.imageView = shadowArrayView;
+    imageInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    VkDescriptorImageInfo samplerInfo{};
+    samplerInfo.sampler = shadowSampler;
+    VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    writes[0].dstSet = shadowSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[0].pImageInfo = &imageInfo;
+    writes[1].dstSet = shadowSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[1].pImageInfo = &samplerInfo;
+    vkUpdateDescriptorSets(vkDevice, 2, writes, 0, nullptr);
+    shadowState = {};
+    STOK_LOG_INFO(Render, "shadow map {} x {} x {} cascades ({} MiB)", shadowSize, shadowSize, MAX_SHADOW_CASCADES,
+                  static_cast<uint64_t>(shadowSize) * shadowSize * 4 * MAX_SHADOW_CASCADES / (1024 * 1024));
+    return true;
+}
+
 void Renderer::Impl::destroyPipelines() {
     GpuDevice::Impl &gpu = gpuInternal(*device);
+    if (shadowPipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, shadowPipeline, nullptr);
+        shadowPipeline = VK_NULL_HANDLE;
+    }
+    if (shadowSampler != VK_NULL_HANDLE) {
+        vkDestroySampler(gpu.device.device, shadowSampler, nullptr);
+        shadowSampler = VK_NULL_HANDLE;
+    }
+    for (VkImageView &view : shadowLayerViews) {
+        if (view != VK_NULL_HANDLE) {
+            vkDestroyImageView(gpu.device.device, view, nullptr);
+            view = VK_NULL_HANDLE;
+        }
+    }
+    if (shadowArrayView != VK_NULL_HANDLE) {
+        vkDestroyImageView(gpu.device.device, shadowArrayView, nullptr);
+        shadowArrayView = VK_NULL_HANDLE;
+    }
+    if (shadowSetLayout != VK_NULL_HANDLE) {
+        vkDestroyDescriptorSetLayout(gpu.device.device, shadowSetLayout, nullptr);
+        shadowSetLayout = VK_NULL_HANDLE;
+    }
+    if (!shadowMap.isNull()) {
+        device->destroyImage(shadowMap);
+        shadowMap = {};
+        shadowImage = VK_NULL_HANDLE;
+    }
     if (uiPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, uiPipeline, nullptr);
         uiPipeline = VK_NULL_HANDLE;
@@ -712,6 +1208,22 @@ void Renderer::Impl::destroyPipelines() {
     if (meshPipelineDoubleSided != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, meshPipelineDoubleSided, nullptr);
         meshPipelineDoubleSided = VK_NULL_HANDLE;
+    }
+    for (VkPipeline(&row)[2] : litPipelines) {
+        for (VkPipeline &pipeline : row) {
+            if (pipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(gpu.device.device, pipeline, nullptr);
+                pipeline = VK_NULL_HANDLE;
+            }
+        }
+    }
+    for (VkPipeline *group : {depthPipelines, litEqualPipelines}) {
+        for (int doubleSided = 0; doubleSided < 2; ++doubleSided) {
+            if (group[doubleSided] != VK_NULL_HANDLE) {
+                vkDestroyPipeline(gpu.device.device, group[doubleSided], nullptr);
+                group[doubleSided] = VK_NULL_HANDLE;
+            }
+        }
     }
     if (emptyLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(gpu.device.device, emptyLayout, nullptr);
@@ -798,6 +1310,11 @@ std::unique_ptr<Renderer> Renderer::create(GpuDevice &device, const RendererConf
     impl->vfs = config.vfs;
     impl->maxAnisotropy = config.maxAnisotropy;
     impl->uiEnabled = config.ui;
+    if (config.shadowMapSize < 256 || config.shadowMapSize > 8192 || config.shadowMapSize > gpu.device.physical_device.properties.limits.maxImageDimension2D) {
+        fail(error, std::format("cannot create the shadow maps: a size of {} is outside 256..8192 (or past this GPU's limit)", config.shadowMapSize));
+        return nullptr;
+    }
+    impl->shadowSize = config.shadowMapSize;
     if (config.ui && config.vfs == nullptr) {
         fail(error, "RendererConfig::ui needs RendererConfig::vfs (the UI shader is loaded from engine://)");
         return nullptr;
@@ -827,6 +1344,9 @@ std::unique_ptr<Renderer> Renderer::create(GpuDevice &device, const RendererConf
                   config.ui ? ", UI overlay on" : "");
     std::unique_ptr<Renderer> renderer(new Renderer(std::move(impl)));
     renderer->impl_->owner = renderer.get();
+    if (renderer->impl_->vfs != nullptr && !renderer->impl_->createFallbacks(error)) {
+        return nullptr; // the destructor frees what was made
+    }
     return renderer;
 }
 
@@ -875,7 +1395,7 @@ void Renderer::Impl::updateUiTextures(ImDrawData *data) {
     }
 }
 
-bool Renderer::Impl::drawUi(const RenderView &view, VkCommandBuffer commands) {
+bool Renderer::Impl::prepareUi(const RenderView &view) {
     STOK_PROFILE_ZONE("ui");
     GpuDevice::Impl &gpu = gpuInternal(*device);
     ImGui::SetCurrentContext(imgui);
@@ -893,6 +1413,7 @@ bool Renderer::Impl::drawUi(const RenderView &view, VkCommandBuffer commands) {
     ImDrawData *data = ImGui::GetDrawData();
     updateUiTextures(data);
     uiVertices = data->TotalVtxCount;
+    uiData = nullptr;
     if (data->TotalVtxCount == 0 || data->TotalIdxCount == 0) {
         return false;
     }
@@ -932,22 +1453,21 @@ bool Renderer::Impl::drawUi(const RenderView &view, VkCommandBuffer commands) {
             indexDst += static_cast<size_t>(list->IdxBuffer.Size) * sizeof(ImDrawIdx);
         }
     }
-    VkBuffer indexBuffer = VK_NULL_HANDLE;
     {
         std::lock_guard lock(gpu.resourceMutex);
         vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffers.vertices)->allocation, 0, VK_WHOLE_SIZE);
         vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffers.indices)->allocation, 0, VK_WHOLE_SIZE);
-        indexBuffer = gpu.buffers.get(buffers.indices)->buffer;
+        uiIndexBuffer = gpu.buffers.get(buffers.indices)->buffer;
     }
-    const uint64_t vertexAddress = device->bufferAddress(buffers.vertices);
+    uiVertexAddress = device->bufferAddress(buffers.vertices);
+    uiData = data;
+    return true;
+}
 
-    device->beginPass("ui");
-    // the blit wrote the target: now it is a colour attachment (and stays one until the copy-out or present barrier)
-    const VkImageMemoryBarrier2 toColor =
-        imageBarrier(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_BLIT_BIT,
-                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    pipelineBarrier(commands, &toColor, 1, nullptr, 0);
+void Renderer::Impl::recordUi(VkCommandBuffer commands) {
+    ImDrawData *data = uiData;
+    const VkBuffer indexBuffer = uiIndexBuffer;
+    const uint64_t vertexAddress = uiVertexAddress;
 
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = uiView;
@@ -999,8 +1519,6 @@ bool Renderer::Impl::drawUi(const RenderView &view, VkCommandBuffer commands) {
         indexOffset += static_cast<uint32_t>(list->IdxBuffer.Size);
     }
     vkCmdEndRendering(commands);
-    device->endPass();
-    return true;
 }
 
 void Renderer::Impl::destroyUi() {
@@ -1041,173 +1559,302 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         }
     }
 
-    device.beginPass("scene");
-    // The previous frame (the other slot) may still be copying or blitting out of the scene target: wait for it before drawing
-    // again. The contents are cleared anyway, so the old layout and data are discarded.
-    {
-        const VkImageMemoryBarrier2 toHdr =
-            imageBarrier(impl_->hdrImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, 0,
-                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        pipelineBarrier(commands, &toHdr, 1, nullptr, 0);
+    impl_->prepareDraws(view);
+
+    const bool prepass = impl_->prepassThisFrame;
+    const Impl::FrameData &meshFrame = impl_->frameData[gpu.currentSlot];
+    const bool capturing = captureForReadback;
+    const bool hasUi = impl_->imgui != nullptr;
+
+    // Task 5.4b: this frame as a render graph. The passes below only say what they touch; the planner works out every barrier and layout
+    // change (decision 029). The long-lived images carry their state from frame to frame.
+    RenderGraph &graph = impl_->graph;
+    graph.clear();
+    GraphResources resources;
+    const RgResource depthRes = graph.importImage("depth", impl_->depthState);
+    const RgResource hdrRes = graph.importImage("hdr", impl_->hdrState);
+    const RgResource targetRes = graph.importImage("target", impl_->targetState);
+    resources.set(depthRes, impl_->depthImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT);
+    resources.set(hdrRes, impl_->hdrImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    resources.set(targetRes, impl_->image, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    const RgResource shadowRes = graph.importImage("shadow_cascades", impl_->shadowState);
+    resources.set(shadowRes, impl_->shadowImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_DEPTH_BIT, MAX_SHADOW_CASCADES);
+    RgResource readbackRes = RG_NO_RESOURCE;
+    RgResource hdrReadbackRes = RG_NO_RESOURCE;
+    RgResource swapchainRes = RG_NO_RESOURCE;
+    if (capturing) {
+        readbackRes = graph.importBuffer("readback", impl_->readbackState, RgAccess::HostRead);
+        hdrReadbackRes = graph.importBuffer("hdr_readback", impl_->hdrReadbackState, RgAccess::HostRead);
+        resources.set(readbackRes, VK_NULL_HANDLE, impl_->readbackBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+        resources.set(hdrReadbackRes, VK_NULL_HANDLE, impl_->hdrReadbackBuffer, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    VkImage swapchainImage = VK_NULL_HANDLE;
+    if (presenting) {
+        GpuSwapchain &swapchain = *gpu.swapchain;
+        swapchainImage = swapchain.images[swapchain.imageIndex];
+        RgState acquired; // the submit waits for the acquired image before any command
+        acquired.reads = rgBit(RgAccess::ExternalWait);
+        swapchainRes = graph.importImage("swapchain", acquired, RgAccess::Present);
+        resources.set(swapchainRes, swapchainImage, VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
     }
 
-    {
-        // the previous frame's depth writes must be finished before this frame's tests; the old contents are discarded
-        const VkImageMemoryBarrier2 toDepth = imageBarrier(
-            impl_->depthImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
-        pipelineBarrier(commands, &toDepth, 1, nullptr, 0);
+    const bool shadows = impl_->shadowsThisFrame;
+    const RgPass shadowPass = shadows ? graph.addPass("shadow", true) : 0;
+    if (shadows) {
+        graph.use(shadowPass, shadowRes, RgAccess::DepthTarget, true); // every cascade is cleared and redrawn each frame
     }
-
+    const RgPass prepassPass = prepass ? graph.addPass("depth_prepass", true) : 0;
+    if (prepass) {
+        graph.use(prepassPass, depthRes, RgAccess::DepthTarget, true);
+    }
+    const RgPass scenePass = graph.addPass("scene", true);
+    graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
+    graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
+    if (impl_->litThisFrame) {
+        graph.use(scenePass, shadowRes, RgAccess::SampledRead); // the lit shader reads the cascades (never-written ones are not sampled: no light uses them)
+    }
+    const RgPass blitPass = graph.addPass("blit", true);
+    graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
+    if (capturing) {
+        graph.use(blitPass, hdrReadbackRes, RgAccess::TransferDst, true);
+    }
+    graph.use(blitPass, targetRes, RgAccess::TransferDst, true);
+    const RgPass uiPass = hasUi ? graph.addPass("ui", true) : 0;
+    if (hasUi) {
+        graph.use(uiPass, targetRes, RgAccess::ColorTarget); // the blit's output stays: the UI draws over it
+    }
+    const RgPass copyPass = (capturing || presenting) ? graph.addPass("copy_out", true) : 0;
+    if (capturing || presenting) {
+        graph.use(copyPass, targetRes, RgAccess::TransferSrc);
+        if (capturing) {
+            graph.use(copyPass, readbackRes, RgAccess::TransferDst, true);
+        }
+    }
+    const RgPass presentPass = presenting ? graph.addPass("present", true) : 0;
+    if (presenting) {
+        graph.use(presentPass, targetRes, RgAccess::TransferSrc);
+        graph.use(presentPass, swapchainRes, RgAccess::TransferDst, true);
+    }
     {
-        STOK_PROFILE_ZONE("clear pass");
-        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        color.imageView = impl_->hdrView;
-        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        std::memcpy(color.clearValue.color.float32, view.clearColor, sizeof(color.clearValue.color.float32));
-        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
-        rendering.layerCount = 1;
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachments = &color;
+        STOK_PROFILE_ZONE("render graph compile");
+        std::string graphError;
+        STOK_VERIFY(graph.compile(&graphError), "the frame's render graph is invalid: {}", graphError);
+    }
+    const RgPlan &plan = graph.plan();
+    impl_->graphPasses = static_cast<int64_t>(plan.passes.size());
+    impl_->graphBarriers = plan.barriers;
+    impl_->graphTransients = plan.transients;
+    impl_->graphCulled = plan.culled;
+
+    const std::vector<RgBarrier> *pending = nullptr; // the barriers in front of the pass being recorded
+    const auto emit = [&] { recordGraphBarriers(commands, *pending, resources); };
+
+    const auto recordShadow = [&] {
+        // Task 5.5: every cascade is one depth-only render pass over the casters, into its own layer of the shadow map
+        device.beginPass("shadow");
+        STOK_PROFILE_ZONE("shadow pass");
+        emit();
+        const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->shadowSize), static_cast<float>(impl_->shadowSize), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, {impl_->shadowSize, impl_->shadowSize}};
+        for (uint32_t cascade = 0; cascade < impl_->cascades.count; ++cascade) {
+            VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depthAttachment.imageView = impl_->shadowLayerViews[cascade];
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depthAttachment.clearValue.depthStencil = {1.0f, 0}; // not reversed: 1 is the far side, everything in front of it is lit
+            VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.renderArea = scissor;
+            rendering.layerCount = 1;
+            rendering.pDepthAttachment = &depthAttachment;
+            vkCmdBeginRendering(commands, &rendering);
+            if (!impl_->shadowCasters.empty()) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->shadowPipeline);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+                uint32_t casterIndex = 0;
+                for (const PreparedDraw &draw : impl_->shadowCasters) {
+                    MeshPushConstants constants{};
+                    constants.drawAddress = meshFrame.drawAddress;
+                    constants.materialAddress = meshFrame.materialAddress;
+                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.sceneAddress = meshFrame.sceneAddress;
+                    constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
+                    constants.viewFlags = cascade; // the shadow vertex shader picks its matrix with it
+                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
+                    ++impl_->drawCalls;
+                    ++impl_->shadowDrawCalls;
+                }
+            }
+            vkCmdEndRendering(commands);
+        }
+        device.endPass();
+    };
+
+    const auto recordPrepass = [&] {
+        // Task 5.3: the opaque and masked meshes, depth only (the vertex stage of the lit pass, so the depths match bit for bit)
+        device.beginPass("depth_prepass");
+        STOK_PROFILE_ZONE("depth prepass");
+        emit();
         VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         depthAttachment.imageView = impl_->depthView;
         depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // nothing reads it after the pass yet
+        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // the lit pass tests against it
         depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+        rendering.layerCount = 1;
         rendering.pDepthAttachment = &depthAttachment;
         vkCmdBeginRendering(commands, &rendering);
-        if (view.drawTestTriangle) {
-            STOK_PROFILE_ZONE("test triangle");
-            STOK_ASSERT(impl_->trianglePipeline != VK_NULL_HANDLE, "drawTestTriangle needs RendererConfig::vfs");
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->trianglePipeline);
-            const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-            const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
-            vkCmdSetViewport(commands, 0, 1, &viewport);
-            vkCmdSetScissor(commands, 0, 1, &scissor);
-            vkCmdDraw(commands, 3, 1, 0, 0);
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+        const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+        VkPipeline bound = VK_NULL_HANDLE;
+        uint32_t drawIndex = 0;
+        for (const PreparedDraw &draw : impl_->prepared) {
+            const uint32_t index = drawIndex++;
+            if (draw.depthPipeline == VK_NULL_HANDLE) {
+                continue;
+            }
+            if (draw.depthPipeline != bound) {
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, draw.depthPipeline);
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                bound = draw.depthPipeline;
+            }
+            MeshPushConstants constants{};
+            constants.drawAddress = meshFrame.drawAddress;
+            constants.materialAddress = meshFrame.materialAddress;
+            constants.vertexAddress = draw.mesh->vertexAddress;
+            constants.drawIndex = index;
+            vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+            vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
             ++impl_->drawCalls;
-        }
-        if (!view.list.draws.empty()) {
-            STOK_PROFILE_ZONE("draw meshes");
-            STOK_ASSERT(impl_->meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
-            const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-            const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
-            VkPipeline bound = VK_NULL_HANDLE;
-            for (const MeshDraw &draw : view.list.draws) {
-                if (draw.flags & DRAW_SHADOW_ONLY) {
-                    continue;
-                }
-                const VkPipeline wanted = draw.doubleSided ? impl_->meshPipelineDoubleSided : impl_->meshPipeline;
-                if (wanted != bound) {
-                    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
-                    vkCmdSetViewport(commands, 0, 1, &viewport);
-                    vkCmdSetScissor(commands, 0, 1, &scissor);
-                    bound = wanted;
-                }
-                const MeshEntry *mesh = impl_->meshes.get(draw.mesh);
-                STOK_VERIFY(mesh != nullptr, "RenderView::meshes holds a null or destroyed mesh handle");
-                VkBuffer indexBuffer = VK_NULL_HANDLE;
-                {
-                    std::lock_guard lock(gpu.resourceMutex);
-                    indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
-                }
-                const uint32_t drawCount = draw.indexCount != 0 ? draw.indexCount : mesh->indexCount - draw.firstIndex;
-                STOK_VERIFY(draw.firstIndex <= mesh->indexCount && drawCount <= mesh->indexCount - draw.firstIndex && drawCount % 3 == 0,
-                            "MeshDraw index range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", draw.firstIndex,
-                            drawCount, mesh->name, mesh->indexCount);
-                uint32_t textureFlags = 0;
-                if (!draw.texture.isNull()) {
-                    const TextureEntry *texture = impl_->textures.get(draw.texture);
-                    STOK_VERIFY(texture != nullptr, "MeshDraw holds a destroyed texture handle");
-                    textureFlags = texture->slot + 1;
-                }
-                MeshPushConstants constants{};
-                multiply(view.list.camera.viewProjection, draw.model, constants.mvp);
-                std::copy(draw.baseColor, draw.baseColor + 4, constants.baseColor);
-                constants.vertexAddress = mesh->vertexAddress;
-                constants.flags = textureFlags | (draw.axisColors ? MESH_FLAG_AXIS_COLORS : 0u) |
-                                  (view.debugView == DebugView::Normals ? MESH_FLAG_NORMALS_VIEW : 0u);
-                if (draw.alphaCutoff > 0.0f) {
-                    const uint32_t cutoff = static_cast<uint32_t>(std::lround(std::clamp(draw.alphaCutoff, 0.0f, 1.0f) * 255.0f));
-                    constants.flags |= MESH_FLAG_ALPHA_MASK | (cutoff << MESH_ALPHA_CUTOFF_SHIFT);
-                }
-                const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
-                std::memcpy(constants.normalMatrix, &normalMatrix[0][0], sizeof(constants.normalMatrix));
-                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
-                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
-                vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-                vkCmdBindIndexBuffer(commands, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(commands, drawCount, 1, draw.firstIndex, draw.vertexOffset, 0);
-                ++impl_->drawCalls;
-                impl_->trianglesDrawn += drawCount / 3;
-            }
-        }
-        if (!view.quads.empty()) {
-            STOK_PROFILE_ZONE("draw quads");
-            STOK_ASSERT(impl_->quadPipeline != VK_NULL_HANDLE, "drawing quads needs RendererConfig::vfs");
-            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadPipeline);
-            const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-            const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
-            vkCmdSetViewport(commands, 0, 1, &viewport);
-            vkCmdSetScissor(commands, 0, 1, &scissor);
-            for (const QuadDraw &draw : view.quads) {
-                const TextureEntry *texture = impl_->textures.get(draw.texture);
-                STOK_VERIFY(texture != nullptr, "RenderView::quads holds a null or destroyed texture handle");
-                STOK_VERIFY(draw.sampler < SamplerKind::Count_, "RenderView::quads holds an invalid sampler kind");
-                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(draw.sampler)]};
-                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
-                QuadPushConstants constants{};
-                multiply(view.list.camera.viewProjection, draw.model, constants.mvp);
-                constants.uvScale[0] = draw.uvScale[0];
-                constants.uvScale[1] = draw.uvScale[1];
-                constants.textureIndex = texture->slot;
-                vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-                vkCmdDraw(commands, 6, 1, 0, 0);
-                ++impl_->drawCalls;
-                ++impl_->quadsDrawn;
-                impl_->trianglesDrawn += 2;
-            }
+            ++impl_->prepassDraws;
         }
         vkCmdEndRendering(commands);
-    }
-    device.endPass();
+        device.endPass();
+    };
 
-    device.beginPass("blit");
-    {
+    const auto recordScene = [&] {
+        device.beginPass("scene");
+        emit();
+        {
+            STOK_PROFILE_ZONE("clear pass");
+            VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            color.imageView = impl_->hdrView;
+            color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            std::memcpy(color.clearValue.color.float32, view.clearColor, sizeof(color.clearValue.color.float32));
+            VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+            rendering.layerCount = 1;
+            rendering.colorAttachmentCount = 1;
+            rendering.pColorAttachments = &color;
+            VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+            depthAttachment.imageView = impl_->depthView;
+            depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depthAttachment.loadOp = prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR; // the pre-pass filled it
+            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // nothing reads it after the pass yet
+            depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
+            rendering.pDepthAttachment = &depthAttachment;
+            vkCmdBeginRendering(commands, &rendering);
+            if (view.drawTestTriangle) {
+                STOK_PROFILE_ZONE("test triangle");
+                STOK_ASSERT(impl_->trianglePipeline != VK_NULL_HANDLE, "drawTestTriangle needs RendererConfig::vfs");
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->trianglePipeline);
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                vkCmdDraw(commands, 3, 1, 0, 0);
+                ++impl_->drawCalls;
+            }
+            if (!impl_->prepared.empty()) {
+                STOK_PROFILE_ZONE("draw meshes");
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+                const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
+                vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
+                VkPipeline bound = VK_NULL_HANDLE;
+                uint32_t drawIndex = 0;
+                for (const PreparedDraw &draw : impl_->prepared) {
+                    const VkPipeline wanted = draw.pipeline;
+                    if (wanted != bound) {
+                        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
+                        vkCmdSetViewport(commands, 0, 1, &viewport);
+                        vkCmdSetScissor(commands, 0, 1, &scissor);
+                        bound = wanted;
+                    }
+                    MeshPushConstants constants{};
+                    constants.drawAddress = frameData.drawAddress;
+                    constants.materialAddress = frameData.materialAddress;
+                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.sceneAddress = frameData.sceneAddress;
+                    constants.lightAddress = frameData.sceneAddress + sizeof(SceneGpu);
+                    constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
+                    constants.drawIndex = drawIndex++;
+                    constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
+                                          (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
+                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
+                    ++impl_->drawCalls;
+                    impl_->trianglesDrawn += draw.indexCount / 3;
+                }
+            }
+            if (!view.quads.empty()) {
+                STOK_PROFILE_ZONE("draw quads");
+                STOK_ASSERT(impl_->quadPipeline != VK_NULL_HANDLE, "drawing quads needs RendererConfig::vfs");
+                vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadPipeline);
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                vkCmdSetViewport(commands, 0, 1, &viewport);
+                vkCmdSetScissor(commands, 0, 1, &scissor);
+                for (const QuadDraw &draw : view.quads) {
+                    const TextureEntry *texture = impl_->textures.get(draw.texture);
+                    STOK_VERIFY(texture != nullptr, "RenderView::quads holds a null or destroyed texture handle");
+                    STOK_VERIFY(draw.sampler < SamplerKind::Count_, "RenderView::quads holds an invalid sampler kind");
+                    const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(draw.sampler)]};
+                    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+                    QuadPushConstants constants{};
+                    multiply(view.list.camera.viewProjection, draw.model, constants.mvp);
+                    constants.uvScale[0] = draw.uvScale[0];
+                    constants.uvScale[1] = draw.uvScale[1];
+                    constants.textureIndex = texture->slot;
+                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdDraw(commands, 6, 1, 0, 0);
+                    ++impl_->drawCalls;
+                    ++impl_->quadsDrawn;
+                    impl_->trianglesDrawn += 2;
+                }
+            }
+            vkCmdEndRendering(commands);
+        }
+        device.endPass();
+    };
+
+    const auto recordBlit = [&] {
+        device.beginPass("blit");
         // The scene target is finished: read it for the optional HDR capture and for the blit into the 8-bit target (clamped to 0..1
-        // and sRGB-encoded by the blit). The previous frame's copy/blit out of the 8-bit target must be done before it is written.
+        // and sRGB-encoded by the blit).
         STOK_PROFILE_ZONE("blit to target");
-        const VkImageMemoryBarrier2 toBlit[] = {
-            imageBarrier(impl_->hdrImage, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT),
-            imageBarrier(impl_->image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, 0, VK_PIPELINE_STAGE_2_BLIT_BIT,
-                         VK_ACCESS_2_TRANSFER_WRITE_BIT)};
-        const VkBufferMemoryBarrier2 hdrBeforeCopy =
-            bufferBarrier(impl_->hdrReadbackBuffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        pipelineBarrier(commands, toBlit, 2, captureForReadback ? &hdrBeforeCopy : nullptr, captureForReadback ? 1 : 0);
-
-        if (captureForReadback) {
+        emit();
+        if (capturing) {
             VkBufferImageCopy hdrRegion{};
             hdrRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             hdrRegion.imageExtent = {impl_->width, impl_->height, 1};
             vkCmdCopyImageToBuffer(commands, impl_->hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->hdrReadbackBuffer, 1, &hdrRegion);
-            const VkBufferMemoryBarrier2 hdrToHost =
-                bufferBarrier(impl_->hdrReadbackBuffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                              VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-            pipelineBarrier(commands, nullptr, 0, &hdrToHost, 1);
         }
-
         VkImageBlit2 blitRegion{VK_STRUCTURE_TYPE_IMAGE_BLIT_2};
         blitRegion.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         blitRegion.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1222,50 +1869,40 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         blitInfo.pRegions = &blitRegion;
         blitInfo.filter = VK_FILTER_NEAREST; // same size
         vkCmdBlitImage2(commands, &blitInfo);
-    }
-    device.endPass();
+        device.endPass();
+    };
 
-    const bool uiDrew = impl_->imgui != nullptr && impl_->drawUi(view, commands);
+    const auto recordUiPass = [&] {
+        // built here, after the scene is recorded, so the overlay shows this frame's counters; the barrier into the colour layout is recorded
+        // either way because the planner assumed the pass ran
+        const bool draw = impl_->prepareUi(view);
+        if (draw) {
+            device.beginPass("ui");
+        }
+        emit();
+        if (draw) {
+            impl_->recordUi(commands);
+            device.endPass();
+        }
+    };
 
-    if (captureForReadback || presenting) {
-        // target: blit (or UI) writes -> transfer reads; buffer: the previous capture's copy -> this copy (write after write)
-        const VkImageMemoryBarrier2 toTransfer =
-            imageBarrier(impl_->image, uiDrew ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                         uiDrew ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : VK_PIPELINE_STAGE_2_BLIT_BIT,
-                         uiDrew ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                         VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        const VkBufferMemoryBarrier2 beforeCopy =
-            bufferBarrier(impl_->readbackBuffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        pipelineBarrier(commands, &toTransfer, 1, captureForReadback ? &beforeCopy : nullptr, captureForReadback ? 1 : 0);
-    }
+    const auto recordCopyOut = [&] {
+        emit();
+        if (capturing) {
+            STOK_PROFILE_ZONE("copy to readback");
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {impl_->width, impl_->height, 1};
+            vkCmdCopyImageToBuffer(commands, impl_->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->readbackBuffer, 1, &region);
+            impl_->captureRecorded = true;
+        }
+    };
 
-    if (captureForReadback) {
-        STOK_PROFILE_ZONE("copy to readback");
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageExtent = {impl_->width, impl_->height, 1};
-        vkCmdCopyImageToBuffer(commands, impl_->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->readbackBuffer, 1, &region);
-
-        const VkBufferMemoryBarrier2 toHost =
-            bufferBarrier(impl_->readbackBuffer, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                          VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-        pipelineBarrier(commands, nullptr, 0, &toHost, 1);
-        impl_->captureRecorded = true;
-    }
-
-    if (presenting) {
+    const auto recordPresent = [&] {
         STOK_PROFILE_ZONE("blit to swapchain");
         device.beginPass("present");
+        emit();
         GpuSwapchain &swapchain = *gpu.swapchain;
-        const VkImage destination = swapchain.images[swapchain.imageIndex];
-        // The submit waits for the acquired image at ALL_COMMANDS, so this barrier's source stage covers that wait.
-        const VkImageMemoryBarrier2 toBlit =
-            imageBarrier(destination, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        pipelineBarrier(commands, &toBlit, 1, nullptr, 0);
-
         VkImageBlit2 region{VK_STRUCTURE_TYPE_IMAGE_BLIT_2};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1274,18 +1911,41 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         VkBlitImageInfo2 blit{VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2};
         blit.srcImage = impl_->image;
         blit.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        blit.dstImage = destination;
+        blit.dstImage = swapchainImage;
         blit.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         blit.regionCount = 1;
         blit.pRegions = &region;
         blit.filter = VK_FILTER_NEAREST; // same size: a copy that converts RGBA to the swapchain's BGRA
         vkCmdBlitImage2(commands, &blit);
-
-        const VkImageMemoryBarrier2 toPresent =
-            imageBarrier(destination, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                         VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
-        pipelineBarrier(commands, &toPresent, 1, nullptr, 0);
         device.endPass();
+    };
+
+    for (const RgPassPlan &passPlan : plan.passes) {
+        pending = &passPlan.barriers;
+        const RgPass id = passPlan.pass;
+        if (shadows && id == shadowPass) {
+            recordShadow();
+        } else if (prepass && id == prepassPass) {
+            recordPrepass();
+        } else if (id == scenePass) {
+            recordScene();
+        } else if (id == blitPass) {
+            recordBlit();
+        } else if (hasUi && id == uiPass) {
+            recordUiPass();
+        } else if ((capturing || presenting) && id == copyPass) {
+            recordCopyOut();
+        } else if (presenting && id == presentPass) {
+            recordPresent();
+        }
+    }
+    recordGraphBarriers(commands, plan.finalBarriers, resources); // the readback buffers go to the host, the swapchain image to the display
+    impl_->depthState = plan.finalStates[depthRes];
+    impl_->hdrState = plan.finalStates[hdrRes];
+    impl_->targetState = plan.finalStates[targetRes];
+    if (capturing) {
+        impl_->readbackState = plan.finalStates[readbackRes];
+        impl_->hdrReadbackState = plan.finalStates[hdrReadbackRes];
     }
 
     device.endFrame();
@@ -1358,6 +2018,455 @@ bool Renderer::destroyMesh(MeshHandle mesh) {
 
 int64_t Renderer::meshCount() const { return static_cast<int64_t>(impl_->meshes.size()); }
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Materials and per-draw data (Task 5.1)
+
+bool Renderer::Impl::createFallbacks(std::string *error) {
+    TextureData white;
+    white.width = white.height = 1;
+    white.format = GpuFormat::Rgba8Srgb;
+    white.pixels = {255, 255, 255, 255};
+    white.generateMips = false;
+    TextureData flatNormal = white;
+    flatNormal.format = GpuFormat::Rgba8Unorm;
+    flatNormal.pixels = {128, 128, 255, 255}; // (0, 0, 1) in tangent space
+    fallbackWhite = owner->createTexture(white, "fallback.white", error);
+    if (fallbackWhite.isNull()) {
+        return false;
+    }
+    fallbackNormal = owner->createTexture(flatNormal, "fallback.normal", error);
+    if (fallbackNormal.isNull()) {
+        return false;
+    }
+    MaterialGpu record{};
+    std::string why;
+    if (!packMaterial(MaterialDesc{}, &record, &why)) {
+        return fail(error, "cannot make the default material: " + why);
+    }
+    materialRecords.push_back(record); // index 0
+    return true;
+}
+
+// Checks `desc` and turns it into the GPU record: texture handles become slots of the bindless table.
+bool Renderer::Impl::packMaterial(const MaterialDesc &desc, MaterialGpu *out, std::string *why) {
+    auto finite = [](const float *values, size_t count) {
+        return std::all_of(values, values + count, [](float v) { return std::isfinite(v); });
+    };
+    if (!finite(desc.baseColor, 4) || !finite(desc.emissive, 3) || !std::isfinite(desc.metallic) || !std::isfinite(desc.roughness)) {
+        *why = "a factor is not a finite number";
+        return false;
+    }
+    if (!(desc.alphaCutoff >= 0.0f && desc.alphaCutoff <= 1.0f)) {
+        *why = std::format("the alpha cutoff {} is outside 0..1", desc.alphaCutoff);
+        return false;
+    }
+    uint32_t slots[MATERIAL_TEXTURE_SLOTS];
+    for (size_t i = 0; i < MATERIAL_TEXTURE_SLOTS; ++i) {
+        // no texture: the renderer's own 1x1 fallback, so the shader never branches on "has a texture"
+        const TextureHandle fallback = i == static_cast<size_t>(MaterialTextureSlot::Normal) ? fallbackNormal : fallbackWhite;
+        const TextureEntry *texture = textures.get(desc.textures[i].isNull() ? fallback : desc.textures[i]);
+        if (texture == nullptr) {
+            *why = std::format("texture {} is a destroyed texture handle", i);
+            return false;
+        }
+        slots[i] = texture->slot;
+    }
+    MaterialGpu record{};
+    std::copy(desc.baseColor, desc.baseColor + 4, record.baseColor);
+    std::copy(desc.emissive, desc.emissive + 3, record.emissive);
+    record.surface[0] = desc.metallic;
+    record.surface[1] = desc.roughness;
+    record.info[0] = (desc.alphaMode == MaterialAlphaMode::Mask ? MATERIAL_FLAG_ALPHA_MASK : 0u) |
+                     (desc.alphaMode == MaterialAlphaMode::Blend ? MATERIAL_FLAG_BLEND : 0u) | (desc.doubleSided ? MATERIAL_FLAG_DOUBLE_SIDED : 0u);
+    record.info[1] = static_cast<uint32_t>(std::lround(desc.alphaCutoff * 255.0f));
+    std::copy(slots, slots + 4, record.textures0);
+    record.textures1[0] = slots[static_cast<size_t>(MaterialTextureSlot::Emissive)];
+    *out = record;
+    return true;
+}
+
+MaterialHandle Renderer::createMaterial(const MaterialDesc &desc, const std::string &name, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer createMaterial");
+    if (impl_->fallbackWhite.isNull()) {
+        fail(error, std::format("cannot create material '{}': the renderer has no material support (RendererConfig::vfs is not set)", name));
+        return {};
+    }
+    MaterialGpu record{};
+    std::string why;
+    if (!impl_->packMaterial(desc, &record, &why)) {
+        fail(error, std::format("cannot create material '{}': {}", name, why));
+        return {};
+    }
+    MaterialEntry entry;
+    entry.desc = desc;
+    entry.name = name;
+    if (!impl_->freeMaterialIndices.empty()) {
+        entry.index = impl_->freeMaterialIndices.back();
+        impl_->freeMaterialIndices.pop_back();
+        impl_->materialRecords[entry.index] = record;
+    } else {
+        entry.index = static_cast<uint32_t>(impl_->materialRecords.size());
+        impl_->materialRecords.push_back(record);
+    }
+    ++impl_->materialVersion;
+    return impl_->materials.create(std::move(entry));
+}
+
+bool Renderer::updateMaterial(MaterialHandle material, const MaterialDesc &desc, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer updateMaterial");
+    MaterialEntry *entry = impl_->materials.get(material);
+    if (entry == nullptr) {
+        return fail(error, "cannot update a material: the handle is null or stale");
+    }
+    MaterialGpu record{};
+    std::string why;
+    if (!impl_->packMaterial(desc, &record, &why)) {
+        return fail(error, std::format("cannot update material '{}': {}", entry->name, why));
+    }
+    entry->desc = desc;
+    impl_->materialRecords[entry->index] = record;
+    ++impl_->materialVersion;
+    return true;
+}
+
+bool Renderer::destroyMaterial(MaterialHandle material) {
+    STOK_PROFILE_ZONE("Renderer destroyMaterial");
+    const MaterialEntry *entry = impl_->materials.get(material);
+    if (entry == nullptr) {
+        return false;
+    }
+    // Every frame slot has its own copy of the records, so the index can be handed out again at once: a frame in flight keeps reading
+    // its own copy until that slot is uploaded again.
+    impl_->freeMaterialIndices.push_back(entry->index);
+    ++impl_->materialVersion;
+    return impl_->materials.destroy(material);
+}
+
+const MaterialDesc *Renderer::materialDesc(MaterialHandle material) const {
+    const MaterialEntry *entry = impl_->materials.get(material);
+    return entry != nullptr ? &entry->desc : nullptr;
+}
+
+int64_t Renderer::materialCount() const { return static_cast<int64_t>(impl_->materials.size()); }
+
+// Validates the frame's mesh draws, fills this frame slot's draw buffer and brings its copy of the material buffer up to date.
+void Renderer::Impl::prepareDraws(const RenderView &view) {
+    STOK_PROFILE_ZONE("prepare draws");
+    prepared.clear();
+    drawsOpaque = drawsBlend = 0;
+    prepassThisFrame = false;
+    countingThisFrame = false;
+    litThisFrame = shadowsThisFrame = false;
+    shadowCasters.clear();
+    shadowCasterCount = shadowCascadeCount = shadowDrawCalls = 0;
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    FrameData &frame = frameData[gpu.currentSlot];
+    if (frame.overdrawPending) { // the frame that used this slot is finished (beginFrame waited for it)
+        {
+            std::lock_guard lock(gpu.resourceMutex);
+            vmaInvalidateAllocation(gpu.allocator, gpu.buffers.get(frame.overdrawBuffer)->allocation, 0, sizeof(uint32_t));
+        }
+        overdrawFragments = *static_cast<const uint32_t *>(device->mappedData(frame.overdrawBuffer));
+        frame.overdrawPending = false;
+    }
+    if (view.list.draws.empty()) {
+        return;
+    }
+    STOK_ASSERT(meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
+
+    // grows (and replaces, the old one is retired) a mapped per-frame buffer; true when it is a new buffer
+    auto ensure = [&](GpuBufferHandle &buffer, uint64_t &capacity, uint64_t needed, uint64_t minimum, uint64_t *address, const char *what) {
+        if (needed <= capacity) {
+            return false;
+        }
+        if (!buffer.isNull()) {
+            device->retireBuffer(buffer);
+        }
+        GpuBufferDesc desc;
+        desc.size = std::max(needed * 2, minimum);
+        desc.usage = GpuBufferUsage::Storage | GpuBufferUsage::DeviceAddress;
+        desc.location = GpuMemoryLocation::Upload;
+        desc.tag = GpuMemoryTag::Misc;
+        desc.name = std::format("render.{}.{}", what, gpu.currentSlot);
+        std::string error;
+        buffer = device->createBuffer(desc, &error);
+        STOK_VERIFY(!buffer.isNull(), "cannot create the {} buffer: {}", what, error);
+        capacity = desc.size;
+        *address = device->bufferAddress(buffer);
+        return true;
+    };
+    auto flush = [&](GpuBufferHandle buffer, uint64_t bytes) {
+        std::lock_guard lock(gpu.resourceMutex);
+        vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffer)->allocation, 0, bytes);
+    };
+
+    {
+        const uint64_t bytes = materialRecords.size() * sizeof(MaterialGpu);
+        if (ensure(frame.materialBuffer, frame.materialCapacity, bytes, 256 * sizeof(MaterialGpu), &frame.materialAddress, "materials")) {
+            frame.materialVersionSeen = 0;
+        }
+        if (frame.materialVersionSeen != materialVersion) {
+            std::memcpy(device->mappedData(frame.materialBuffer), materialRecords.data(), bytes);
+            flush(frame.materialBuffer, bytes);
+            frame.materialVersionSeen = materialVersion;
+        }
+    }
+
+    size_t wanted = 0;
+    for (const MeshDraw &draw : view.list.draws) {
+        wanted += (draw.flags & DRAW_SHADOW_ONLY) ? 0 : 1;
+    }
+    if (wanted == 0) {
+        return;
+    }
+
+    // Task 5.5: the shadowed light (the first directional one that asks) and the draws that cast into it; their records follow the colour draws
+    int shadowLight = -1;
+    struct CasterSource {
+        const MeshDraw *draw;
+        uint32_t material;
+    };
+    std::vector<CasterSource> casterSources;
+    if (view.debugView == DebugView::None && view.shadow.enabled && shadowPipeline != VK_NULL_HANDLE) {
+        const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        for (size_t i = 0; i < lightCount && shadowLight < 0; ++i) {
+            if (view.list.lights[i].type == LightType::Directional && view.list.lights[i].castsShadows) {
+                shadowLight = static_cast<int>(i);
+            }
+        }
+    }
+    if (shadowLight >= 0) {
+        STOK_PROFILE_ZONE("collect shadow casters");
+        for (const MeshDraw &draw : view.list.draws) {
+            if ((draw.flags & (DRAW_CASTS_SHADOW | DRAW_SHADOW_ONLY)) == 0) {
+                continue;
+            }
+            const MeshEntry *mesh = meshes.get(draw.mesh);
+            STOK_VERIFY(mesh != nullptr, "RenderView::meshes holds a null or destroyed mesh handle");
+            const uint32_t drawCount = draw.indexCount != 0 ? draw.indexCount : mesh->indexCount - draw.firstIndex;
+            STOK_VERIFY(draw.firstIndex <= mesh->indexCount && drawCount <= mesh->indexCount - draw.firstIndex && drawCount % 3 == 0,
+                        "MeshDraw index range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", draw.firstIndex, drawCount,
+                        mesh->name, mesh->indexCount);
+            uint32_t materialIndex = 0;
+            if (!draw.material.isNull()) {
+                const MaterialEntry *material = materials.get(draw.material);
+                STOK_VERIFY(material != nullptr, "MeshDraw holds a destroyed material handle");
+                materialIndex = material->index;
+            }
+            if ((materialRecords[materialIndex].info[0] & MATERIAL_FLAG_BLEND) != 0) {
+                continue; // transparent surfaces do not cast (they would need coloured, partial shadows)
+            }
+            PreparedDraw entry;
+            entry.mesh = mesh;
+            entry.indexCount = drawCount;
+            entry.firstIndex = draw.firstIndex;
+            entry.vertexOffset = draw.vertexOffset;
+            {
+                std::lock_guard lock(gpu.resourceMutex);
+                entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
+            }
+            shadowCasters.push_back(entry);
+            casterSources.push_back({&draw, materialIndex});
+        }
+    }
+    ensure(frame.drawBuffer, frame.drawCapacity, (wanted + shadowCasters.size()) * sizeof(DrawGpu), 64 * sizeof(DrawGpu), &frame.drawAddress, "draws");
+    auto *records = static_cast<DrawGpu *>(device->mappedData(frame.drawBuffer));
+
+    // Task 5.2: the lit view sorts the draws (opaque and masked by pipeline, then front to back; blend after them, back to front); the unlit
+    // views keep the order they were given (the old goldens). The draw buffer is filled in the sorted order below.
+    const bool lit = view.debugView == DebugView::None;
+    struct Candidate {
+        const MeshDraw *draw;
+        PreparedDraw entry;
+        uint32_t material;
+        bool blend;
+        bool doubleSided;
+        float distanceSquared; // from the camera to the origin of the draw
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(wanted);
+    for (const MeshDraw &draw : view.list.draws) {
+        if (draw.flags & DRAW_SHADOW_ONLY) {
+            continue;
+        }
+        const MeshEntry *mesh = meshes.get(draw.mesh);
+        STOK_VERIFY(mesh != nullptr, "RenderView::meshes holds a null or destroyed mesh handle");
+        const uint32_t drawCount = draw.indexCount != 0 ? draw.indexCount : mesh->indexCount - draw.firstIndex;
+        STOK_VERIFY(draw.firstIndex <= mesh->indexCount && drawCount <= mesh->indexCount - draw.firstIndex && drawCount % 3 == 0,
+                    "MeshDraw index range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", draw.firstIndex, drawCount,
+                    mesh->name, mesh->indexCount);
+        uint32_t materialIndex = 0;
+        if (!draw.material.isNull()) {
+            const MaterialEntry *material = materials.get(draw.material);
+            STOK_VERIFY(material != nullptr, "MeshDraw holds a destroyed material handle");
+            materialIndex = material->index;
+        }
+        PreparedDraw entry;
+        entry.mesh = mesh;
+        entry.indexCount = drawCount;
+        entry.firstIndex = draw.firstIndex;
+        entry.vertexOffset = draw.vertexOffset;
+        {
+            std::lock_guard lock(gpu.resourceMutex);
+            entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
+        }
+        const uint32_t materialFlags = materialRecords[materialIndex].info[0];
+        const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
+                                 draw.model[14] - view.list.camera.position[2]};
+        candidates.push_back({&draw, entry, materialIndex, lit && (materialFlags & MATERIAL_FLAG_BLEND) != 0,
+                              (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0,
+                              offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]});
+    }
+    if (lit) {
+        STOK_PROFILE_ZONE("sort draws");
+        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+            if (a.blend != b.blend) {
+                return !a.blend; // blend last
+            }
+            if (a.blend) {
+                return a.distanceSquared > b.distanceSquared; // back to front
+            }
+            if (a.doubleSided != b.doubleSided) {
+                return !a.doubleSided; // pipeline, then front to back
+            }
+            return a.distanceSquared < b.distanceSquared;
+        });
+    }
+
+    drawsOpaque = drawsBlend = 0;
+    // Task 5.3: with the pre-pass the opaque and masked draws are drawn depth-only first and then lit with EQUAL; blend draws are never in it
+    prepassThisFrame = lit && view.depthPrepass && std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; });
+    for (const Candidate &candidate : candidates) {
+        PreparedDraw entry = candidate.entry;
+        const int doubleSided = candidate.doubleSided ? 1 : 0;
+        entry.pipeline = lit ? litPipelines[candidate.blend ? 1 : 0][doubleSided]
+                             : (candidate.doubleSided ? meshPipelineDoubleSided : meshPipeline);
+        if (prepassThisFrame && !candidate.blend) {
+            entry.pipeline = litEqualPipelines[doubleSided];
+            entry.depthPipeline = depthPipelines[doubleSided];
+        }
+        (candidate.blend ? drawsBlend : drawsOpaque) += 1;
+        prepared.push_back(entry);
+
+        const MeshDraw &draw = *candidate.draw;
+        DrawGpu record{};
+        multiply(view.list.camera.viewProjection, draw.model, record.mvp);
+        std::memcpy(record.model, draw.model, sizeof(record.model));
+        std::memcpy(record.previousModel, draw.previousModel, sizeof(record.previousModel));
+        const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
+        for (int column = 0; column < 3; ++column) {
+            std::memcpy(record.normalMatrix + column * 4, &normalMatrix[column][0], 3 * sizeof(float));
+        }
+        record.material = candidate.material;
+        record.flags = draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u;
+        records[prepared.size() - 1] = record;
+    }
+    shadowDrawBase = static_cast<uint32_t>(prepared.size());
+    for (size_t i = 0; i < casterSources.size(); ++i) {
+        const MeshDraw &draw = *casterSources[i].draw;
+        DrawGpu record{};
+        std::memcpy(record.model, draw.model, sizeof(record.model));
+        record.material = casterSources[i].material;
+        records[shadowDrawBase + i] = record;
+    }
+    flush(frame.drawBuffer, (prepared.size() + casterSources.size()) * sizeof(DrawGpu));
+
+    if (lit) {
+        litThisFrame = true;
+        STOK_PROFILE_ZONE("upload lights");
+        // the scene record and the lights, read by the lit shader
+        const size_t count = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        lightsDropped += static_cast<int64_t>(view.list.lights.size() - count);
+        lightsShaded += static_cast<int64_t>(count);
+        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu);
+        ensure(frame.sceneBuffer, frame.sceneCapacity, bytes, sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
+        auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
+        *scene = {};
+        std::copy(view.list.camera.position, view.list.camera.position + 3, scene->cameraExposure);
+        scene->cameraExposure[3] = view.exposure;
+        std::copy(view.list.ambient, view.list.ambient + 3, scene->ambient);
+        scene->counts[0] = static_cast<uint32_t>(count);
+        bool haveCascades = false;
+        if (shadowLight >= 0) {
+            STOK_PROFILE_ZONE("shadow cascades");
+            const RenderLight &sun = view.list.lights[static_cast<size_t>(shadowLight)];
+            ShadowCascadeInput input;
+            std::copy(view.list.camera.viewProjection, view.list.camera.viewProjection + 16, input.viewProjection);
+            std::copy(view.list.camera.position, view.list.camera.position + 3, input.cameraPosition);
+            std::copy(sun.direction, sun.direction + 3, input.lightDirection);
+            input.mapSize = shadowSize;
+            input.distance = view.shadow.distance;
+            input.splitLambda = view.shadow.splitLambda;
+            input.stabilize = view.shadow.stabilize;
+            input.casterMargin = std::max(50.0f, view.shadow.distance);
+            std::string why;
+            haveCascades = computeShadowCascades(input, &cascades, &why);
+            if (!haveCascades && !shadowWarned) {
+                shadowWarned = true;
+                STOK_LOG_WARN(Render, "no shadows: {}", why);
+            }
+        }
+        if (haveCascades) {
+            std::copy(cascades.cameraForward, cascades.cameraForward + 3, scene->cameraForward);
+            scene->cameraForward[3] = cascades.splitFar[cascades.count - 1];
+            scene->shadowParams[0] = view.shadow.normalBiasTexels;
+            scene->shadowParams[1] = view.shadow.depthBiasMeters;
+            scene->shadowParams[2] = static_cast<float>(std::clamp(view.shadow.pcfRadius, 0, 3));
+            scene->shadowParams[3] = 1.0f / static_cast<float>(shadowSize);
+            for (uint32_t c = 0; c < MAX_SHADOW_CASCADES; ++c) {
+                const uint32_t from = std::min(c, cascades.count - 1);
+                scene->cascadeSplits[c] = c < cascades.count ? cascades.splitFar[c] : scene->cameraForward[3];
+                scene->cascadeTexel[c] = cascades.texelWorld[from];
+                scene->cascadeDepthRange[c] = cascades.depthRange[from];
+                std::copy(cascades.viewProjection[from], cascades.viewProjection[from] + 16, scene->cascadeViewProjection[c]);
+            }
+            shadowsThisFrame = true;
+            shadowCascadeCount = cascades.count;
+            shadowCasterCount = static_cast<int64_t>(shadowCasters.size());
+        }
+        auto *gpuLights = reinterpret_cast<LightGpu *>(scene + 1);
+        for (size_t i = 0; i < count; ++i) {
+            const RenderLight &light = view.list.lights[i];
+            LightGpu out{};
+            std::copy(light.position, light.position + 3, out.positionRange);
+            out.positionRange[3] = light.range;
+            glm::vec3 direction(light.direction[0], light.direction[1], light.direction[2]);
+            direction = glm::dot(direction, direction) > 1e-12f ? glm::normalize(direction) : glm::vec3(0.0f, -1.0f, 0.0f);
+            std::memcpy(out.direction, &direction[0], 3 * sizeof(float));
+            for (int c = 0; c < 3; ++c) {
+                out.radiance[c] = light.color[c] * light.intensity;
+            }
+            const float outer = glm::radians(std::clamp(light.outerConeDegrees, 0.1f, 89.9f));
+            const float inner = std::min(glm::radians(std::max(light.innerConeDegrees, 0.0f)), outer);
+            out.spot[0] = 1.0f / std::max(0.001f, std::cos(inner) - std::cos(outer));
+            out.spot[1] = -std::cos(outer) * out.spot[0];
+            out.info[0] = light.type == LightType::Directional ? LIGHT_GPU_DIRECTIONAL : light.type == LightType::Spot ? LIGHT_GPU_SPOT : LIGHT_GPU_POINT;
+            out.info[1] = haveCascades && static_cast<int>(i) == shadowLight ? 1u : 0u;
+            gpuLights[i] = out;
+        }
+        flush(frame.sceneBuffer, bytes);
+
+        if (view.countOverdraw) { // one zeroed uint per frame slot; read back when the slot is prepared again
+            uint64_t capacity = frame.overdrawBuffer.isNull() ? 0 : 256;
+            ensure(frame.overdrawBuffer, capacity, 256, 256, &frame.overdrawAddress, "overdraw");
+            *static_cast<uint32_t *>(device->mappedData(frame.overdrawBuffer)) = 0;
+            flush(frame.overdrawBuffer, sizeof(uint32_t));
+            frame.overdrawPending = true;
+            countingThisFrame = true;
+        }
+    }
+}
+
+void Renderer::Impl::destroyFrameData() {
+    for (FrameData &frame : frameData) {
+        device->destroyBuffer(frame.materialBuffer);
+        device->destroyBuffer(frame.drawBuffer);
+        device->destroyBuffer(frame.sceneBuffer);
+        device->destroyBuffer(frame.overdrawBuffer);
+        frame = {};
+    }
+}
+
 uint32_t Renderer::Impl::takeSlot() {
     for (size_t i = 0; i < retiredSlots.size();) { // the frames that could read a retired slot are done
         if (frames >= retiredSlots[i].second + 2) {
@@ -1372,7 +2481,7 @@ uint32_t Renderer::Impl::takeSlot() {
         freeSlots.pop_back();
         return slot;
     }
-    return nextSlot < MAX_TEXTURES ? nextSlot++ : UINT32_MAX; // UINT32_MAX: the table is full of live and not yet reusable slots
+    return nextSlot < MAX_TEXTURES + FALLBACK_TEXTURES ? nextSlot++ : UINT32_MAX; // UINT32_MAX: the table is full of live and not yet reusable slots
 }
 
 void Renderer::Impl::destroyTextureObjects(TextureEntry &texture) {
@@ -1422,7 +2531,7 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
                                 data.height, gpuFormatName(data.format), levels, expected, data.pixels.size()));
         return {};
     }
-    if (impl_->textures.size() >= MAX_TEXTURES) {
+    if (impl_->userTextureCount() >= static_cast<int64_t>(MAX_TEXTURES)) {
         fail(error, std::format("cannot create texture '{}': the limit of {} textures is reached", name, MAX_TEXTURES));
         return {};
     }
@@ -1506,7 +2615,11 @@ bool Renderer::destroyTexture(TextureHandle texture) {
     return impl_->textures.destroy(texture);
 }
 
-int64_t Renderer::textureCount() const { return static_cast<int64_t>(impl_->textures.size()); }
+int64_t Renderer::textureCount() const { return impl_->userTextureCount(); }
+
+int64_t Renderer::Impl::userTextureCount() const {
+    return static_cast<int64_t>(textures.size()) - (fallbackWhite.isNull() ? 0 : static_cast<int64_t>(FALLBACK_TEXTURES));
+}
 
 bool Renderer::readLastCapture(ImageRgba8 *out, std::string *error) {
     STOK_PROFILE_ZONE("Renderer readLastCapture");
@@ -1569,7 +2682,7 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.drawCalls", impl_->drawCalls);
     stats.setCounter("render.meshes", static_cast<int64_t>(impl_->meshes.size()));
     stats.setCounter("render.triangles", impl_->trianglesDrawn);
-    stats.setCounter("render.textures", static_cast<int64_t>(impl_->textures.size()));
+    stats.setCounter("render.textures", impl_->userTextureCount());
     stats.setCounter("render.quads", impl_->quadsDrawn);
     stats.setCounter("render.lights", impl_->lightsSubmitted);
     stats.setCounter("render.targetBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->target)));
@@ -1578,15 +2691,44 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.ui", impl_->imgui != nullptr ? 1 : 0);
     stats.setCounter("render.uiDraws", impl_->uiDraws);
     stats.setCounter("render.uiVertices", impl_->uiVertices);
+    stats.setCounter("render.materials", static_cast<int64_t>(impl_->materials.size()));
+    int64_t materialBytes = 0;
+    int64_t drawBytes = 0;
+    int64_t sceneBytes = 0;
+    for (const Impl::FrameData &frame : impl_->frameData) {
+        materialBytes += static_cast<int64_t>(impl_->device->bufferBytes(frame.materialBuffer));
+        drawBytes += static_cast<int64_t>(impl_->device->bufferBytes(frame.drawBuffer));
+        sceneBytes += static_cast<int64_t>(impl_->device->bufferBytes(frame.sceneBuffer));
+    }
+    stats.setCounter("render.materialBufferBytes", materialBytes);
+    stats.setCounter("render.drawBufferBytes", drawBytes);
+    stats.setCounter("render.sceneBufferBytes", sceneBytes);
+    stats.setCounter("render.lights.shaded", impl_->lightsShaded);
+    stats.setCounter("render.lights.dropped", impl_->lightsDropped);
+    stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
+    stats.setCounter("render.draws.blend", impl_->drawsBlend);
+    stats.setCounter("render.depth_prepass", impl_->prepassThisFrame ? 1 : 0);
+    stats.setCounter("render.depthPrepass.draws", impl_->prepassDraws);
+    stats.setCounter("render.overdraw.fragments", impl_->overdrawFragments);
+    stats.setCounter("render.overdraw.pixels", static_cast<int64_t>(impl_->width) * impl_->height);
+    stats.setCounter("render.shadow.cascades", impl_->shadowCascadeCount);
+    stats.setCounter("render.shadow.casters", impl_->shadowCasterCount);
+    stats.setCounter("render.shadow.draws", impl_->shadowDrawCalls);
+    stats.setCounter("render.shadow.size", impl_->shadowSize);
+    stats.setCounter("render.shadow.mapBytes", static_cast<int64_t>(impl_->shadowSize) * impl_->shadowSize * 4 * MAX_SHADOW_CASCADES);
+    stats.setCounter("render.graph.passes", impl_->graphPasses);
+    stats.setCounter("render.graph.barriers", impl_->graphBarriers);
+    stats.setCounter("render.graph.transients", impl_->graphTransients);
+    stats.setCounter("render.graph.culled", impl_->graphCulled);
 }
 
 bool parseDebugView(const std::string &text, DebugView *out, std::string *error) {
-    if (text == "none" || text == "normals") {
-        *out = text == "none" ? DebugView::None : DebugView::Normals;
+    if (text == "none" || text == "normals" || text == "base_color") {
+        *out = text == "none" ? DebugView::None : text == "normals" ? DebugView::Normals : DebugView::BaseColor;
         return true;
     }
     if (error != nullptr) {
-        *error = "unknown debug view '" + text + "' (none or normals)";
+        *error = "unknown debug view '" + text + "' (none, normals or base_color)";
     }
     return false;
 }
@@ -1670,7 +2812,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.ui", false, "Draw the Dear ImGui overlay on top of every frame (Task 2.12b; read when the player starts)");
     registry.add<bool>("render.ui_test_window", false, "Show the fixed ImGui test window in the overlay (Task 2.12b; needs render.ui)");
     registry.add<bool>("render.test_cube", false, "Draw the test cube (Task 2.7; read when the player starts)");
-    registry.add<std::string>("render.test_scene", "", "Draw a named test scene instead: overlap_a, overlap_b or convention (Task 2.8; read when the player starts)",
+    registry.add<std::string>("render.test_scene", "", "Draw a named test scene instead: overlap_a, overlap_b, convention, ... spheres, transparent (Task 2.8, 5.2; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   const std::string &name = std::get<std::string>(value);
                                   const auto &names = testSceneNames();
@@ -1687,7 +2829,38 @@ void registerRenderCVars(CVarRegistry &registry) {
     };
     vec3("render.camera_position", "0 1 4", "Camera position \"x y z\" in metres for the debug model view (Task 3.3b; read when the player starts)");
     vec3("render.camera_target", "0 0 0", "Point the camera looks at \"x y z\" for the debug model view (Task 3.3b; read when the player starts)");
-    registry.add<std::string>("render.debug_view", "none", "What meshes show: none (base colour) or normals (Task 3.3b; read when the player starts)",
+    registry.add<double>("render.exposure", 1.0, "Linear multiplier on the lit colour (Task 5.2; replaced by the exposure of Task 5.8; read when the player starts)",
+                         CVAR_NONE, [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= 0.0 && v <= 1e6) ? std::string() : "must be between 0 and 1000000";
+                         });
+    vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
+    registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
+    // Task 5.5, cascaded shadow maps (decision 034)
+    auto ranged = [&](const char *name, double defaultValue, double low, double high, const char *description) {
+        registry.add<double>(name, defaultValue, description, CVAR_NONE, [low, high, name](const CVarValue &value) -> std::string {
+            const double v = std::get<double>(value);
+            return (v >= low && v <= high) ? std::string() : std::format("{} must be between {} and {}, got {}", name, low, high, v);
+        });
+    };
+    registry.add<bool>("render.shadow", true, "Cascaded shadow maps for the first directional light that casts shadows (Task 5.5; read when the player starts)");
+    registry.add<int64_t>("render.shadow.size", 2048, "Texels per side of one shadow cascade, 256..8192 (Task 5.5; read when the renderer is created)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 256 && v <= 8192) ? std::string() : "must be between 256 and 8192, got " + std::to_string(v);
+                          });
+    ranged("render.shadow.distance", 120.0, 1.0, 5000.0, "Metres from the camera where the shadows end (Task 5.5; read when the player starts)");
+    ranged("render.shadow.lambda", 0.85, 0.0, 1.0, "Cascade split spacing: 0 = equal slices, 1 = logarithmic (Task 5.5; read when the player starts)");
+    ranged("render.shadow.normal_bias", 1.5, 0.0, 20.0, "Shadow texels the lit position is moved along the normal (Task 5.5; read when the player starts)");
+    ranged("render.shadow.depth_bias", 0.01, 0.0, 10.0, "Metres the stored shadow depth is pulled towards the light (Task 5.5; read when the player starts)");
+    registry.add<int64_t>("render.shadow.pcf", 1, "Shadow filter radius in taps, 0..3: each tap is a 2x2 hardware comparison (Task 5.5; read when the player starts)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 0 && v <= 3) ? std::string() : "must be between 0 and 3, got " + std::to_string(v);
+                          });
+    registry.add<bool>("render.shadow.stabilize", true, "Snap the cascades to the shadow texel grid so edges do not shimmer when the camera moves (Task 5.5; read when the player starts)");
+    registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
+    registry.add<std::string>("render.debug_view", "none", "What meshes show: none (lit), normals or base_color (the unlit base colour; Task 3.3b, 5.1, 5.2; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

@@ -66,7 +66,7 @@ struct Scene {
 
     // The picture of `draws` seen by `camera`, on a black background.
     ImageRgba8 shoot(std::span<const MeshDraw> draws, const Camera &camera) {
-        RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
+        RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}, .debugView = DebugView::BaseColor};
         const glm::mat4 viewProjection = cameraViewProjection(camera, static_cast<float>(WIDTH) / static_cast<float>(HEIGHT));
         std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));
         view.list.draws = draws;
@@ -204,7 +204,7 @@ TEST_CASE("Depth: the convention scene shows X to the right, Y up and Z towards 
 TEST_CASE("Depth: the depth buffer is a second render target that follows the target size") {
     CleanRun clean;
     Scene scene;
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 3); // colour + depth + HDR scene target
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 4); // colour + depth + HDR scene target + shadow map (Task 5.5)
     CHECK(scene.device->memoryStats().bytes[static_cast<int>(GpuMemoryTag::RenderTarget)] >=
           static_cast<int64_t>(WIDTH) * HEIGHT * 16);
     scene.renderer->renderFrame({}, false);

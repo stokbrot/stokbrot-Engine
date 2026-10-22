@@ -100,6 +100,13 @@ VkFormat gpuFormatToVk(GpuFormat format) {
     case GpuFormat::Bc6hUfloat: return VK_FORMAT_BC6H_UFLOAT_BLOCK;
     case GpuFormat::Bc7Unorm: return VK_FORMAT_BC7_UNORM_BLOCK;
     case GpuFormat::Bc7Srgb: return VK_FORMAT_BC7_SRGB_BLOCK;
+    case GpuFormat::R8Unorm: return VK_FORMAT_R8_UNORM;
+    case GpuFormat::R16Float: return VK_FORMAT_R16_SFLOAT;
+    case GpuFormat::Rg16Float: return VK_FORMAT_R16G16_SFLOAT;
+    case GpuFormat::R32Float: return VK_FORMAT_R32_SFLOAT;
+    case GpuFormat::Rg32Float: return VK_FORMAT_R32G32_SFLOAT;
+    case GpuFormat::Rgba32Float: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case GpuFormat::Rg11B10Float: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -168,6 +175,13 @@ const char *gpuFormatName(GpuFormat format) {
     case GpuFormat::Bc6hUfloat: return "bc6h_ufloat";
     case GpuFormat::Bc7Unorm: return "bc7_unorm";
     case GpuFormat::Bc7Srgb: return "bc7_srgb";
+    case GpuFormat::R8Unorm: return "r8_unorm";
+    case GpuFormat::R16Float: return "r16_float";
+    case GpuFormat::Rg16Float: return "rg16_float";
+    case GpuFormat::R32Float: return "r32_float";
+    case GpuFormat::Rg32Float: return "rg32_float";
+    case GpuFormat::Rgba32Float: return "rgba32_float";
+    case GpuFormat::Rg11B10Float: return "rg11b10_float";
     }
     return "invalid";
 }
@@ -177,8 +191,15 @@ uint32_t gpuFormatBytesPerPixel(GpuFormat format) {
     case GpuFormat::Rgba8Unorm:
     case GpuFormat::Rgba8Srgb:
     case GpuFormat::Bgra8Srgb:
-    case GpuFormat::Depth32Float: return 4;
-    case GpuFormat::Rgba16Float: return 8;
+    case GpuFormat::Depth32Float:
+    case GpuFormat::R32Float:
+    case GpuFormat::Rg16Float:
+    case GpuFormat::Rg11B10Float: return 4;
+    case GpuFormat::Rgba16Float:
+    case GpuFormat::Rg32Float: return 8;
+    case GpuFormat::Rgba32Float: return 16;
+    case GpuFormat::R8Unorm: return 1;
+    case GpuFormat::R16Float: return 2;
     default: return 0; // block-compressed
     }
 }
@@ -325,6 +346,12 @@ GpuImageHandle GpuDevice::createImage(const GpuImageDesc &desc, std::string *err
     if (!validTag(desc.tag)) {
         return fail("invalid memory tag");
     }
+    if (desc.layers == 0 || desc.layers > 2048) {
+        return fail(std::format("{} layers (1 to 2048 allowed)", desc.layers));
+    }
+    if (desc.cube && (desc.layers != 6 || desc.width != desc.height)) {
+        return fail(std::format("a cube image needs 6 layers and a square size (got {} layers, {}x{})", desc.layers, desc.width, desc.height));
+    }
     const VkFormat format = toVk(desc.format);
     if (format == VK_FORMAT_UNDEFINED) {
         return fail("invalid format");
@@ -335,12 +362,12 @@ GpuImageHandle GpuDevice::createImage(const GpuImageDesc &desc, std::string *err
     }
 
     VkImageCreateInfo imageInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    imageInfo.flags = desc.mutableFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0;
+    imageInfo.flags = (desc.mutableFormat ? VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT : 0) | (desc.cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0);
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
     imageInfo.format = format;
     imageInfo.extent = {desc.width, desc.height, 1};
     imageInfo.mipLevels = desc.mipLevels;
-    imageInfo.arrayLayers = 1;
+    imageInfo.arrayLayers = desc.layers;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = toVk(desc.usage);

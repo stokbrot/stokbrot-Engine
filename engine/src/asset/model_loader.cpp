@@ -79,16 +79,28 @@ bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &
     if (result.mesh.isNull()) {
         return fail(error, message);
     }
+    std::map<uint32_t, MaterialHandle> slotMaterials; // one debug material per material slot, shared by its draws
     for (const ModelInstance &instance : model.instances) {
         const ModelMesh &mesh = model.meshes[instance.meshIndex];
         for (uint32_t s = 0; s < mesh.submeshCount; ++s) {
             const size_t submeshIndex = mesh.firstSubmesh + s;
             const ModelSubmesh &submesh = model.submeshes[submeshIndex];
             const ModelLod &lod = model.lod(submeshIndex, 0);
+            MaterialHandle &material = slotMaterials[submesh.materialSlot];
+            if (material.isNull()) {
+                MaterialDesc desc;
+                modelDebugColor(submesh.materialSlot, desc.baseColor);
+                material = renderer.createMaterial(desc, std::format("{}.slot{}", name, submesh.materialSlot), &message);
+                if (material.isNull()) {
+                    destroyModel(renderer, result);
+                    return fail(error, message);
+                }
+                result.materials.push_back(material);
+            }
             MeshDraw draw;
             draw.mesh = result.mesh;
+            draw.material = material;
             std::memcpy(draw.model, instance.world, sizeof(draw.model));
-            modelDebugColor(submesh.materialSlot, draw.baseColor);
             draw.firstIndex = lod.firstIndex;
             draw.indexCount = lod.indexCount;
             draw.vertexOffset = static_cast<int32_t>(submesh.vertexOffset);
@@ -102,53 +114,50 @@ bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &
 
 void applyModelMaterials(Renderer &renderer, Vfs &vfs, Guid modelGuid, UploadedModel *model, int *loadedMaterials, int *missingMaterials) {
     STOK_PROFILE_ZONE("asset applyModelMaterials");
-    struct Slot {
-        bool tried = false;
-        bool ok = false;
-        MaterialData material;
-        TextureHandle texture;
-    };
-    std::map<uint32_t, Slot> slots;
+    std::map<uint32_t, bool> tried; // by material slot
+    std::map<std::pair<uint64_t, uint64_t>, TextureHandle> textures; // by texture GUID; a texture shared by two slots is uploaded once
     int loaded = 0, missing = 0;
     for (size_t i = 0; i < model->draws.size(); ++i) {
         const uint32_t slot = model->drawMaterialSlots[i];
-        if (slot == MODEL_NO_MATERIAL) {
+        if (slot == MODEL_NO_MATERIAL || !tried.emplace(slot, true).second) {
             continue;
         }
-        Slot &entry = slots[slot];
-        if (!entry.tried) {
-            entry.tried = true;
-            std::string error;
-            if (loadCookedMaterial(vfs, modelMaterialGuid(modelGuid, slot), &entry.material, &error)) {
-                entry.ok = true;
-                ++loaded;
-                const Guid textureGuid = entry.material.textures[static_cast<size_t>(MaterialTexture::BaseColor)];
-                if (!textureGuid.isNull()) {
-                    TextureData data;
-                    if (!loadCookedTexture(vfs, textureGuid, &data, &error)) {
-                        STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
-                    } else {
-                        entry.texture = renderer.createTexture(data, "material." + textureGuid.toString(), &error);
-                        if (entry.texture.isNull()) {
-                            STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
-                        } else {
-                            model->textures.push_back(entry.texture);
-                        }
-                    }
-                }
-            } else {
-                ++missing;
-                STOK_LOG_WARN(Asset, "material slot {} of model {} keeps its debug colour: {}", slot, modelGuid.toString(), error);
+        MaterialData material;
+        std::string error;
+        if (!loadCookedMaterial(vfs, modelMaterialGuid(modelGuid, slot), &material, &error)) {
+            ++missing;
+            STOK_LOG_WARN(Asset, "material slot {} of model {} keeps its debug colour: {}", slot, modelGuid.toString(), error);
+            continue;
+        }
+        ++loaded;
+        TextureHandle slotTextures[MATERIAL_TEXTURE_COUNT];
+        for (size_t t = 0; t < MATERIAL_TEXTURE_COUNT; ++t) {
+            const Guid textureGuid = material.textures[t];
+            if (textureGuid.isNull()) {
+                continue;
             }
+            const auto key = std::make_pair(textureGuid.high, textureGuid.low);
+            if (const auto found = textures.find(key); found != textures.end()) {
+                slotTextures[t] = found->second;
+                continue;
+            }
+            TextureData data;
+            if (!loadCookedTexture(vfs, textureGuid, &data, &error)) {
+                STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
+                continue;
+            }
+            const TextureHandle texture = renderer.createTexture(data, "material." + textureGuid.toString(), &error);
+            if (texture.isNull()) {
+                STOK_LOG_WARN(Asset, "material slot {} of model {}: {}", slot, modelGuid.toString(), error);
+                continue;
+            }
+            model->textures.push_back(texture);
+            textures.emplace(key, texture);
+            slotTextures[t] = texture;
         }
-        if (!entry.ok) {
-            continue;
+        if (!renderer.updateMaterial(model->draws[i].material, makeMaterialDesc(material, slotTextures), &error)) {
+            STOK_LOG_WARN(Asset, "material slot {} of model {} keeps its debug colour: {}", slot, modelGuid.toString(), error);
         }
-        MeshDraw &draw = model->draws[i];
-        std::copy(entry.material.baseColorFactor, entry.material.baseColorFactor + 4, draw.baseColor);
-        draw.texture = entry.texture;
-        draw.alphaCutoff = entry.material.alphaMode == AlphaMode::Mask ? std::max(entry.material.alphaCutoff, 1.0f / 255.0f) : 0.0f;
-        draw.doubleSided = entry.material.doubleSided;
     }
     if (loadedMaterials != nullptr) {
         *loadedMaterials = loaded;
@@ -159,6 +168,9 @@ void applyModelMaterials(Renderer &renderer, Vfs &vfs, Guid modelGuid, UploadedM
 }
 
 void destroyModel(Renderer &renderer, UploadedModel &model) {
+    for (const MaterialHandle material : model.materials) { // before the textures they use
+        renderer.destroyMaterial(material);
+    }
     for (const TextureHandle texture : model.textures) {
         renderer.destroyTexture(texture);
     }

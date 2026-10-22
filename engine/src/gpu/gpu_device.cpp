@@ -10,8 +10,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <format>
 #include <mutex>
+#include <string_view>
 
 STOK_DEFINE_LOG_CATEGORY(Gpu, "gpu")
 
@@ -55,6 +57,9 @@ const FeatureEntry REQUIRED_FEATURES[] = {
     STOK_GPU_FEATURE(core.features, samplerAnisotropy, "1.0"),              // 2.9 samplers
     STOK_GPU_FEATURE(core.features, shaderInt64, "1.0"),                    // 2.7 buffer addresses in shaders
     STOK_GPU_FEATURE(core.features, textureCompressionBC, "1.0"),           // 3.4a BC1..BC7 textures
+    STOK_GPU_FEATURE(core.features, depthBiasClamp, "1.0"),                 // 5.4a shadow depth bias with a clamp
+    STOK_GPU_FEATURE(core.features, imageCubeArray, "1.0"),                 // 5.4a cube array views (point shadows, IBL probes)
+    STOK_GPU_FEATURE(core.features, shaderStorageImageExtendedFormats, "1.0"), // 5.4a storage images in rg16f, r16f, ... (post, IBL)
     STOK_GPU_FEATURE(v11, shaderDrawParameters, "1.1"),                     // 2.7 base vertex/instance in shaders
     STOK_GPU_FEATURE(v12, bufferDeviceAddress, "1.2"),                      // 2.7 vertex pulling
     STOK_GPU_FEATURE(v12, scalarBlockLayout, "1.2"),                        // 2.7 C++-like buffer layout
@@ -257,6 +262,10 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
     }
 
     bool validation = config.validation;
+    char syncEnvironment[8] = {};
+    size_t syncEnvironmentLength = 0;
+    getenv_s(&syncEnvironmentLength, syncEnvironment, sizeof(syncEnvironment), "STOK_SYNC_VALIDATION");
+    const bool syncValidation = config.syncValidation || std::string_view(syncEnvironment) == "1";
     if (validation && !validationLayerInstalled()) {
         STOK_LOG_WARN(Gpu, "{} is not installed (Vulkan SDK); running without validation", VALIDATION_LAYER);
         validation = false;
@@ -284,6 +293,9 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
             for (uint32_t i = 0; i < extensionCount; ++i) {
                 builder.enable_extension(extensions[i]);
             }
+        }
+        if (validation && syncValidation) {
+            builder.add_validation_feature_enable(VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
         }
         if (validation) {
             builder.enable_validation_layers(true)
@@ -433,9 +445,11 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
                   .type = deviceTypeName(chosen->type),
                   .apiVersion = versionString(chosen->apiVersion),
                   .driver = chosen->driver,
-                  .validation = validation};
+                  .validation = validation,
+                  .syncValidation = validation && syncValidation};
     STOK_LOG_INFO(Gpu, "{} ({}, Vulkan {}, driver {}), validation {}", impl->info.name, impl->info.type,
-                  impl->info.apiVersion, impl->info.driver, validation ? "on" : "off");
+                  impl->info.apiVersion, impl->info.driver,
+                  validation ? (syncValidation ? "on (with synchronization validation)" : "on") : "off");
     return std::unique_ptr<GpuDevice>(new GpuDevice(std::move(impl)));
 }
 
@@ -482,6 +496,9 @@ void registerGpuCVars(CVarRegistry &registry) {
     }
     registry.add("gpu.validation", STOK_ASSERTS_ENABLED != 0,
                  "Enable the Vulkan validation layer (read when the GPU device is created; default on in debug and dev builds)");
+    registry.add("gpu.sync_validation", false,
+                 "Also enable the validation layer's synchronization validation: missing barriers become validation errors "
+                 "(read when the GPU device is created; slower; STOK_SYNC_VALIDATION=1 does the same for every device)");
     registry.add<std::string>(
         "gpu.present_mode", "fifo",
         "Present mode of a window: fifo (vsync), fifo_relaxed, mailbox (vsync without waiting) or immediate (tearing); "

@@ -105,6 +105,10 @@ VkPipeline GpuDevice::Impl::createGraphicsPipeline(const GpuGraphicsPipelineDesc
     raster.cullMode = desc.cullMode;
     raster.frontFace = desc.frontFace;
     raster.lineWidth = 1.0f;
+    raster.depthBiasEnable = desc.depthBias ? VK_TRUE : VK_FALSE; // Task 5.4a: shadow maps push their depth away from the light
+    raster.depthBiasConstantFactor = desc.depthBiasConstant;
+    raster.depthBiasClamp = desc.depthBiasClamp;
+    raster.depthBiasSlopeFactor = desc.depthBiasSlope;
     VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 

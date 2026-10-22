@@ -29,15 +29,22 @@ add_executable(stok_tests
     core/vfs_tests.cpp
     core/window_input_tests.cpp
     core/window_tests.cpp
+    gpu/gpu_compute_tests.cpp
     gpu/gpu_device_tests.cpp
     gpu/gpu_frame_tests.cpp
     gpu/gpu_resource_tests.cpp
     gpu/gpu_swapchain_tests.cpp
     render/camera_tests.cpp
+    render/render_graph_tests.cpp
+    render/shadow_cascade_tests.cpp
+    render/shadow_tests.cpp
     render/depth_tests.cpp
     render/texture_tests.cpp
     render/pass_timing_tests.cpp
     render/mesh_tests.cpp
+    render/material_tests.cpp
+    render/pbr_tests.cpp
+    render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
     scene/reflection_tests.cpp
@@ -123,6 +130,14 @@ add_test(NAME golden_models
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
             ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/models ${CMAKE_CURRENT_SOURCE_DIR}/golden)
 set_tests_properties(golden_models PROPERTIES LABELS fast TIMEOUT 180)
+
+# Task 5.2: normal-map orientation on the Khronos NormalTangentTest model (cooked tangents, lit); SKIPPED (77) when not downloaded
+add_test(NAME golden_normal_tangent
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/normal_tangent_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/external/normal_tangent_test ${CMAKE_CURRENT_SOURCE_DIR}/golden
+            ${CMAKE_BINARY_DIR}/normal_tangent_work)
+set_tests_properties(golden_normal_tangent PROPERTIES LABELS fast TIMEOUT 300 SKIP_RETURN_CODE 77)
 
 # Task 4.5a: the player loads scene files (the sandbox's start scene, --scene, broken files) and draws them from entities
 add_test(NAME scene_player

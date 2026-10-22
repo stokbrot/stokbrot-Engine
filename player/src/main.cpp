@@ -152,6 +152,9 @@ int main(int argc, char **argv) {
     std::optional<stok::UploadedModel> debugModel; // a cooked model loaded by GUID (render.debug_model, Task 3.3b)
     stok::Camera debugCamera;                      // render.camera_position / render.camera_target
     std::optional<FlyCamera> flyCamera;            // Task 3.9: moves debugCamera or the test scene's camera with the input
+    float ambient[3] = {0.0f, 0.0f, 0.0f};         // render.ambient (Task 5.2)
+    // the light of the scenes that bring none (test cube, debug model, the older test scenes): a sun from the upper left and the front, 3 lux
+    const stok::RenderLight defaultSun = {.type = stok::LightType::Directional, .direction = {0.35f, -0.55f, -0.75f}, .intensity = 3.0f};
     std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
     std::optional<stok::AssetManager> assets;   // after the renderer, so it goes first (Task 3.6a)
     stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
@@ -452,6 +455,7 @@ int main(int argc, char **argv) {
         gpu = stok::GpuDevice::create(
             {.appName = project ? project->name() : "Stokbrot Player",
              .validation = std::get<bool>(cvars.info("gpu.validation")->value),
+             .syncValidation = std::get<bool>(cvars.info("gpu.sync_validation")->value),
              .window = presenting ? window.get() : nullptr,
              .simulateMissingFeature = std::get<std::string>(cvars.info("gpu.simulate_missing_feature")->value)},
             &error);
@@ -465,12 +469,14 @@ int main(int argc, char **argv) {
         stats.setRunValue("gpu.apiVersion", device.apiVersion);
         stats.setRunValue("gpu.driver", device.driver);
         stats.setRunValue("gpu.validation", device.validation);
+        stats.setRunValue("gpu.sync_validation", device.syncValidation);
 
         renderer = stok::Renderer::create(*gpu,
                                           {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
                                            .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
                                            .vfs = &vfs,
-                                           .ui = std::get<bool>(cvars.info("render.ui")->value)},
+                                           .ui = std::get<bool>(cvars.info("render.ui")->value),
+                                           .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value))},
                                           &error);
         if (!renderer) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
@@ -501,6 +507,17 @@ int main(int argc, char **argv) {
     if (renderer) {
         // validated by the cvars, so these cannot fail
         stok::parseDebugView(std::get<std::string>(cvars.info("render.debug_view")->value), &renderView.debugView, nullptr);
+        stok::parseVec3(std::get<std::string>(cvars.info("render.ambient")->value), ambient, nullptr);
+        renderView.exposure = static_cast<float>(std::get<double>(cvars.info("render.exposure")->value));
+        renderView.depthPrepass = std::get<bool>(cvars.info("render.depth_prepass")->value);
+        renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),
+                             .distance = static_cast<float>(std::get<double>(cvars.info("render.shadow.distance")->value)),
+                             .splitLambda = static_cast<float>(std::get<double>(cvars.info("render.shadow.lambda")->value)),
+                             .normalBiasTexels = static_cast<float>(std::get<double>(cvars.info("render.shadow.normal_bias")->value)),
+                             .depthBiasMeters = static_cast<float>(std::get<double>(cvars.info("render.shadow.depth_bias")->value)),
+                             .pcfRadius = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value)),
+                             .stabilize = std::get<bool>(cvars.info("render.shadow.stabilize")->value)};
+        renderView.countOverdraw = std::get<bool>(cvars.info("render.overdraw")->value);
         float position[3], target[3];
         stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value), position, nullptr);
         stok::parseVec3(std::get<std::string>(cvars.info("render.camera_target")->value), target, nullptr);
@@ -756,14 +773,20 @@ int main(int argc, char **argv) {
                     stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()),
                                                      renderView.list.camera.viewProjection);
                     renderView.list.draws = testMeshes;
+                    renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
                 }
                 if (renderer && sceneRuntime) {
                     renderView.list = sceneRuntime->renderList();
+                    if (renderView.list.lights.empty()) { // no light entities yet (Task 5.3): the player's default sun
+                        renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
+                    }
                 } else if (renderer && debugModel) { // render.model_materials=false: the palette model, no entities
                     const glm::mat4 viewProjection = stok::cameraViewProjection(
                         debugCamera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
                     std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
+                    std::copy(&debugCamera.position[0], &debugCamera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = debugModel->draws;
+                    renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
                 }
                 if (renderer && debugTextureRef.valid()) {
                     debugQuad.texture = debugTextureRef.gpu();
@@ -773,8 +796,15 @@ int main(int argc, char **argv) {
                     const glm::mat4 viewProjection = stok::cameraViewProjection(
                         testScene->camera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
                     std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
+                    std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
                     renderView.quads = testScene->quads;
+                    renderView.list.lights = testScene->ownLighting ? std::span<const stok::RenderLight>(testScene->lights)
+                                                                    : std::span<const stok::RenderLight>(&defaultSun, 1);
+                }
+                if (renderer) {
+                    const float *sceneAmbient = testScene && testScene->ownLighting ? testScene->ambient : ambient;
+                    std::copy(sceneAmbient, sceneAmbient + 3, renderView.list.ambient);
                 }
                 if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
                     renderer->renderFrame(renderView, options.screenshot.has_value());

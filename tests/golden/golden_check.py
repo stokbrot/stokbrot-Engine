@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tri = tmp / "tri"
     tri.mkdir()
     # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
-    for run, expect_hit in (("cold", 1), ("warm", 4)):
+    for run, expect_hit in (("cold", 5), ("warm", 13)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 4 pipelines (triangle, mesh, mesh double sided, textured), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 4 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 13 pipelines (triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, textured), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 13 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -166,7 +166,7 @@ with tempfile.TemporaryDirectory() as tmp:
     r = subprocess.run(
         [PLAYER, "--headless", "--user-dir", str(tmp / "cube_user"), "--frames", "3", "--screenshot", str(shot_cube),
          "--stats", str(stats_cube), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
-         "--set", "render.test_cube=true"], capture_output=True, text=True, timeout=60)
+         "--set", "render.test_cube=true", "--set", "render.debug_view=base_color"], capture_output=True, text=True, timeout=60)
     check("cube: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
     r = compare(shot_cube, GOLDEN_DIR / "cube_128x96.png")
     check("cube: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
@@ -174,8 +174,8 @@ with tempfile.TemporaryDirectory() as tmp:
     c = c.get("counters", c)
     check("cube: zero validation errors and warnings, nothing leaked",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-    check("cube: 2 uploads (1296 bytes), 1 mesh, 3 draw calls of 12 triangles, staging freed",
-          c.get("gpu.uploads") == 2 and c.get("gpu.upload.bytes") == 1296 and c.get("render.meshes") == 1
+    check("cube: 4 uploads (1304 bytes: the cube and the two 1x1 fallback textures), 1 mesh, 3 draw calls of 12 triangles, staging freed",
+          c.get("gpu.uploads") == 4 and c.get("gpu.upload.bytes") == 1304 and c.get("render.meshes") == 1
           and c.get("render.drawCalls") == 3 and c.get("render.triangles") == 36 and c.get("gpu.memory.staging.count") == 0,
           {k: v for k, v in c.items() if "upload" in k or k.startswith("render.") or "staging" in k})
 
@@ -186,7 +186,7 @@ for scene in ("overlap_a", "overlap_b", "convention"):
     r = subprocess.run(
         [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_scene),
          "--stats", str(stats_scene), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
-         "--set", f"render.test_scene={scene}"], capture_output=True, text=True, timeout=60)
+         "--set", f"render.test_scene={scene}", "--set", "render.debug_view=base_color"], capture_output=True, text=True, timeout=60)
     check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
     r = compare(shot_scene, GOLDEN_DIR / f"{scene}_128x96.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
     check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
@@ -205,7 +205,7 @@ for scene, textures, quads in (("textured_mips", 1, 3), ("bindless_8", 8, 24)):
     r = subprocess.run(
         [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_tex),
          "--stats", str(stats_tex), "--set", "gpu.validation=true", "--set", "render.width=128", "--set", "render.height=96",
-         "--set", f"render.test_scene={scene}"], capture_output=True, text=True, timeout=60)
+         "--set", f"render.test_scene={scene}", "--set", "render.debug_view=base_color"], capture_output=True, text=True, timeout=60)
     check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
     r = compare(shot_tex, GOLDEN_DIR / f"{scene}_128x96.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
     check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
@@ -214,6 +214,72 @@ for scene, textures, quads in (("textured_mips", 1, 3), ("bindless_8", 8, 24)):
     check(f"{scene}: zero validation errors and warnings, nothing leaked, {textures} texture(s) and {quads} quads drawn",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
           and c.get("render.textures") == textures and c.get("render.quads") == quads, {k: v for k, v in c.items() if k.startswith("render.")})
+
+# Task 5.2: the lit PBR view (the default). 7x7 spheres, metal 0..1 across and roughness 0..1 down, lit by the scene's own lights
+# (render.lights.shaded counts the lights shaded in the last frame), and sorted alpha blending. The numeric BRDF check is in pbr_tests.
+for scene, lights in (("spheres", 6), ("transparent", 0)):
+    shot_pbr, stats_pbr = tmp / f"{scene}.png", tmp / f"{scene}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_pbr),
+         "--stats", str(stats_pbr), "--set", "gpu.validation=true", "--set", "render.width=256", "--set", "render.height=256",
+         "--set", f"render.test_scene={scene}"], capture_output=True, text=True, timeout=60)
+    check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_pbr, GOLDEN_DIR / f"{scene}_256x256.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_pbr.read_text()) if stats_pbr.exists() else {}
+    c = c.get("counters", c)
+    check(f"{scene}: zero validation errors and warnings, nothing leaked, {lights} lights shaded",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.lights.shaded") == lights, {k: v for k, v in c.items() if k.startswith("render.")})
+    # Task 5.3: the same image without the depth pre-pass (exactly, no tolerance), and the fragments the lit pass shades with and without it
+    counts = {}
+    for prepass in ("true", "false"):
+        shot_pp, stats_pp = tmp / f"{scene}_prepass_{prepass}.png", tmp / f"{scene}_prepass_{prepass}.json"
+        r = subprocess.run(
+            [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_pp),
+             "--stats", str(stats_pp), "--set", "gpu.validation=true", "--set", "render.width=256", "--set", "render.height=256",
+             "--set", f"render.test_scene={scene}", "--set", f"render.depth_prepass={prepass}", "--set", "render.overdraw=true"],
+            capture_output=True, text=True, timeout=60)
+        check(f"{scene}: player exits 0 with render.depth_prepass={prepass}", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+        r = compare(shot_pp, GOLDEN_DIR / f"{scene}_256x256.png", "--tolerance", "0")
+        check(f"{scene}: render.depth_prepass={prepass} is pixel-identical to the golden", r.returncode == 0, r.stdout + r.stderr)
+        c = json.loads(stats_pp.read_text()) if stats_pp.exists() else {}
+        c = c.get("counters", c)
+        counts[prepass] = c.get("render.overdraw.fragments", 0)
+        check(f"{scene}: render.depth_prepass={prepass} - validation clean, pre-pass stat {1 if prepass == 'true' else 0}",
+              c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0
+              and c.get("render.depth_prepass") == (1 if prepass == "true" else 0), {k: v for k, v in c.items() if k.startswith("render.")})
+        if prepass == "true" and c.get("gpu.timestamps") == 1:
+            check(f"{scene}: gpu.pass.depth_prepass.us is reported", "gpu.pass.depth_prepass.us" in c, sorted(k for k in c if k.startswith("gpu.pass")))
+    check(f"{scene}: the pre-pass shades no more fragments than without it ({counts['true']} vs {counts['false']})",
+          0 < counts["true"] <= counts["false"], counts)
+
+# Task 5.5: cascaded shadow maps. A sun with castsShadows over boxes, spheres and a pole; the shadow pass must have run (4 cascades,
+# 14 casters, 56 draws, a gpu.pass.shadow.us entry when timestamps exist) and switching shadows off must change the picture.
+shot_sh, stats_sh = tmp / "shadows.png", tmp / "shadows.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "shadows_user"), "--frames", "3", "--screenshot", str(shot_sh),
+     "--stats", str(stats_sh), "--set", "gpu.validation=true", "--set", "render.width=320", "--set", "render.height=180",
+     "--set", "render.test_scene=shadows"], capture_output=True, text=True, timeout=60)
+check("shadows: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_sh, GOLDEN_DIR / "shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("shadows: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+c = json.loads(stats_sh.read_text()) if stats_sh.exists() else {}
+c = c.get("counters", c)
+check("shadows: zero validation errors and warnings, nothing leaked, 4 cascades, 14 casters, 56 shadow draws",
+      c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+      and c.get("render.shadow.cascades") == 4 and c.get("render.shadow.casters") == 14 and c.get("render.shadow.draws") == 56,
+      {k: v for k, v in c.items() if k.startswith("render.shadow")})
+if c.get("gpu.timestamps") == 1:
+    check("shadows: gpu.pass.shadow.us is reported", "gpu.pass.shadow.us" in c, sorted(k for k in c if k.startswith("gpu.pass")))
+shot_off = tmp / "shadows_off.png"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "shadows_user"), "--frames", "3", "--screenshot", str(shot_off),
+     "--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=shadows", "--set", "render.shadow=false"],
+    capture_output=True, text=True, timeout=60)
+check("shadows: player exits 0 with render.shadow=false", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_off, GOLDEN_DIR / "shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("shadows: with render.shadow=false the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
 
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"

@@ -5,9 +5,17 @@
 #include "stok/core/profile.hpp"
 #include "stok/core/vfs.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace stok {
+
+static_assert(MATERIAL_TEXTURE_COUNT == MATERIAL_TEXTURE_SLOTS && static_cast<uint32_t>(MaterialTexture::BaseColor) == static_cast<uint32_t>(MaterialTextureSlot::BaseColor) &&
+                  static_cast<uint32_t>(MaterialTexture::Normal) == static_cast<uint32_t>(MaterialTextureSlot::Normal) &&
+                  static_cast<uint32_t>(MaterialTexture::MetallicRoughness) == static_cast<uint32_t>(MaterialTextureSlot::MetallicRoughness) &&
+                  static_cast<uint32_t>(MaterialTexture::Occlusion) == static_cast<uint32_t>(MaterialTextureSlot::Occlusion) &&
+                  static_cast<uint32_t>(MaterialTexture::Emissive) == static_cast<uint32_t>(MaterialTextureSlot::Emissive),
+              "the renderer's material texture slots are the asset's");
 
 bool loadCookedMaterial(Vfs &vfs, Guid guid, MaterialData *out, std::string *error) {
     STOK_PROFILE_ZONE("asset loadCookedMaterial");
@@ -36,6 +44,21 @@ bool loadCookedMaterial(Vfs &vfs, Guid guid, MaterialData *out, std::string *err
     }
     *out = std::move(*material);
     return true;
+}
+
+MaterialDesc makeMaterialDesc(const MaterialData &data, const TextureHandle (&textures)[MATERIAL_TEXTURE_COUNT]) {
+    MaterialDesc desc;
+    std::copy(data.baseColorFactor, data.baseColorFactor + 4, desc.baseColor);
+    std::copy(data.emissiveFactor, data.emissiveFactor + 3, desc.emissive);
+    desc.metallic = data.metallicFactor;
+    desc.roughness = data.roughnessFactor;
+    desc.alphaMode = data.alphaMode == AlphaMode::Mask ? MaterialAlphaMode::Mask
+                     : data.alphaMode == AlphaMode::Blend ? MaterialAlphaMode::Blend
+                                                          : MaterialAlphaMode::Opaque;
+    desc.alphaCutoff = data.alphaMode == AlphaMode::Mask ? std::max(data.alphaCutoff, 1.0f / 255.0f) : data.alphaCutoff;
+    desc.doubleSided = data.doubleSided;
+    std::copy(textures, textures + MATERIAL_TEXTURE_COUNT, desc.textures);
+    return desc;
 }
 
 } // namespace stok

@@ -16,6 +16,10 @@ namespace stok {
 // Face colours (linear): +X red, -X cyan, +Y green, -Y magenta, +Z blue, -Z yellow.
 STOK_API MeshData makeColorCube(float halfSize = 0.5f);
 
+// A UV sphere centred on the origin (Task 5.2): `segments` around the Y axis, `rings` from pole to pole, outward normals, uv u around and
+// v down, tangent along +u, counter-clockwise seen from outside.
+STOK_API MeshData makeUvSphere(float radius, uint32_t segments = 48, uint32_t rings = 24);
+
 // A fixed orthographic "isometric" view for the test cube: looks at the origin from above, in front and to the right, so
 // the +Y, +Z and +X faces are visible. Column-major, maps to Vulkan clip space (y down, depth 0..1); `aspect` = width / height.
 STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
@@ -31,6 +35,10 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //                LinearMipNearest so every mip level is a visible band of its own grey.
 //   bindless_8     (Task 2.10) 8 quads in a 4 x 2 grid, each with its own texture (a different colour and a different number of
 //                checker cells), drawn in scrambled order: the fragment shader picks the texture by the index in the push constants.
+//   spheres      (Task 5.2) 7 x 7 spheres: metallic 0..1 left to right, roughness 0.05..1 bottom to top, lit by a sun and a point light.
+//   shadows      (Task 5.5) a long ground with boxes, a pole and spheres at growing distances under a sun that casts cascaded shadows.
+//   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
+//                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,
 // a progress bar and a plot, at fixed places with fixed values. No input reaches it, so every frame looks the same.
 STOK_API void drawUiTestWindow();
@@ -40,6 +48,11 @@ struct TestScene {
     std::vector<MeshDraw> draws;
     std::vector<QuadDraw> quads; // Task 2.9
     Camera camera;
+    // Task 5.2: the lights of the scene and its ambient radiance; a scene without lights leaves the choice to the caller (the player adds a
+    // default sun). `ownLighting` is true for the scenes that set both on purpose (spheres, transparent), even when `lights` is empty.
+    std::vector<RenderLight> lights;
+    float ambient[3] = {0.0f, 0.0f, 0.0f};
+    bool ownLighting = false;
 };
 STOK_API const std::vector<std::string> &testSceneNames();
 // false and a message in `error` for an unknown name or a mesh that cannot be created

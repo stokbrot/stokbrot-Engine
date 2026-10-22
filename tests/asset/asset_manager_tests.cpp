@@ -161,13 +161,18 @@ TEST_CASE("AssetManager: a model loads with its materials and textures and unloa
         const std::vector<MeshDraw> &draws = model.draws();
         REQUIRE(draws.size() == 2);
         // the ring: alpha mask, double sided, textured; the backdrop: opaque, blue, no texture
-        CHECK(draws[0].alphaCutoff == doctest::Approx(0.5f));
-        CHECK(draws[0].doubleSided);
-        CHECK_FALSE(draws[0].texture.isNull());
-        CHECK(draws[1].alphaCutoff == 0.0f);
-        CHECK_FALSE(draws[1].doubleSided);
-        CHECK(draws[1].texture.isNull());
-        CHECK(draws[1].baseColor[2] == doctest::Approx(0.8f));
+        const MaterialDesc *ring = world.renderer->materialDesc(draws[0].material);
+        const MaterialDesc *backdrop = world.renderer->materialDesc(draws[1].material);
+        REQUIRE(ring != nullptr);
+        REQUIRE(backdrop != nullptr);
+        CHECK(ring->alphaMode == MaterialAlphaMode::Mask);
+        CHECK(ring->alphaCutoff == doctest::Approx(0.5f));
+        CHECK(ring->doubleSided);
+        CHECK_FALSE(ring->textures[0].isNull());
+        CHECK(backdrop->alphaMode == MaterialAlphaMode::Opaque);
+        CHECK_FALSE(backdrop->doubleSided);
+        CHECK(backdrop->textures[0].isNull());
+        CHECK(backdrop->baseColor[2] == doctest::Approx(0.8f));
 
         AssetManagerStats stats = assets.stats();
         CHECK(stats.models.perState[static_cast<size_t>(AssetState::Ready)] == 1);
@@ -187,7 +192,7 @@ TEST_CASE("AssetManager: a model loads with its materials and textures and unloa
         // the texture is kept by the material, which is kept by the model
         TextureRef texture = assets.loadTexture(ringTextureGuid());
         CHECK(texture.useCount() == 2);
-        CHECK(texture.gpu() == draws[0].texture);
+        CHECK(texture.gpu() == ring->textures[0]);
 
         model.reset();
         copy.reset();
@@ -339,7 +344,7 @@ TEST_CASE("AssetManager async: a load returns Queued at once and update uploads 
     CHECK(model.ready());
     CHECK(missing.state() == AssetState::Failed);
     REQUIRE(model.draws().size() == 2);
-    CHECK_FALSE(model.draws()[0].texture.isNull()); // the material and its texture came through update() as well
+    CHECK_FALSE(world.renderer->materialDesc(model.draws()[0].material)->textures[0].isNull()); // the material and its texture came through update() as well
     const AssetManagerStats stats = assets.stats();
     CHECK(stats.models.perState[static_cast<size_t>(AssetState::Ready)] == 1);
     CHECK(stats.materials.perState[static_cast<size_t>(AssetState::Ready)] == 2);
@@ -382,7 +387,7 @@ TEST_CASE("AssetManager async: the upload budget limits each update and every as
         CHECK(now.lastUpdateUploadedBytes <= std::max(modelBytes, now.textures.gpuBytes)); // never more than one big asset
     }
     CHECK(texture.ready());
-    CHECK(model.draws()[0].texture == texture.gpu());
+    CHECK(world.renderer->materialDesc(model.draws()[0].material)->textures[0] == texture.gpu());
 
     // a generous budget takes everything in one go
     assets.setUploadBudget(1ll << 30);
@@ -597,7 +602,7 @@ TEST_CASE("AssetManager reload: a model brings its materials and textures along,
     assets.finishLoading();
     REQUIRE(model.ready());
     const MeshHandle meshBefore = model.draws()[0].mesh;
-    const TextureHandle textureBefore = model.draws()[0].texture;
+    const TextureHandle textureBefore = world.renderer->materialDesc(model.draws()[0].material)->textures[0];
     REQUIRE_FALSE(textureBefore.isNull());
 
     recookRingTexture(world, TextureKind::Mask);
@@ -611,9 +616,9 @@ TEST_CASE("AssetManager reload: a model brings its materials and textures along,
     CHECK(assets.stats().reloadedTotal == 4); // the model, its two materials, the texture
     CHECK(assets.stats().reloadFailedTotal == 0);
     CHECK_FALSE(model.draws()[0].mesh == meshBefore);
-    CHECK_FALSE(model.draws()[0].texture == textureBefore);
-    CHECK(model.draws()[1].texture.isNull());
-    CHECK(model.draws()[0].alphaCutoff == doctest::Approx(0.5f));
+    CHECK_FALSE(world.renderer->materialDesc(model.draws()[0].material)->textures[0] == textureBefore);
+    CHECK(world.renderer->materialDesc(model.draws()[1].material)->textures[0].isNull());
+    CHECK(world.renderer->materialDesc(model.draws()[0].material)->alphaCutoff == doctest::Approx(0.5f));
 
     // asking again while a reload is under way ends in one more reload, not a crash or a lost request
     assets.reload(MODEL_GUID);

@@ -78,6 +78,17 @@
         "Sponza.gltf": "646c10cbc8fab990ca29f363e90e2d65155f3a3569506852eb1434a9465b9501",
         "white.png": "e2ab2939dda535ad28779e41c20c98368f630f29c5824a0a5a430f47b3b6da12"
       }
+    },
+    {
+      "folder": "normal_tangent_test",
+      "path": "Models/NormalTangentTest/glTF",
+      "files": {
+        "NormalTangentTest.gltf": "ef2b152063304ebb0314646d3d1610cdc680e131d2cbfef10972dc6120d4dd18",
+        "NormalTangentTest0.bin": "2d0fc6d43cb11b61a746bc80218b5e9e6c60dcc40f86d4a3f4fdbf11909cd990",
+        "NormalTangentTest_BaseColor.png": "4182902c6dc833b48c0325568c2c5bd3e2d5fc04e27a8dc1917ced2818e1fac1",
+        "NormalTangentTest_Normal.png": "9cebea6c513ddfb1f5f5c761c08bca1468d2283a3cd9772bba3a57e484862ead",
+        "NormalTangentTest_OcclusionRoughnessMetallic.png": "3fff511720bea1fd8590ddb7b62090700e812e39ca71dd3200493093ad704399"
+      }
     }
   ]
 }

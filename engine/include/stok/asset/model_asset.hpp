@@ -26,7 +26,9 @@ inline constexpr uint32_t MODEL_NO_MATERIAL = 0xFFFFFFFFu;
 inline constexpr uint32_t MODEL_MAX_LODS = 8;
 
 // ModelSubmesh::flags
-inline constexpr uint32_t SUBMESH_HAS_TANGENTS = 1u << 0; // the vertex tangents come from the source (else all zero)
+inline constexpr uint32_t SUBMESH_HAS_TANGENTS = 1u << 0; // the vertex tangents come from the source
+inline constexpr uint32_t SUBMESH_TANGENTS_GENERATED = 1u << 1; // Task 5.2: the source had none; the importer computed them from the UVs
+// (a submesh with neither flag has all-zero tangents: no UVs, so the lit shader draws it without a normal map)
 
 // AABB and bounding sphere. The sphere is centred on the AABB centre and encloses every vertex.
 struct ModelBounds {

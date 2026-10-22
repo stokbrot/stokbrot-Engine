@@ -16,6 +16,11 @@
 namespace {
 
 using namespace stok;
+// The renderer uploads two 1x1 fallback textures (white, flat normal) when it is created (Task 5.1).
+constexpr uint64_t FALLBACK_UPLOADS = 2;
+constexpr uint64_t FALLBACK_BYTES = 8;
+constexpr uint64_t FALLBACK_TEXTURES = 2;
+
 namespace fs = std::filesystem;
 
 struct CleanRun {
@@ -97,7 +102,7 @@ TEST_CASE("Mesh: the indexed cube is drawn from a buffer address with the right 
     CHECK(scene.renderer->meshCount() == 1);
 
     const MeshDraw draws[] = {{.mesh = cube, .axisColors = true}};
-    RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
+    RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}, .debugView = DebugView::BaseColor};
     makeTestCubeViewProjection(128.0f / 96.0f, view.list.camera.viewProjection);
     view.list.draws = draws;
     scene.renderer->renderFrame(view, true);
@@ -115,8 +120,8 @@ TEST_CASE("Mesh: the indexed cube is drawn from a buffer address with the right 
     CHECK(channel(45, 62, 0) + channel(45, 62, 1) == 0);
     CHECK(channel(83, 62, 0) == 255);
     CHECK(channel(83, 62, 1) + channel(83, 62, 2) == 0);
-    CHECK(scene.device->uploadStats().uploads == 2); // vertices and indices
-    CHECK(scene.device->uploadStats().bytes == 24 * 48 + 36 * 4);
+    CHECK(scene.device->uploadStats().uploads == 2 + FALLBACK_UPLOADS); // vertices and indices
+    CHECK(scene.device->uploadStats().bytes == 24 * 48 + 36 * 4 + FALLBACK_BYTES);
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Geometry)] == 2);
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Staging)] == 0); // staging is gone after the copy
     CHECK(scene.renderer->framesRendered() == 1);
@@ -142,7 +147,7 @@ TEST_CASE("Mesh: uploadToBuffer checks the handle, the usage and the range befor
 
     CHECK(device.uploadToBuffer(target, 0, data, 16, &error));
     CHECK(device.uploadToBuffer(target, 48, data, 16, &error)); // exactly up to the end
-    CHECK(device.uploadStats().uploads == 2);
+    CHECK(device.uploadStats().uploads == 2 + FALLBACK_UPLOADS);
 
     CHECK_FALSE(device.uploadToBuffer(target, 49, data, 16, &error)); // one byte too far
     CHECK(error.find("outside buffer 'test.target'") != std::string::npos);
@@ -154,7 +159,7 @@ TEST_CASE("Mesh: uploadToBuffer checks the handle, the usage and the range befor
     CHECK_FALSE(device.uploadToBuffer(target, 0, nullptr, 16, &error));
     CHECK_FALSE(device.uploadToBuffer(GpuBufferHandle{}, 0, data, 16, &error));
     CHECK(error.find("null or stale") != std::string::npos);
-    CHECK(device.uploadStats().uploads == 2); // the refused ones did not count
+    CHECK(device.uploadStats().uploads == 2 + FALLBACK_UPLOADS); // the refused ones did not count
 
     GpuBufferHandle stale = target;
     CHECK(device.destroyBuffer(stale));
@@ -206,7 +211,7 @@ TEST_CASE("Mesh: broken meshes are refused with a clear message and leak nothing
     CHECK(error.find("index 24 is past the last of 24 vertices") != std::string::npos);
     CHECK(scene.renderer->meshCount() == 0);
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Geometry)] == 0);
-    CHECK(scene.device->uploadStats().uploads == 0); // refused before anything was uploaded
+    CHECK(scene.device->uploadStats().uploads == FALLBACK_UPLOADS); // refused before anything was uploaded
 
     // a renderer without a vfs has no mesh pipeline
     std::string noVfsError;
@@ -231,7 +236,7 @@ TEST_CASE("Mesh: destroying a mesh that frames in flight still draw is safe, and
     CHECK(scene.renderer->meshCount() == 2);
 
     const MeshDraw draws[] = {{.mesh = first, .axisColors = true}};
-    RenderView view;
+    RenderView view{.debugView = DebugView::BaseColor};
     makeTestCubeViewProjection(32.0f / 24.0f, view.list.camera.viewProjection);
     view.list.draws = draws;
     for (int frame = 0; frame < 3; ++frame) {
@@ -255,7 +260,7 @@ TEST_CASE("RenderList: a shadow-only draw is not drawn in the colour pass, light
 
     const MeshDraw shadowOnly[] = {{.mesh = cube, .axisColors = true, .flags = DRAW_SHADOW_ONLY | DRAW_CASTS_SHADOW}};
     const RenderLight lights[] = {{.type = LightType::Directional}, {.type = LightType::Point}};
-    RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
+    RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}, .debugView = DebugView::BaseColor};
     makeTestCubeViewProjection(128.0f / 96.0f, view.list.camera.viewProjection);
     view.list.draws = shadowOnly;
     view.list.lights = lights;

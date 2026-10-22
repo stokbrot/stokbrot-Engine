@@ -93,6 +93,36 @@ struct GpuGraphicsPipelineDesc {
     bool depthTest = false;
     bool depthWrite = false;
     VkCompareOp depthCompare = VK_COMPARE_OP_GREATER;
+    // Static depth bias (Task 5.4a). The bias added to a fragment's depth is constant * r + slope * maxSlope (clamped to +-clamp when
+    // clamp != 0), r being the smallest resolvable depth step of the primitive; a positive value moves depth towards 1.
+    bool depthBias = false;
+    float depthBiasConstant = 0.0f;
+    float depthBiasClamp = 0.0f;
+    float depthBiasSlope = 0.0f;
+};
+
+// A view of part of an image (Task 5.4a): a mip range and a layer range, as a 2D, 2D array, cube or cube array view. `format` other than
+// the image's own needs GpuImageDesc::mutableFormat. aspect is picked from the format (depth for Depth32Float, colour otherwise).
+enum class GpuViewKind { Image2D, Image2DArray, Cube, CubeArray };
+struct GpuImageViewDesc {
+    GpuViewKind kind = GpuViewKind::Image2D;
+    uint32_t baseMip = 0;
+    uint32_t mipCount = 1;
+    uint32_t baseLayer = 0;
+    uint32_t layerCount = 1; // 6 for a cube, a multiple of 6 for a cube array
+    GpuFormat format = GpuFormat::Rgba8Unorm;
+    bool useImageFormat = true; // true: the image's own format (the `format` field is ignored)
+    std::string name;
+};
+
+struct GpuSamplerDesc {
+    VkFilter filter = VK_FILTER_LINEAR;
+    VkSamplerMipmapMode mipmap = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    VkSamplerAddressMode address = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    float maxAnisotropy = 1.0f; // 1 = off
+    bool compare = false;       // a comparison sampler (shadow maps): sampleCmp returns compare(reference, stored depth)
+    VkCompareOp compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+    std::string name;
 };
 
 struct GpuDevice::Impl {
@@ -158,6 +188,12 @@ struct GpuDevice::Impl {
     VkShaderModule createShaderModule(const void *spirv, size_t bytes, const std::string &name, std::string &error);
     // VK_NULL_HANDLE and a message on failure. Destroy with vkDestroyPipeline once no frame in flight uses it.
     VkPipeline createGraphicsPipeline(const GpuGraphicsPipelineDesc &desc, std::string &error);
+
+    // Compute and views (gpu_compute.cpp, Task 5.4a). VK_NULL_HANDLE and a message on failure; destroy views, samplers and pipelines with
+    // defer() when a frame in flight may still use them.
+    VkPipeline createComputePipeline(VkPipelineLayout layout, VkShaderModule module, const char *entry, const std::string &name, std::string &error);
+    VkImageView createImageView(GpuImageHandle image, const GpuImageViewDesc &desc, std::string &error);
+    VkSampler createSampler(const GpuSamplerDesc &desc, std::string &error);
 
     // Uploads (gpu_upload.cpp): a transient command pool and a fence for the one-shot copies, made on first use.
     VkCommandPool uploadPool = VK_NULL_HANDLE;

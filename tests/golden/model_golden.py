@@ -21,10 +21,10 @@ failures = []
 # (Task 3.3b) in the base colour view and the normals view; the cut-out model (Task 3.5) is shot with its cooked materials from the front
 # (ring over the blue backdrop) and from behind (the double-sided ring is still drawn, the single-sided backdrop is culled).
 CASES = [
-    ("box", "box.gltf", "2 1.5 3", "0 0 0", 0, ("none", "normals")),
-    ("multi_node", "multi_node.gltf", "8 5 9", "0 1.5 -1", 0, ("none", "normals")),
-    ("cutout_front", "cutout.glb", "0 0 4", "0 0 0", 1, ("none",)),
-    ("cutout_back", "cutout.glb", "0 0 -4", "0 0 0", 1, ("none",)),
+    ("box", "box.gltf", "2 1.5 3", "0 0 0", 0, ("base_color", "normals")),
+    ("multi_node", "multi_node.gltf", "8 5 9", "0 1.5 -1", 0, ("base_color", "normals")),
+    ("cutout_front", "cutout.glb", "0 0 4", "0 0 0", 1, ("base_color",)),
+    ("cutout_back", "cutout.glb", "0 0 -4", "0 0 0", 1, ("base_color",)),
 ]
 SIZE = (192, 144)
 
@@ -48,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix="stok_model_golden_") as tmp:
 
     for stem, model, position, target, materials, views in CASES:
         for view in views:
-            name = f"{stem}_{'base' if view == 'none' else 'normals'}_{SIZE[0]}x{SIZE[1]}"
+            name = f"{stem}_{'base' if view == 'base_color' else 'normals'}_{SIZE[0]}x{SIZE[1]}"
             shot, stats_path = tmp / f"{name}.png", tmp / f"{name}.json"
             player = subprocess.run(
                 [PLAYER, "--headless", "--user-dir", str(tmp / "user"), "--project", str(project), "--frames", "3",

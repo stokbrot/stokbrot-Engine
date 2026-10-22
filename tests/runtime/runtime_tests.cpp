@@ -94,7 +94,7 @@ struct Fixture {
 
     // non-black pixels in the left and the right half of the picture
     void render(int64_t *left, int64_t *right) {
-        RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
+        RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}, .debugView = DebugView::BaseColor};
         view.list = runtime->renderList();
         renderer->renderFrame(view, true);
         ImageRgba8 picture;

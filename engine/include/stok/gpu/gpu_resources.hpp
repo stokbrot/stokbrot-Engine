@@ -45,7 +45,10 @@ constexpr bool hasUsage(GpuBufferUsage usage, GpuBufferUsage bit) {
 // the others); sRGB variants exist for the colour formats (BC1, BC3, BC7), BC4/BC5/BC6H are data formats. BC6H is the unsigned float one.
 enum class GpuFormat {
     Rgba8Unorm, Rgba8Srgb, Bgra8Srgb, Rgba16Float, Depth32Float,
-    Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc6hUfloat, Bc7Unorm, Bc7Srgb
+    Bc1Unorm, Bc1Srgb, Bc3Unorm, Bc3Srgb, Bc4Unorm, Bc5Unorm, Bc6hUfloat, Bc7Unorm, Bc7Srgb,
+    // Task 5.4a, appended so the values above stay as they are: render-target and compute formats for the Phase 5 passes
+    // (shadow and IBL maps, BRDF LUT, post chain, histograms).
+    R8Unorm, R16Float, Rg16Float, R32Float, Rg32Float, Rgba32Float, Rg11B10Float
 };
 STOK_API const char *gpuFormatName(GpuFormat format);
 STOK_API bool gpuFormatIsCompressed(GpuFormat format);
@@ -92,6 +95,11 @@ struct GpuImageDesc {
     std::string name;
     // Views of other formats of the same size class are allowed (an sRGB image seen as UNORM, Task 2.12b).
     bool mutableFormat = false;
+    // Array layers (Task 5.4a). 1 = a plain 2D image. A cube image has exactly 6 layers (+X -X +Y -Y +Z -Z) and width == height;
+    // `cube` makes it cube-compatible so a cube view can be made of it (and still per-face 2D views). Uploads (uploadToImage,
+    // uploadMipChain) fill layer 0 of a single-layer image only; array and cube images are written by passes.
+    uint32_t layers = 1;
+    bool cube = false;
 };
 
 struct GpuBufferTag;

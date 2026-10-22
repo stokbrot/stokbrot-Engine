@@ -27,7 +27,7 @@ def check(name, condition, detail=""):
 def run(tmp, name, events, frames=12, *extra):
     args = [PLAYER, "--headless", "--user-dir", str(tmp / "user"), "--frames", str(frames), "--fixed-dt", "0.1",
             "--screenshot", str(tmp / f"{name}.png"), "--stats", str(tmp / f"{name}.json"), "--set", "gpu.validation=true",
-            "--set", "render.width=64", "--set", "render.height=48", "--set", "render.test_scene=convention", *extra]
+            "--set", "render.width=64", "--set", "render.height=48", "--set", "render.test_scene=convention", "--set", "render.debug_view=base_color", *extra]
     if events is not None:
         (tmp / f"{name}_input.json").write_text(json.dumps({"events": events}))
         args += ["--input-script", str(tmp / f"{name}_input.json")]

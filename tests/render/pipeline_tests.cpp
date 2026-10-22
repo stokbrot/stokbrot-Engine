@@ -93,8 +93,8 @@ TEST_CASE("Pipeline: the triangle is drawn with its vertex colours and the clear
     CHECK(channel(30, 74, 2) > channel(30, 74, 0) + 60);
     CHECK(channel(64, 60, 3) == 255);
     CHECK(renderer->capturesTaken() == 1);
-    CHECK(device->pipelineStats().created == 4); // the triangle, the mesh (single and double sided) and the textured quad pipeline
-    CHECK(device->pipelineStats().shaderModules == 3);
+    CHECK(device->pipelineStats().created == 13); // the shadow pipeline (Task 5.5), the triangle, the mesh (single and double sided), the 4 lit variants (opaque or blend, single or double sided), the 2 lit EQUAL variants and 2 depth pre-pass variants (Task 5.3) and the textured quad pipeline
+    CHECK(device->pipelineStats().shaderModules == 6);
 }
 
 TEST_CASE("Pipeline: a missing shader file is a clear error and leaks nothing") {
@@ -134,7 +134,7 @@ TEST_CASE("Pipeline: the cache is saved at shutdown and the next run gets a cach
         auto device = makeDevice();
         auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
-        CHECK(device->pipelineStats().cacheHits == 1); // only the double-sided mesh variant, from the single-sided one built just before
+        CHECK(device->pipelineStats().cacheHits == 5); // the double-sided mesh variant, two lit variants, one lit EQUAL and one depth pre-pass variant that share their shaders with one built just before
         CHECK(device->pipelineStats().cacheBytes > 0);
     } // the renderer writes cache://pipeline_cache.bin
     REQUIRE(fs::exists(cache.path / "pipeline_cache.bin"));
@@ -143,8 +143,8 @@ TEST_CASE("Pipeline: the cache is saved at shutdown and the next run gets a cach
         auto device = makeDevice();
         auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
-        CHECK(device->pipelineStats().created == 4);
-        CHECK(device->pipelineStats().cacheHits == 4);
+        CHECK(device->pipelineStats().created == 13);
+        CHECK(device->pipelineStats().cacheHits == 13);
     }
 }
 
@@ -157,8 +157,8 @@ TEST_CASE("Pipeline: a corrupt cache file is ignored by the driver and the pipel
     std::string error;
     auto renderer = Renderer::create(*device, {.width = 32, .height = 32, .vfs = &mounts.vfs}, &error);
     REQUIRE_MESSAGE(renderer != nullptr, error);
-    CHECK(device->pipelineStats().created == 4);
-    CHECK(device->pipelineStats().cacheHits == 1); // the double-sided variant still hits what this run cached
+    CHECK(device->pipelineStats().created == 13);
+    CHECK(device->pipelineStats().cacheHits == 5); // the variants that differ from an earlier one only in the cull mode or blend state still hit what this run cached
     renderer->renderFrame({.drawTestTriangle = true}, false);
 }
 

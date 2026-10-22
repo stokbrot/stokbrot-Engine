@@ -112,6 +112,7 @@ void SceneRuntime::buildRenderList(double alpha) {
         const glm::mat4 view = glm::inverse(toMatrix({.position = rigid.position, .rotation = rigid.rotation, .scale = glm::vec3(1.0f)}));
         const glm::mat4 viewProjection = makePerspective(component.fovY, aspect_, component.nearPlane, component.farPlane) * view;
         copyMatrix(viewProjection, camera.viewProjection);
+        std::memcpy(camera.position, &rigid.position[0], sizeof(camera.position));
         haveCamera = true;
         break;
     }

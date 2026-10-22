@@ -43,6 +43,40 @@ MeshData makeColorCube(float halfSize) {
     return mesh;
 }
 
+MeshData makeUvSphere(float radius, uint32_t segments, uint32_t rings) {
+    constexpr float PI = 3.14159265358979f;
+    MeshData mesh;
+    for (uint32_t ring = 0; ring <= rings; ++ring) {
+        const float theta = PI * static_cast<float>(ring) / static_cast<float>(rings);
+        for (uint32_t segment = 0; segment <= segments; ++segment) {
+            const float phi = 2.0f * PI * static_cast<float>(segment) / static_cast<float>(segments);
+            const float n[3] = {std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi)};
+            MeshVertex vertex{};
+            for (int axis = 0; axis < 3; ++axis) {
+                vertex.position[axis] = radius * n[axis];
+                vertex.normal[axis] = n[axis];
+            }
+            vertex.uv[0] = static_cast<float>(segment) / static_cast<float>(segments);
+            vertex.uv[1] = static_cast<float>(ring) / static_cast<float>(rings);
+            vertex.tangent[0] = -std::sin(phi);
+            vertex.tangent[1] = 0.0f;
+            vertex.tangent[2] = std::cos(phi);
+            vertex.tangent[3] = 1.0f;
+            mesh.vertices.push_back(vertex);
+        }
+    }
+    const uint32_t stride = segments + 1;
+    for (uint32_t ring = 0; ring < rings; ++ring) {
+        for (uint32_t segment = 0; segment < segments; ++segment) {
+            const uint32_t a = ring * stride + segment, b = a + stride, c = a + 1, d = b + 1;
+            for (const uint32_t index : {a, c, b, b, c, d}) {
+                mesh.indices.push_back(index);
+            }
+        }
+    }
+    return mesh;
+}
+
 void makeTestCubeViewProjection(float aspect, float out[16]) {
     // view = rotate about Y by -45 degrees, then about X by 35.264 degrees (the isometric angle), then the camera looks down -Z
     constexpr float PI = 3.14159265358979f;
@@ -76,13 +110,17 @@ void makeTestCubeViewProjection(float aspect, float out[16]) {
 
 namespace {
 
-MeshDraw drawOf(MeshHandle mesh, const glm::vec3 &position, const glm::vec3 &scale, const float *color = nullptr) {
+// A flat-coloured draw has a material of its own (it lives until the renderer is destroyed); without a colour the draw uses the default
+// material and the face colours of makeColorCube.
+MeshDraw drawOf(Renderer &renderer, MeshHandle mesh, const glm::vec3 &position, const glm::vec3 &scale, const float *color = nullptr) {
     const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), scale);
     MeshDraw draw;
     draw.mesh = mesh;
     std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
     if (color != nullptr) {
-        std::copy(color, color + 3, draw.baseColor);
+        MaterialDesc desc;
+        std::copy(color, color + 3, desc.baseColor);
+        draw.material = renderer.createMaterial(desc, "test_scene.flat", nullptr);
     } else {
         draw.axisColors = true; // the face colours of makeColorCube
     }
@@ -128,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows"};
     return NAMES;
 }
 
@@ -142,8 +180,8 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         if (cube.isNull()) {
             return false;
         }
-        const MeshDraw nearCube = drawOf(cube, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
-        const MeshDraw farCube = drawOf(cube, {0.1f, 0.05f, -1.5f}, {1.6f, 1.6f, 1.6f});
+        const MeshDraw nearCube = drawOf(renderer, cube, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
+        const MeshDraw farCube = drawOf(renderer, cube, {0.1f, 0.05f, -1.5f}, {1.6f, 1.6f, 1.6f});
         if (name == "overlap_a") {
             scene.draws = {nearCube, farCube}; // the far cube is drawn last: without a depth test it would cover the near one
             scene.camera.position = {3.0f, 2.5f, 5.0f};
@@ -161,8 +199,8 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
             return false;
         }
         // unit cubes stretched to bars 2 long and 0.2 thick, from the origin along each axis
-        scene.draws = {drawOf(red, {1.0f, 0.0f, 0.0f}, {2.0f, 0.2f, 0.2f}, RED),
-                       drawOf(green, {0.0f, 1.0f, 0.0f}, {0.2f, 2.0f, 0.2f}, GREEN), drawOf(blue, {0.0f, 0.0f, 1.0f}, {0.2f, 0.2f, 2.0f}, BLUE)};
+        scene.draws = {drawOf(renderer, red, {1.0f, 0.0f, 0.0f}, {2.0f, 0.2f, 0.2f}, RED),
+                       drawOf(renderer, green, {0.0f, 1.0f, 0.0f}, {0.2f, 2.0f, 0.2f}, GREEN), drawOf(renderer, blue, {0.0f, 0.0f, 1.0f}, {0.2f, 0.2f, 2.0f}, BLUE)};
         scene.camera.position = {3.0f, 2.5f, 4.5f};
         scene.camera.target = {0.5f, 0.6f, 0.5f};
     } else if (name == "textured_mips") {
@@ -209,6 +247,142 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         }
         scene.camera.position = {0.0f, 0.0f, 5.0f};
         scene.camera.target = {0.0f, 0.0f, 0.0f};
+    } else if (name == "spheres") {
+        const MeshHandle sphere = renderer.createMesh(makeUvSphere(0.45f), "pbr_sphere", error);
+        if (sphere.isNull()) {
+            return false;
+        }
+        for (int row = 0; row < 7; ++row) {
+            for (int column = 0; column < 7; ++column) {
+                MaterialDesc desc;
+                desc.baseColor[0] = 0.9f;
+                desc.baseColor[1] = 0.45f;
+                desc.baseColor[2] = 0.2f;
+                desc.metallic = static_cast<float>(column) / 6.0f;
+                desc.roughness = 0.05f + 0.95f * static_cast<float>(row) / 6.0f;
+                MeshDraw draw;
+                draw.mesh = sphere;
+                draw.material = renderer.createMaterial(desc, std::format("pbr_sphere_{}_{}", column, row), error);
+                if (draw.material.isNull()) {
+                    return false;
+                }
+                const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(static_cast<float>(column) - 3.0f, static_cast<float>(row) - 3.0f, 0.0f));
+                std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+                scene.draws.push_back(draw);
+            }
+        }
+        scene.camera.fovY = glm::radians(30.0f);
+        scene.camera.position = {0.0f, 0.0f, 13.0f};
+        scene.camera.target = {0.0f, 0.0f, 0.0f};
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.4f;
+        sun.direction[1] = -0.6f;
+        sun.direction[2] = -0.7f;
+        sun.intensity = 3.0f;
+        RenderLight lamp;
+        lamp.type = LightType::Point;
+        lamp.position[0] = -4.0f;
+        lamp.position[1] = 4.0f;
+        lamp.position[2] = 4.0f;
+        lamp.color[1] = 0.9f;
+        lamp.color[2] = 0.8f;
+        lamp.intensity = 60.0f;
+        lamp.range = 0.0f;
+        scene.lights = {sun, lamp};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
+    } else if (name == "transparent") {
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "transparent_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc wallDesc;
+        wallDesc.emissive[0] = wallDesc.emissive[1] = wallDesc.emissive[2] = 0.8f;
+        wallDesc.baseColor[0] = wallDesc.baseColor[1] = wallDesc.baseColor[2] = 0.0f;
+        MeshDraw wall;
+        wall.mesh = box;
+        wall.material = renderer.createMaterial(wallDesc, "transparent_wall", error);
+        const glm::mat4 wallModel = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -2.0f)), glm::vec3(6.0f, 4.0f, 0.1f));
+        std::memcpy(wall.model, &wallModel[0][0], sizeof(wall.model));
+        // three panes at different depths and offsets: every pair overlaps in a part of the picture. Submitted nearest first.
+        static const float COLORS[3][3] = {{0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f, 0.0f}};
+        scene.draws.push_back(wall);
+        for (int i = 0; i < 3; ++i) {
+            MaterialDesc desc;
+            desc.alphaMode = MaterialAlphaMode::Blend;
+            desc.baseColor[0] = desc.baseColor[1] = desc.baseColor[2] = 0.0f;
+            desc.baseColor[3] = 0.5f;
+            std::copy(COLORS[i], COLORS[i] + 3, desc.emissive);
+            MeshDraw pane;
+            pane.mesh = box;
+            pane.material = renderer.createMaterial(desc, std::format("transparent_pane_{}", i), error);
+            if (wall.material.isNull() || pane.material.isNull()) {
+                return false;
+            }
+            const float z = 1.2f - 0.6f * static_cast<float>(i); // i = 0 is the nearest, then it gets farther
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(-0.8f + 0.8f * static_cast<float>(i), 0.0f, z)), glm::vec3(2.0f, 2.0f, 0.05f));
+            std::memcpy(pane.model, &model[0][0], sizeof(pane.model));
+            scene.draws.push_back(pane);
+        }
+        scene.camera.position = {0.0f, 0.0f, 8.0f};
+        scene.camera.target = {0.0f, 0.0f, 0.0f};
+        scene.ownLighting = true; // no lights, no ambient: the emissive colours are the whole picture
+    } else if (name == "shadows") {
+        // a long ground with boxes, a pole and a sphere at growing distances, so every cascade has casters; the sun casts shadows
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "shadows_box", error);
+        const MeshHandle sphere = box.isNull() ? MeshHandle{} : renderer.createMesh(makeUvSphere(0.5f), "shadows_sphere", error);
+        if (box.isNull() || sphere.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.55f;
+        groundDesc.roughness = 0.9f;
+        MaterialDesc objectDesc;
+        objectDesc.baseColor[0] = 0.85f;
+        objectDesc.baseColor[1] = 0.4f;
+        objectDesc.baseColor[2] = 0.2f;
+        objectDesc.roughness = 0.6f;
+        const MaterialHandle groundMaterial = renderer.createMaterial(groundDesc, "shadows_ground", error);
+        const MaterialHandle objectMaterial = groundMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(objectDesc, "shadows_object", error);
+        if (groundMaterial.isNull() || objectMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MeshHandle mesh, MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(box, groundMaterial, {0.0f, -0.1f, -60.0f}, {80.0f, 0.2f, 200.0f});
+        static const float DEPTHS[6] = {0.0f, -5.0f, -12.0f, -24.0f, -45.0f, -80.0f};
+        for (int i = 0; i < 6; ++i) {
+            const float side = (i % 2 == 0) ? -2.5f : 2.5f;
+            const float scale = 1.0f + 0.8f * static_cast<float>(i);
+            add(box, objectMaterial, {side, scale * 0.5f, DEPTHS[i]}, {scale, scale, scale});
+            add(sphere, objectMaterial, {-side, scale, DEPTHS[i] - 3.0f}, {scale * 1.6f, scale * 1.6f, scale * 1.6f});
+        }
+        add(box, objectMaterial, {0.0f, 2.0f, -2.0f}, {0.12f, 4.0f, 0.12f}); // a thin pole: its shadow is a few texels wide
+        scene.camera.fovY = glm::radians(50.0f);
+        scene.camera.position = {0.0f, 4.0f, 10.0f};
+        scene.camera.target = {0.0f, 1.0f, -12.0f};
+        scene.camera.farPlane = 300.0f;
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.5f;
+        sun.direction[1] = -0.7f;
+        sun.direction[2] = -0.35f;
+        sun.intensity = 3.0f;
+        sun.castsShadows = true;
+        scene.lights = {sun};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
     } else {
         if (error != nullptr) {
             *error = std::format("unknown test scene '{}'", name);

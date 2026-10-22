@@ -42,6 +42,7 @@ struct Primitive {
     uint32_t materialSlot = MODEL_NO_MATERIAL;
     bool hasTangents = false;
     bool generatedNormals = false;
+    bool generatedTangents = false; // Task 5.2: the tangents were computed from the UVs (SUBMESH_TANGENTS_GENERATED)
 };
 
 // One simplified level of a primitive.
@@ -118,6 +119,52 @@ void generateNormals(Primitive &p) {
         p.vertices[i].normal[0] = n.x;
         p.vertices[i].normal[1] = n.y;
         p.vertices[i].normal[2] = n.z;
+    }
+}
+
+// Task 5.2: tangents for a primitive whose source has none (the glTF NormalTangentTest model tests exactly this). Per triangle the tangent is
+// the direction of increasing u and the bitangent the direction of increasing -v (glTF's v runs down the image, a normal map's green channel
+// points up); both are summed per vertex weighted by the triangle's UV area, the tangent is made perpendicular to the normal, and w says
+// whether cross(normal, tangent) points the way of the bitangent (the glTF rule: bitangent = cross(normal, tangent.xyz) * w). Vertices
+// that no UV-carrying triangle touches keep a zero tangent, which the lit shader reads as "no normal map". Not MikkTSpace (decision 031).
+void generateTangents(Primitive &p) {
+    std::vector<glm::vec3> tangentSum(p.vertices.size(), glm::vec3(0.0f));
+    std::vector<glm::vec3> bitangentSum(p.vertices.size(), glm::vec3(0.0f));
+    const auto position = [&p](unsigned int i) {
+        return glm::vec3(p.vertices[i].position[0], p.vertices[i].position[1], p.vertices[i].position[2]);
+    };
+    const auto uv = [&p](unsigned int i) { return glm::vec2(p.vertices[i].uv[0], p.vertices[i].uv[1]); };
+    for (size_t t = 0; t + 2 < p.indices.size(); t += 3) {
+        const unsigned int i0 = p.indices[t], i1 = p.indices[t + 1], i2 = p.indices[t + 2];
+        const glm::vec3 e1 = position(i1) - position(i0), e2 = position(i2) - position(i0);
+        const glm::vec2 d1 = uv(i1) - uv(i0), d2 = uv(i2) - uv(i0);
+        const float determinant = d1.x * d2.y - d2.x * d1.y; // twice the signed UV area
+        if (std::abs(determinant) < 1e-20f) {
+            continue; // no usable texture mapping on this triangle
+        }
+        const float r = 1.0f / determinant;
+        const glm::vec3 dPdu = (e1 * d2.y - e2 * d1.y) * r;
+        const glm::vec3 dPdv = (e2 * d1.x - e1 * d2.x) * r;
+        if (!(glm::dot(dPdu, dPdu) > 1e-30f) || !(glm::dot(dPdv, dPdv) > 1e-30f)) {
+            continue; // a sliver: no direction to normalise
+        }
+        const float weight = std::abs(determinant);
+        for (const unsigned int i : {i0, i1, i2}) {
+            tangentSum[i] += glm::normalize(dPdu) * weight;
+            bitangentSum[i] -= glm::normalize(dPdv) * weight;
+        }
+    }
+    for (size_t i = 0; i < p.vertices.size(); ++i) {
+        const glm::vec3 n(p.vertices[i].normal[0], p.vertices[i].normal[1], p.vertices[i].normal[2]);
+        glm::vec3 t = tangentSum[i] - n * glm::dot(n, tangentSum[i]);
+        if (!(glm::dot(t, t) > 1e-20f)) {
+            continue;
+        }
+        t = glm::normalize(t);
+        p.vertices[i].tangent[0] = t.x;
+        p.vertices[i].tangent[1] = t.y;
+        p.vertices[i].tangent[2] = t.z;
+        p.vertices[i].tangent[3] = glm::dot(glm::cross(n, t), bitangentSum[i]) < 0.0f ? -1.0f : 1.0f;
     }
 }
 
@@ -205,6 +252,10 @@ bool readPrimitive(const fg::Asset &asset, const fg::Primitive &source, size_t m
     if (normals == nullptr) {
         generateNormals(p);
         p.generatedNormals = true;
+    }
+    if (!p.hasTangents && uvs != nullptr) {
+        generateTangents(p);
+        p.generatedTangents = true;
     }
     *out = std::move(p);
     return true;
@@ -548,7 +599,7 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
             submesh.vertexOffset = static_cast<uint32_t>(model.vertices.size());
             submesh.vertexCount = static_cast<uint32_t>(primitive.vertices.size());
             submesh.materialSlot = primitive.materialSlot;
-            submesh.flags = primitive.hasTangents ? SUBMESH_HAS_TANGENTS : 0u;
+            submesh.flags = (primitive.hasTangents ? SUBMESH_HAS_TANGENTS : 0u) | (primitive.generatedTangents ? SUBMESH_TANGENTS_GENERATED : 0u);
             submesh.bounds = computeBounds(primitive.vertices);
             model.vertices.insert(model.vertices.end(), primitive.vertices.begin(), primitive.vertices.end());
             for (size_t li = 0; li < levels.size(); ++li) {

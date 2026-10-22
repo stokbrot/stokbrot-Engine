@@ -1,0 +1,128 @@
+// The lit mesh shader (Task 5.2): the glTF metallic-roughness material (base colour, normal map, metallic-roughness, occlusion, emissive)
+// lit by every light of the light buffer (directional, point, spot) plus a constant ambient term, in linear light. The result is
+// multiplied by the scene's exposure and written into the RGBA16F scene target (values above 1.0 survive until the blit).
+// Blend materials use the same shader with colour blending on (the pipeline decides); `alpha` is baseColor.a * texture.a.
+// The BRDF is lib/brdf.slang; lights are in physical units (lux for a directional light, candela for point and spot).
+
+#include "lib/mesh_common.slang"
+#include "lib/brdf.slang"
+
+// Task 5.5: the cascades of the shadowed directional light, a D32 2D array (one layer per cascade) read with a comparison sampler (set 2).
+[[vk::binding(0, 2)]] Texture2DArray<float> shadowMap;
+[[vk::binding(1, 2)]] SamplerComparisonState shadowSampler;
+
+// 1 = lit, 0 = in shadow, filtered over (2 * pcfRadius + 1)^2 taps of the hardware's own 2x2 comparison filter. The cascade is picked by the
+// camera depth; the position is pushed along the normal by a few texels (more at grazing angles) and the reference depth pulled towards the light.
+float cascadeShadow(SceneGpu scene, float3 worldPosition, float3 n, float3 l) {
+    const float viewDepth = dot(worldPosition - scene.cameraExposure.xyz, scene.cameraForward.xyz);
+    if (scene.cameraForward.w <= 0.0 || viewDepth >= scene.cameraForward.w) {
+        return 1.0;
+    }
+    uint cascade = 0;
+    for (uint i = 0; i < 3; ++i) {
+        if (viewDepth > scene.cascadeSplits[i]) {
+            cascade = i + 1;
+        }
+    }
+    const float nDotL = saturate(dot(n, l));
+    const float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
+    const float3 offsetPosition = worldPosition + n * (scene.shadowParams.x * scene.cascadeTexel[cascade] * sinTheta);
+    const float4 clip = mul(scene.cascadeViewProj[cascade], float4(offsetPosition, 1.0));
+    const float2 uv = clip.xy * 0.5 + 0.5;
+    // On a tilted receiver the stored depth changes by texel * tan(angle between the normal and the light) per texel across the map, and the filter
+    // reads (radius + 1) texels away: that much slope-scaled bias keeps the surface from shadowing itself (acne) without lifting near shadows.
+    const int radius = int(scene.shadowParams.z);
+    const float tanTheta = min(sinTheta / max(nDotL, 0.1), 6.0);
+    const float biasMeters = scene.shadowParams.y + float(radius + 1) * scene.cascadeTexel[cascade] * tanTheta;
+    const float reference = clip.z - biasMeters / scene.cascadeDepthRange[cascade];
+    float sum = 0.0;
+    for (int y = -radius; y <= radius; ++y) {
+        for (int x = -radius; x <= radius; ++x) {
+            sum += shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * scene.shadowParams.w, float(cascade)), reference);
+        }
+    }
+    const float taps = float((2 * radius + 1) * (2 * radius + 1));
+    return sum / taps;
+}
+
+// Two entry points share the shading (Task 5.3):
+//   fsMain       the normal one: alpha-masked materials discard, so the hardware tests depth after the shader (fragments are counted as they come);
+//   fsMainEqual  the lit pass after the depth pre-pass: the pre-pass already cut the holes of masked materials, the depth test is EQUAL, and
+//                the early depth test is declared, so only the visible fragment of each pixel is shaded (and counted). Without the discard the
+//                declaration is exact: nothing is written before a discard that could still follow.
+float4 shade(VsOut input, bool isFront, bool maskTest) {
+    if ((pc.viewFlags & 2u) != 0) {
+        pc.overdraw->add(1);
+    }
+    const DrawGpu draw = pc.draws[pc.drawIndex];
+    const MaterialGpu material = pc.materials[draw.material];
+    const SceneGpu scene = *pc.scene;
+
+    const float4 baseTexel = textures[NonUniformResourceIndex(material.textures0.x)].Sample(colorSampler, input.uv);
+    const float4 base = material.baseColor * baseTexel;
+    if (maskTest && (material.info.x & 1u) != 0 && base.a < float(material.info.y) / 255.0) {
+        discard;
+    }
+    const float4 mrTexel = textures[NonUniformResourceIndex(material.textures0.z)].Sample(colorSampler, input.uv);
+    const float roughness = clamp(material.surface.y * mrTexel.g, 0.0, 1.0);
+    const float metallic = clamp(material.surface.x * mrTexel.b, 0.0, 1.0);
+    const float occlusion = textures[NonUniformResourceIndex(material.textures0.w)].Sample(colorSampler, input.uv).r;
+    const float3 emissive = material.emissive.xyz * textures[NonUniformResourceIndex(material.textures1.x)].Sample(colorSampler, input.uv).rgb;
+
+    // the shading normal: the interpolated normal, bent by the normal map in the tangent frame (glTF: +Y of the map points up, OpenGL style)
+    float3 n = normalize(input.worldNormal);
+    if (!isFront) {
+        n = -n; // a double-sided material is lit from the side that is seen
+    }
+    const float3 tangent = input.worldTangent.xyz - n * dot(n, input.worldTangent.xyz);
+    if (dot(tangent, tangent) > 1e-10) {
+        const float3 t = normalize(tangent);
+        const float3 b = cross(n, t) * input.worldTangent.w;
+        // byte 128 is exactly 0 (the renderer's flat-normal fallback texel is 128, 128, 255, which must not tilt the surface); the scale
+        // is 255/127 instead of 2, and the result is normalised below
+        const float3 mapped = (textures[NonUniformResourceIndex(material.textures0.y)].Sample(colorSampler, input.uv).xyz * 255.0 - 128.0) / 127.0;
+        n = normalize(t * mapped.x + b * mapped.y + n * mapped.z);
+    }
+
+    const float3 v = normalize(scene.cameraExposure.xyz - input.worldPosition);
+    float3 color = float3(0.0, 0.0, 0.0);
+    for (uint i = 0; i < scene.counts.x; ++i) {
+        const LightGpu light = pc.lights[i];
+        float3 l;
+        float attenuation = 1.0;
+        if (light.info.x == LIGHT_DIRECTIONAL) {
+            l = -normalize(light.direction.xyz);
+        } else {
+            const float3 toLight = light.positionRange.xyz - input.worldPosition;
+            const float distanceSquared = max(dot(toLight, toLight), 1e-8);
+            l = toLight * rsqrt(distanceSquared);
+            attenuation = rangeWindow(distanceSquared, light.positionRange.w) / distanceSquared;
+            if (light.info.x == LIGHT_SPOT) {
+                const float cone = saturate(dot(normalize(light.direction.xyz), -l) * light.spot.x + light.spot.y);
+                attenuation *= cone * cone;
+            }
+        }
+        if (light.info.y != 0) {
+            attenuation *= cascadeShadow(scene, input.worldPosition, n, l);
+        }
+        const float nDotL = saturate(dot(n, l));
+        if (nDotL > 0.0) {
+            color += evaluateBrdf(n, v, l, base.rgb, metallic, roughness) * light.radiance.xyz * (attenuation * nDotL);
+        }
+    }
+    color += scene.ambient.xyz * base.rgb * (1.0 - metallic) * occlusion;
+    color += emissive;
+    const float alpha = (material.info.x & 2u) != 0 ? base.a : 1.0;
+    return float4(color * scene.cameraExposure.w, alpha);
+}
+
+[shader("fragment")]
+float4 fsMain(VsOut input, bool isFront : SV_IsFrontFace) : SV_Target {
+    return shade(input, isFront, true);
+}
+
+[earlydepthstencil]
+[shader("fragment")]
+float4 fsMainEqual(VsOut input, bool isFront : SV_IsFrontFace) : SV_Target {
+    return shade(input, isFront, false);
+}

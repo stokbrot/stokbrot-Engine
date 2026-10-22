@@ -38,9 +38,11 @@ add_library(stok_engine STATIC
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp
+    src/gpu/gpu_compute.cpp
     src/gpu/gpu_device.cpp
     src/gpu/gpu_frames.cpp
     src/gpu/gpu_pipeline.cpp
+    src/gpu/gpu_probe.cpp
     src/gpu/gpu_resources.cpp
     src/gpu/gpu_swapchain.cpp
     src/gpu/gpu_upload.cpp
@@ -51,7 +53,9 @@ add_library(stok_engine STATIC
     src/platform/sdl_input.cpp
     src/platform/window.cpp
     src/render/camera.cpp
+    src/render/render_graph.cpp
     src/render/renderer.cpp
+    src/render/shadow_cascades.cpp
     src/render/test_scene.cpp
     src/render/ui_theme.cpp
     src/runtime/scene_runtime.cpp

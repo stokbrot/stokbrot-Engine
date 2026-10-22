@@ -201,6 +201,9 @@ bool GpuDevice::uploadToImage(GpuImageHandle dst, const void *pixels, uint64_t s
     if (!hasUsage(desc.usage, GpuImageUsage::TransferDst)) {
         return fail(std::format("image '{}' was not created with the TransferDst usage", desc.name));
     }
+    if (desc.layers != 1) {
+        return fail(std::format("image '{}' has {} layers: uploads fill single-layer images only", desc.name, desc.layers));
+    }
     if (generateMips && desc.mipLevels > 1 && !hasUsage(desc.usage, GpuImageUsage::TransferSrc)) {
         return fail(std::format("image '{}' needs the TransferSrc usage to build its mip chain", desc.name));
     }
@@ -342,6 +345,9 @@ bool GpuDevice::uploadMipChain(GpuImageHandle dst, const void *data, uint64_t si
     }
     if (!hasUsage(desc.usage, GpuImageUsage::TransferDst)) {
         return fail(std::format("image '{}' was not created with the TransferDst usage", desc.name));
+    }
+    if (desc.layers != 1) {
+        return fail(std::format("image '{}' has {} layers: uploads fill single-layer images only", desc.name, desc.layers));
     }
     const uint64_t expected = gpuImageChainBytes(desc.format, desc.width, desc.height, desc.mipLevels);
     if (size != expected) {

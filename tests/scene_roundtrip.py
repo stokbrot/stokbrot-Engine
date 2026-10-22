@@ -28,7 +28,7 @@ def check(name, condition, detail=""):
 def player(tmp, project, name, scene, save):
     args = [PLAYER, "--headless", "--user-dir", str(tmp / "user"), "--project", str(project), "--frames", "3", "--fixed-dt", "0.016666667",
             "--stats", str(tmp / f"{name}.json"), "--set", "gpu.validation=true", "--set", "render.width=160", "--set", "render.height=120",
-            "--scene", str(scene), "--save-scene", str(save), "--screenshot", str(tmp / f"{name}.png")]
+            "--set", "render.debug_view=base_color", "--scene", str(scene), "--save-scene", str(save), "--screenshot", str(tmp / f"{name}.png")]
     return subprocess.run(args, capture_output=True, text=True, timeout=120)
 
 

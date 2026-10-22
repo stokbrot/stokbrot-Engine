@@ -71,7 +71,7 @@ for name, position, target in VIEWS:
     player = subprocess.run(
         [PLAYER, "--headless", "--user-dir", str(WORK / "user"), "--project", str(project), "--frames", "3", "--screenshot", str(shot),
          "--stats", str(stats_path), "--set", "gpu.validation=true", "--set", f"render.width={SIZE[0]}", "--set", f"render.height={SIZE[1]}",
-         "--set", f"render.debug_model={guid}", "--set", "render.model_materials=1",
+         "--set", f"render.debug_model={guid}", "--set", "render.model_materials=1", "--set", "render.debug_view=base_color",
          "--set", f"render.camera_position={position}", "--set", f"render.camera_target={target}"],
         capture_output=True, text=True, timeout=120)
     seconds = time.monotonic() - started
@@ -81,9 +81,9 @@ for name, position, target in VIEWS:
     check(f"{name}: loaded in under {LOAD_LIMIT_SECONDS} s", seconds < LOAD_LIMIT_SECONDS, f"{seconds:.2f} s")
     check(f"{name}: zero validation errors and warnings, nothing leaked",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-    check(f"{name}: 25 materials and 25 base colour textures ready, none failed or missing",
+    check(f"{name}: 25 materials and all 69 textures (five slots each, Task 5.1) ready, none failed or missing",
           c.get("asset.materials.loaded") == 25 and c.get("asset.materials.missing") == 0 and c.get("asset.materials.failed") == 0
-          and c.get("asset.textures.ready") == 25 and c.get("asset.textures.failed") == 0 and c.get("asset.models.ready") == 1,
+          and c.get("asset.textures.ready") == 69 and c.get("asset.textures.failed") == 0 and c.get("asset.models.ready") == 1,
           {k: v for k, v in c.items() if k.startswith("asset.")})
     check(f"{name}: 103 draws per frame, 262267 triangles per frame",
           c.get("render.drawCalls") == 3 * 103 and c.get("render.triangles") == 3 * 262267,
