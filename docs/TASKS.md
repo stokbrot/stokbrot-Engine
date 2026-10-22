@@ -312,12 +312,16 @@ depth); overlay dropdown. Acceptance: every view renders with zero validation me
 
 ### Phase 8: Lua and game modules
 
-**8.1 LuaJIT + sol2 runtime, sandboxed libraries, protected calls.** Acceptance: script errors don't crash; file/OS access is unavailable (test).
-**8.2 Script API from reflection; entity handles.** Acceptance: destroy-while-referenced test.
-**8.3 Script components, events, coroutine sequences, hot reload.** Acceptance: scripted test of the alarm sequence with simulated time.
-**8.4 Engine as shared library.** Acceptance: all targets run on Linux; Windows build verified in CI or 🧑. Struggle: export macros, static state duplication, allocator boundaries.
-**8.5 Game module interface and loader; fps_game module.** Acceptance: module registers a component and a system that run in both editor and player; ABI/version mismatch is rejected cleanly.
-**8.6 Lua annotation export for the language server.**
+Plan: decision 059 (no Lua for now; replaces the roadmap's Lua tasks). Done when: a door and an alarm sequence run from the fps_game module plus data
+files; editing a data file or rebuilding the module changes the behaviour in the running player/editor within a second without losing state; the engine
+builds as a shared library and the module uses only public headers (the gameplay façade and reflection).
+
+**8.1 Engine as shared library.** `STOK_API` becomes dllexport/dllimport; global state (cvars, logging, EnTT type ids, Tracy, ImGui context) has one owner. Acceptance: every target and test builds and runs with `stok_engine` as a DLL in all three presets, zero validation errors; a test proves an EnTT component type and a cvar are the same object seen from the engine and from a second DLL. Linux run is 🧑/CI. Struggle: export macros, static state duplication, allocator boundaries.
+**8.2 Game module interface and loader; fps_game module.** Tiny C entry point (API version, engine version, build config) and `register`/`shutdown`; the project file names the module; editor and player load it. Acceptance: module registers a component and a system that run in both editor and player; ABI/version/config mismatch is rejected cleanly with a message.
+**8.3 Module hot reload.** Engine owns all state; on a changed module file: stop module systems, save module components through reflection, remove them, unload, load a shadow copy, register, restore. Acceptance: a test swaps two prebuilt module builds mid-run and the entity state survives; a failed load keeps the old module running; reload under a second (excluding compile).
+**8.4 Reflection for data.** Plain (non-component) structs, lists and nested structs in the `TypeRegistry`, JSON read/write for them, unregister (for reload). Acceptance: round-trip tests; errors name file and field path.
+**8.5 Data-driven content with a watcher.** JSON definitions (tuning tables, spawn tables, trigger volumes with actions) loaded through reflection, reloaded on change. Acceptance: editing a tuning file changes a running value within a second; a broken file keeps the last good data and reports file and field.
+**8.6 Gameplay façade.** Free functions over handles in `stok/game/` (spawn/destroy/find, transform, raycast, sounds, events, timers): the only engine surface fps_game uses, and the future binding source. Acceptance: the door and the alarm sequence run from fps_game plus data files (scenario test with `--fixed-dt`); check_deps limits fps_game to the façade, core and reflection headers.
 
 ### Phase 9: Vertical slice
 

@@ -1,4 +1,4 @@
-# Project: Stokbrot Engine — custom 3D engine (C++20, Vulkan 1.3, SDL3, EnTT, Jolt, LuaJIT)
+# Project: Stokbrot Engine — custom 3D engine (C++20, Vulkan 1.3, SDL3, EnTT, Jolt; game code in C++ modules, no scripting yet: decision 059)
 
 ## Ground rules
 1. Work on ONE task at a time. Do not start work that is not in the current task.
@@ -68,8 +68,10 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 Phases 0 to 4 are done (core, platform, input, Vulkan renderer, asset pipeline: cooker, materials, async asset manager, hot reload, Sponza,
 a player-only fly camera, and Phase 4: EnTT world with stages, transforms/hierarchy, render list + `runtime` module, reflection, `.scene` files, prefabs,
 event bus, game-defined components).
-Phase 5 (lighting, materials, render graph) and Task 6.1 (editor shell, docking, project browser, templates) are done. The 🧑 human gates 6c, 6d, 6e, 6f and 6g
-(docs/HUMAN_CHECKS.md) were checked by hand on 2026-10-22: none open. Next: Task 6.2 (viewport, editor camera).
+Phases 5 (lighting, materials, render graph), 6 (editor) and 7 (gameplay foundations: input actions, debug draw, Jolt physics, character
+controller, camera rig, animation and GPU skinning, audio, navigation, crowd) are done. Open 🧑 checks are in docs/HUMAN_CHECKS.md (7a/7b feel and
+listening, the Phase 6 editor gate). Next: Phase 8 as replanned in decision 059 (no Lua; engine DLL, hot-reloadable game module, data files,
+gameplay façade), starting with Task 8.1.
 The phase reports, deviations and open issues are at the end of Phase 1, 3 and 4 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write
