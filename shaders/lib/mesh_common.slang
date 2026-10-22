@@ -71,7 +71,7 @@ struct PushConstants {
     LightGpu *lights;
     Atomic<uint> *overdraw;    // Task 5.3: counter of lit fragment invocations (written when viewFlags bit 1 is set)
     uint drawIndex;
-    uint viewFlags;            // bit 0: normals view, bit 1: count the lit fragments
+    uint viewFlags;            // bit 0: normals view, bit 1: count the lit fragments, bit 2: wireframe colour, bits 4..7: lit debug view (pbr.slang)
 };
 [[vk::push_constant]] PushConstants pc;
 

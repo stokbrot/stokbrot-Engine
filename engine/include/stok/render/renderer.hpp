@@ -163,7 +163,23 @@ struct QuadDraw {
 
 // Task 3.3b: what the mesh pass shows. None (Task 5.2): the lit PBR image. Normals: the world-space normal as colour (n * 0.5 + 0.5).
 // BaseColor (Task 5.1): the unlit base colour (factor times texture), what every mesh looked like before lighting (the old goldens).
-enum class DebugView { None, Normals, BaseColor };
+// Task 5.10, the rest (render.debug_view names in brackets): Roughness, Metallic, Ao and Emissive show that material value as it is shaded
+// (grey, grey, grey, colour); Cascades tints each pixel by its shadow cascade (red, green, blue, yellow; grey outside the shadow distance);
+// ShadowAtlas is the lit picture with the shadow atlas as an inset in the bottom left corner; Overdraw draws every fragment of every draw
+// (no depth pre-pass, no depth write) additively: the brighter, the more layers; LightCount is a heat map (blue 1 to red 8 lights reaching
+// the pixel, dark grey none); Wireframe draws the triangle edges; LightingOnly shades a white, non-metal, unoccluded material without
+// emission (the light and the shadows alone); IblOnly is the light from the environment alone; Depth is a grey ramp of the distance in
+// front of the camera (white near). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
+// value (no exposure, no post chain, no sky) and keep every other lit view setting.
+enum class DebugView {
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, Count_
+};
+// The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth
+STOK_API const char *debugViewName(DebugView view);
+// The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
+// selection changed.
+STOK_API bool drawDebugViewWindow(DebugView *view);
 
 // Task 4.3a: the renderer's only picture of the scene. The extraction (runtime module, Task 4.3b) fills it from the world every frame; test
 // scenes and the player's debug model fill it by hand. The renderer never sees entities or components.
@@ -389,7 +405,7 @@ class STOK_API Renderer {
 // render.shadow.atlas_size, .atlas_tile, .atlas_budget and .atlas_view (Task 5.6).
 // Safe to call twice.
 STOK_API void registerRenderCVars(CVarRegistry &registry);
-// Parses a render.debug_view value ("none", "normals" or "base_color").
+// Parses a render.debug_view value (see debugViewName).
 STOK_API bool parseDebugView(const std::string &text, DebugView *out, std::string *error);
 // Parses a render.environment value (Task 5.7): "off", "sky", "color r g b" or the virtual path of a .hdr file. Sets `out->mode` (and the colour);
 // for a path the mode is Hdri and `hdriPath` gets the path (the caller loads and decodes the file). False and a message in `error` otherwise.

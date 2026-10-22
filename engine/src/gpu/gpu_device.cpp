@@ -57,6 +57,7 @@ const FeatureEntry REQUIRED_FEATURES[] = {
     STOK_GPU_FEATURE(core.features, samplerAnisotropy, "1.0"),              // 2.9 samplers
     STOK_GPU_FEATURE(core.features, shaderInt64, "1.0"),                    // 2.7 buffer addresses in shaders
     STOK_GPU_FEATURE(core.features, textureCompressionBC, "1.0"),           // 3.4a BC1..BC7 textures
+    STOK_GPU_FEATURE(core.features, fillModeNonSolid, "1.0"),               // 5.10 the wireframe debug view
     STOK_GPU_FEATURE(core.features, depthBiasClamp, "1.0"),                 // 5.4a shadow depth bias with a clamp
     STOK_GPU_FEATURE(core.features, imageCubeArray, "1.0"),                 // 5.4a cube array views (point shadows, IBL probes)
     STOK_GPU_FEATURE(core.features, shaderStorageImageExtendedFormats, "1.0"), // 5.4a storage images in rg16f, r16f, ... (post, IBL)

@@ -489,6 +489,9 @@ int main(int argc, char **argv) {
         renderView.drawTestTriangle = std::get<bool>(cvars.info("render.test_triangle")->value);
         if (std::get<bool>(cvars.info("render.ui_test_window")->value)) {
             renderView.ui = [] { stok::drawUiTestWindow(); };
+        } else if (std::get<bool>(cvars.info("render.ui")->value)) {
+            // Task 5.10: the overlay's debug view dropdown (takes effect on the next frame)
+            renderView.ui = [&renderView] { stok::drawDebugViewWindow(&renderView.debugView); };
         }
         if (std::get<bool>(cvars.info("render.test_cube")->value)) {
             const stok::MeshHandle cube = renderer->createMesh(stok::makeColorCube(), "test_cube", &error);

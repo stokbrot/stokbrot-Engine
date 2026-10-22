@@ -12,6 +12,9 @@ float4 fsMain(VsOut input) : SV_Target {
     if ((material.info.x & 1u) != 0 && material.baseColor.a * texel.a < float(material.info.y) / 255.0) {
         discard;
     }
+    if ((pc.viewFlags & 4u) != 0) {
+        return float4(0.9, 0.95, 1.0, 1.0); // wireframe view (Task 5.10): the edges of every triangle
+    }
     if ((pc.viewFlags & 1u) != 0) {
         return float4(normalize(input.worldNormal) * 0.5 + 0.5, 1.0);
     }

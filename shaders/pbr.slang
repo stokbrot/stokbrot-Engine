@@ -124,6 +124,24 @@ float atlasShadow(SceneGpu scene, LightGpu light, float3 worldPosition, float3 n
     return sum / taps;
 }
 
+// Task 5.10: the debug views of the lit shader, selected by bits 4..7 of the push constant viewFlags (0 = the normal picture). They return the
+// raw value (no exposure; the post chain does not run on them) and the renderer draws them like a lit frame otherwise.
+static const uint DEBUG_ROUGHNESS = 1;
+static const uint DEBUG_METALLIC = 2;
+static const uint DEBUG_AO = 3;
+static const uint DEBUG_EMISSIVE = 4;
+static const uint DEBUG_CASCADES = 5;
+static const uint DEBUG_LIGHT_COUNT = 6;
+static const uint DEBUG_LIGHTING_ONLY = 7;
+static const uint DEBUG_IBL_ONLY = 8;
+static const uint DEBUG_DEPTH = 9;
+static const uint DEBUG_OVERDRAW = 10;
+
+float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
+    const float x = saturate(t);
+    return saturate(float3(4.0 * x - 2.0, min(4.0 * x, 4.0 - 4.0 * x), 2.0 - 4.0 * x));
+}
+
 // Two entry points share the shading (Task 5.3):
 //   fsMain       the normal one: alpha-masked materials discard, so the hardware tests depth after the shader (fragments are counted as they come);
 //   fsMainEqual  the lit pass after the depth pre-pass: the pre-pass already cut the holes of masked materials, the depth test is EQUAL, and
@@ -147,6 +165,22 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     const float metallic = clamp(material.surface.x * mrTexel.b, 0.0, 1.0);
     const float occlusion = textures[NonUniformResourceIndex(material.textures0.w)].Sample(colorSampler, input.uv).r;
     const float3 emissive = material.emissive.xyz * textures[NonUniformResourceIndex(material.textures1.x)].Sample(colorSampler, input.uv).rgb;
+    const uint mode = (pc.viewFlags >> 4) & 0xfu;
+    if (mode == DEBUG_ROUGHNESS) {
+        return float4(roughness, roughness, roughness, 1.0);
+    }
+    if (mode == DEBUG_METALLIC) {
+        return float4(metallic, metallic, metallic, 1.0);
+    }
+    if (mode == DEBUG_AO) {
+        return float4(occlusion, occlusion, occlusion, 1.0);
+    }
+    if (mode == DEBUG_EMISSIVE) {
+        return float4(emissive, 1.0);
+    }
+    if (mode == DEBUG_OVERDRAW) {
+        return float4(1.0, 0.55, 0.15, 0.25); // blended without depth writes: every fragment adds, so the brightness counts the layers
+    }
 
     // the shading normal: the interpolated normal, bent by the normal map in the tangent frame (glTF: +Y of the map points up, OpenGL style)
     float3 n = normalize(input.worldNormal);
@@ -164,6 +198,28 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     }
 
     const float3 v = normalize(scene.cameraExposure.xyz - input.worldPosition);
+    if (mode == DEBUG_DEPTH) {
+        const float viewDepth = length(input.worldPosition - scene.cameraExposure.xyz);
+        const float grey = 1.0 / (1.0 + max(viewDepth, 0.0) * 0.15); // 1 at the camera, 0.4 at 10 m, 0.12 at 50 m
+        return float4(grey, grey, grey, 1.0);
+    }
+    if (mode == DEBUG_CASCADES) {
+        const float viewDepth = dot(input.worldPosition - scene.cameraExposure.xyz, scene.cameraForward.xyz);
+        uint cascade = 0;
+        for (uint c = 0; c < 3; ++c) {
+            if (viewDepth > scene.cascadeSplits[c]) {
+                cascade = c + 1;
+            }
+        }
+        const float3 tints[4] = {float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2), float3(0.25, 0.4, 1.0), float3(1.0, 0.9, 0.2)};
+        const float3 tint = (scene.cameraForward.w > 0.0 && viewDepth < scene.cameraForward.w) ? tints[cascade] : float3(0.5, 0.5, 0.5);
+        return float4(tint * (0.35 + 0.65 * saturate(n.y * 0.5 + 0.5)), 1.0);
+    }
+    if (mode == DEBUG_IBL_ONLY) {
+        return float4(ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion), 1.0);
+    }
+    const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
+    uint litLights = 0;
     float3 color = float3(0.0, 0.0, 0.0);
     for (uint i = 0; i < scene.counts.x; ++i) {
         const LightGpu light = pc.lights[i];
@@ -181,6 +237,10 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
                 attenuation *= cone * cone;
             }
         }
+        if (mode == DEBUG_LIGHT_COUNT) {
+            litLights += attenuation > 0.0 ? 1 : 0;
+            continue;
+        }
         if (light.info.y == 1) {
             attenuation *= cascadeShadow(scene, input.worldPosition, n, l);
         } else if (light.info.y == 2 && attenuation > 0.0) {
@@ -188,11 +248,14 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         }
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0) {
-            color += evaluateBrdf(n, v, l, base.rgb, metallic, roughness) * light.radiance.xyz * (attenuation * nDotL);
+            color += evaluateBrdf(n, v, l, albedo, metallic, roughness) * light.radiance.xyz * (attenuation * nDotL);
         }
     }
-    color += ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion);
-    color += emissive;
+    if (mode == DEBUG_LIGHT_COUNT) {
+        return float4(litLights == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(litLights) / 8.0), 1.0);
+    }
+    color += ambientLight(scene, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion);
+    color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material.info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene.cameraExposure.w, alpha);
 }

@@ -141,6 +141,20 @@ Note: while presenting, `app.frame_sleep_ms` no longer applies (vsync paces the 
 4. **Interpolation by eye.** Run a scene with a moving parent at a low tick rate (`--set` the project's `fixedTickRate` in `project.cfg` to 10, move something from
    a system) and check the motion looks smooth between ticks (the unit tests check the maths, not the look).
 
+## 6f. Phase 5 gate (Tasks 5.1 to 5.10)
+
+1. **glTF Sample Viewer comparison.** Load the same model (e.g. DamagedHelmet, FlightHelmet, NormalTangentTest) in the Khronos glTF Sample Viewer and in
+   the player (`--set render.debug_model=<guid> --set render.environment=user://venice_sunset_1k.hdr`, tonemapper `neutral`). The materials should read the same
+   (metal, roughness, normal maps, emissive); small differences in the light and bloom are expected.
+2. **Shadows by eye in a window.** `render.test_scene=shadows` and `local_shadows` (and Sponza with a shadow-casting sun): look for acne (stripes on lit surfaces),
+   peter-panning (shadows detached from their casters) and shimmer when the camera moves (try `render.shadow.stabilize=false` to see the difference).
+3. **RenderDoc capture** of one frame (Sponza, sky, shadows): the passes appear in the order of the graph (ibl, shadow, shadow_atlas, depth_prepass, scene,
+   post, tonemap, ui), no pass is empty, the barriers are where you expect them.
+4. **Sync validation in a window.** `STOK_SYNC_VALIDATION=1` and a windowed player run for a minute (resize the window, switch debug views with the overlay
+   dropdown: `--set render.ui=true`): zero messages in the log.
+5. **Review the render graph code** (`engine/src/render/render_graph.*`, decision 029) and the view-model/owner rules (decision 038).
+6. **Performance.** The frame time is not tuned yet (the stats and Tracy are there: `gpu.pass.*.us`); decide what the Phase 5 budget should be before Phase 6.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

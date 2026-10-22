@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tri = tmp / "tri"
     tri.mkdir()
     # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
-    for run, expect_hit in (("cold", 5), ("warm", 16)):
+    for run, expect_hit in (("cold", 6), ("warm", 17)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 25 pipelines (post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 25 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 26 pipelines (wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 26 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -325,6 +325,44 @@ for scene, view_model_draws, shadow_draws in (("viewmodel", 1, 4), ("hidden_owne
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
           and c.get("render.viewmodel.draws") == view_model_draws and c.get("render.shadow.draws") == shadow_draws,
           {k: v for k, v in c.items() if k.startswith("render.viewmodel") or k.startswith("render.shadow.draws")})
+
+# Task 5.10: debug views. One golden per view on the spheres (lit by the sky, so ibl_only shows something), every one without validation messages;
+# the views that use the lit shader still run the shadow passes. The cascades colours and the wireframe lines are looked at on the shadows scene by
+# the unit tests, the spheres only prove that each view draws and stays the same.
+DEBUG_VIEWS = ["normals", "base_color", "roughness", "metallic", "ao", "emissive", "cascades", "shadow_atlas", "overdraw", "light_count",
+               "wireframe", "lighting_only", "ibl_only", "depth"]
+for debug_view in DEBUG_VIEWS:
+    shot_dv, stats_dv = tmp / f"debug_{debug_view}.png", tmp / f"debug_{debug_view}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "debug_user"), "--frames", "3", "--screenshot", str(shot_dv), "--stats", str(stats_dv),
+         "--set", "gpu.validation=true", "--set", "render.width=256", "--set", "render.height=256", "--set", "render.test_scene=spheres",
+         "--set", "render.environment=sky", "--set", f"render.debug_view={debug_view}"], capture_output=True, text=True, timeout=60)
+    check(f"debug view {debug_view}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_dv, GOLDEN_DIR / f"spheres_debug_{debug_view}_256x256.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"debug view {debug_view}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_dv.read_text()) if stats_dv.exists() else {}
+    c = c.get("counters", c)
+    check(f"debug view {debug_view}: zero validation errors and warnings, nothing leaked",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, {k: v for k, v in c.items() if k.startswith("gpu.v")})
+r = subprocess.run([PLAYER, "--headless", "--user-dir", str(tmp / "debug_user"), "--set", "render.debug_view=nonsense"], capture_output=True, text=True, timeout=60)
+check("an unknown debug view is a usage error (exit 2) that lists the names", r.returncode == 2 and "light_count" in r.stderr, f"exit {r.returncode}: {r.stderr}")
+
+# Task 5.10: every pass of the frame shows its GPU time. A frame with the sky bake, shadow atlas, depth pre-pass, scene, post chain and the overlay:
+# the graph ran N passes and the stats hold N gpu.pass.<name>.us entries.
+shot_pt, stats_pt = tmp / "passes.png", tmp / "passes.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "debug_user"), "--frames", "3", "--screenshot", str(shot_pt), "--stats", str(stats_pt),
+     "--set", "render.width=256", "--set", "render.height=256", "--set", "render.test_scene=local_shadows", "--set", "render.ui=true",
+     "--set", "render.environment=sky"], capture_output=True, text=True, timeout=60)
+c = json.loads(stats_pt.read_text()) if stats_pt.exists() else {}
+c = c.get("counters", c)
+passes = sorted(k[len("gpu.pass."):-len(".us")] for k in c if k.startswith("gpu.pass.") and k.endswith(".us") and k != "gpu.pass.total.us")
+if c.get("gpu.timestamps") == 1:
+    check(f"every pass of the frame has a GPU time ({c.get('render.graph.passes')} passes: {passes})",
+          r.returncode == EXIT_OK and len(passes) == c.get("render.graph.passes") and {"shadow_atlas", "depth_prepass", "scene", "post", "tonemap", "ui"} <= set(passes),
+          (passes, c.get("render.graph.passes")))
+else:
+    print("SKIP: this GPU has no timestamps")
 
 # Task 5.6: spot and point light shadows in the atlas. A warm spot and a blue point light over a box, a pillar and a sphere: 2 lights, 7 tiles
 # (1 + 6), 28 atlas draws (4 casters x 7), nothing dropped, a gpu.pass.shadow_atlas.us entry when timestamps exist; with the atlas budget at 0 the

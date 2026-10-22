@@ -74,6 +74,27 @@ constexpr uint32_t MATERIAL_FLAG_ALPHA_MASK = 1u << 0;
 constexpr uint32_t MATERIAL_FLAG_BLEND = 1u << 1;
 constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 2;
 
+// Task 5.10: the views that keep the unlit mesh shader; every other one runs the lit shader (and the shadow passes)
+static bool unlitDebugView(DebugView view) { return view == DebugView::Normals || view == DebugView::BaseColor || view == DebugView::Wireframe; }
+// The views of the lit shader that show a raw value: no exposure, no post chain, no sky behind
+static bool rawDebugView(DebugView view) { return view != DebugView::None && view != DebugView::ShadowAtlas && !unlitDebugView(view); }
+// Bits 4..7 of the push constant viewFlags: the mode of the lit shader's debug view (pbr.slang DEBUG_*)
+static uint32_t litDebugMode(DebugView view) {
+    switch (view) {
+    case DebugView::Roughness: return 1;
+    case DebugView::Metallic: return 2;
+    case DebugView::Ao: return 3;
+    case DebugView::Emissive: return 4;
+    case DebugView::Cascades: return 5;
+    case DebugView::LightCount: return 6;
+    case DebugView::LightingOnly: return 7;
+    case DebugView::IblOnly: return 8;
+    case DebugView::Depth: return 9;
+    case DebugView::Overdraw: return 10;
+    default: return 0;
+    }
+}
+
 // One draw in the per-frame draw buffer (320 bytes), mirrored by DrawGpu in shaders/mesh.slang. The matrices are column-major like GLM;
 // the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4.
 struct DrawGpu {
@@ -178,6 +199,7 @@ struct Renderer::Impl {
     VkPipeline trianglePipeline = VK_NULL_HANDLE;
     VkPipeline meshPipeline = VK_NULL_HANDLE;
     VkPipeline meshPipelineDoubleSided = VK_NULL_HANDLE; // same shader, no face culling
+    VkPipeline meshWireframePipeline = VK_NULL_HANDLE;   // Task 5.10: triangle edges (polygon mode LINE, no face culling)
     // Task 5.2: the lit shader (shaders/pbr.slang), one pipeline per material kind known up front: [blend][double sided]. Blend does not write depth.
     VkPipeline litPipelines[2][2] = {};
     // Task 5.3: the depth pre-pass ([double sided]; vertex stage of pbr.spv, fragment stage of depth.spv, depth write, no colour) and the lit
@@ -822,8 +844,14 @@ bool Renderer::Impl::createPipelines(std::string *error) {
         meshDesc.cullMode = VK_CULL_MODE_NONE;
         meshPipelineDoubleSided = gpu.createGraphicsPipeline(meshDesc, message);
     }
+    if (meshPipelineDoubleSided != VK_NULL_HANDLE) {
+        meshDesc.name = "pipeline.mesh_wireframe";
+        meshDesc.wireframe = true;
+        meshWireframePipeline = gpu.createGraphicsPipeline(meshDesc, message);
+        meshDesc.wireframe = false;
+    }
     vkDestroyShaderModule(gpu.device.device, module, nullptr);
-    if (meshPipeline == VK_NULL_HANDLE || meshPipelineDoubleSided == VK_NULL_HANDLE) {
+    if (meshPipeline == VK_NULL_HANDLE || meshPipelineDoubleSided == VK_NULL_HANDLE || meshWireframePipeline == VK_NULL_HANDLE) {
         return fail(error, message);
     }
 
@@ -1402,6 +1430,10 @@ void Renderer::Impl::destroyPipelines() {
         vkDestroyPipeline(gpu.device.device, meshPipeline, nullptr);
         meshPipeline = VK_NULL_HANDLE;
     }
+    if (meshWireframePipeline != VK_NULL_HANDLE) {
+        vkDestroyPipeline(gpu.device.device, meshWireframePipeline, nullptr);
+        meshWireframePipeline = VK_NULL_HANDLE;
+    }
     if (meshPipelineDoubleSided != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, meshPipelineDoubleSided, nullptr);
         meshPipelineDoubleSided = VK_NULL_HANDLE;
@@ -1776,7 +1808,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // Task 5.8: the post chain runs for a lit view that asks for it; otherwise the tonemap pass (or the blit) only clamps and encodes
     const bool hasPost = impl_->post.created();
     Post::Params postParams;
-    impl_->postThisFrame = hasPost && view.post.enabled && impl_->litThisFrame;
+    impl_->postThisFrame = hasPost && view.post.enabled && impl_->litThisFrame && !rawDebugView(view.debugView);
     if (impl_->postThisFrame) {
         postParams.exposure = std::exp2(view.post.exposureEv);
         postParams.bloomStrength = std::clamp(view.post.bloomStrength, 0.0f, 1.0f);
@@ -1867,7 +1899,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     if (atlasPassRuns) {
         graph.use(atlasPass, atlasRes, RgAccess::DepthTarget, true); // all tiles are cleared and redrawn each frame
     }
-    const bool showAtlas = view.shadow.showAtlas && impl_->atlasViewPipeline != VK_NULL_HANDLE;
+    const bool showAtlas = (view.shadow.showAtlas || view.debugView == DebugView::ShadowAtlas) && impl_->atlasViewPipeline != VK_NULL_HANDLE;
     const RgPass prepassPass = prepass ? graph.addPass("depth_prepass", true) : 0;
     if (prepass) {
         graph.use(prepassPass, depthRes, RgAccess::DepthTarget, true);
@@ -2104,7 +2136,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     };
 
     // Task 5.7: the environment behind the meshes, in lit views only (the unlit views keep their clear colour)
-    const bool skyVisible = impl_->litThisFrame && view.environment.showBackground && impl_->skyPipeline != VK_NULL_HANDLE &&
+    const bool skyVisible = impl_->litThisFrame && !rawDebugView(view.debugView) && view.environment.showBackground && impl_->skyPipeline != VK_NULL_HANDLE &&
                             Environment::effectiveMode(impl_->envThisFrame) != EnvironmentMode::Off;
     const auto recordScene = [&] {
         device.beginPass("scene");
@@ -2198,6 +2230,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
                     constants.drawIndex = drawIndex++;
                     constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
+                                          (view.debugView == DebugView::Wireframe ? 4u : 0u) | (litDebugMode(view.debugView) << 4) |
                                           (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
                     vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
                     vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
@@ -2698,7 +2731,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         uint32_t material;
     };
     std::vector<CasterSource> casterSources;
-    if (view.debugView == DebugView::None && view.shadow.enabled && shadowPipeline != VK_NULL_HANDLE) {
+    if (!unlitDebugView(view.debugView) && view.shadow.enabled && shadowPipeline != VK_NULL_HANDLE) {
         const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
         for (size_t i = 0; i < lightCount && shadowLight < 0; ++i) {
             if (view.list.lights[i].type == LightType::Directional && view.list.lights[i].castsShadows) {
@@ -2709,7 +2742,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     // Task 5.6: the spot and point lights that ask for shadows share the atlas; the planner gives tiles to the biggest on screen first
     std::vector<size_t> atlasLightIndex; // RenderList::lights index of each light that asked
     std::vector<AtlasLightInput> atlasInputs;
-    if (view.debugView == DebugView::None && view.shadow.enabled && view.shadow.atlasBudget > 0 && shadowPipeline != VK_NULL_HANDLE) {
+    if (!unlitDebugView(view.debugView) && view.shadow.enabled && view.shadow.atlasBudget > 0 && shadowPipeline != VK_NULL_HANDLE) {
         const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
         for (size_t i = 0; i < lightCount; ++i) {
             const RenderLight &light = view.list.lights[i];
@@ -2786,7 +2819,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
 
     // Task 5.2: the lit view sorts the draws (opaque and masked by pipeline, then front to back; blend after them, back to front); the unlit
     // views keep the order they were given (the old goldens). The draw buffer is filled in the sorted order below.
-    const bool lit = view.debugView == DebugView::None;
+    const bool lit = !unlitDebugView(view.debugView);
+    const bool overdrawView = view.debugView == DebugView::Overdraw;
     struct Candidate {
         const MeshDraw *draw;
         PreparedDraw entry;
@@ -2828,7 +2862,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
                                  draw.model[14] - view.list.camera.position[2]};
         (viewModelDraw ? viewModelCandidates : candidates)
-            .push_back({&draw, entry, materialIndex, lit && (materialFlags & MATERIAL_FLAG_BLEND) != 0,
+            .push_back({&draw, entry, materialIndex, lit && (overdrawView || (materialFlags & MATERIAL_FLAG_BLEND) != 0),
                         (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0,
                         offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]});
     }
@@ -2854,12 +2888,13 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
 
     drawsOpaque = drawsBlend = 0;
     // Task 5.3: with the pre-pass the opaque and masked draws are drawn depth-only first and then lit with EQUAL; blend draws are never in it
-    prepassThisFrame = lit && view.depthPrepass && std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; });
+    prepassThisFrame = lit && !overdrawView && view.depthPrepass && std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; });
     const auto appendCandidate = [&](const Candidate &candidate, bool viewModel) {
         PreparedDraw entry = candidate.entry;
         const int doubleSided = candidate.doubleSided ? 1 : 0;
         entry.pipeline = lit ? litPipelines[candidate.blend ? 1 : 0][doubleSided]
-                             : (candidate.doubleSided ? meshPipelineDoubleSided : meshPipeline);
+                             : (view.debugView == DebugView::Wireframe ? meshWireframePipeline
+                                                                       : (candidate.doubleSided ? meshPipelineDoubleSided : meshPipeline));
         if (prepassThisFrame && !candidate.blend && !viewModel) {
             entry.pipeline = litEqualPipelines[doubleSided];
             entry.depthPipeline = depthPipelines[doubleSided];
@@ -3334,13 +3369,46 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.graph.culled", impl_->graphCulled);
 }
 
+const char *debugViewName(DebugView view) {
+    static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
+                                        "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth"};
+    static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
+    const size_t index = static_cast<size_t>(view);
+    return index < std::size(NAMES) ? NAMES[index] : "?";
+}
+
+bool drawDebugViewWindow(DebugView *view) {
+    STOK_ASSERT(view != nullptr, "drawDebugViewWindow needs a view");
+    bool changed = false;
+    ImGui::SetNextWindowPos(ImVec2(8.0f, 8.0f), ImGuiCond_FirstUseEver);
+    ImGui::Begin("Render");
+    if (ImGui::BeginCombo("Debug view", debugViewName(*view))) {
+        for (int i = 0; i < static_cast<int>(DebugView::Count_); ++i) {
+            const bool selected = i == static_cast<int>(*view);
+            if (ImGui::Selectable(debugViewName(static_cast<DebugView>(i)), selected) && !selected) {
+                *view = static_cast<DebugView>(i);
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::End();
+    return changed;
+}
+
 bool parseDebugView(const std::string &text, DebugView *out, std::string *error) {
-    if (text == "none" || text == "normals" || text == "base_color") {
-        *out = text == "none" ? DebugView::None : text == "normals" ? DebugView::Normals : DebugView::BaseColor;
-        return true;
+    for (int i = 0; i < static_cast<int>(DebugView::Count_); ++i) {
+        if (text == debugViewName(static_cast<DebugView>(i))) {
+            *out = static_cast<DebugView>(i);
+            return true;
+        }
     }
     if (error != nullptr) {
-        *error = "unknown debug view '" + text + "' (none, normals or base_color)";
+        std::string names;
+        for (int i = 0; i < static_cast<int>(DebugView::Count_); ++i) {
+            names += (i == 0 ? "" : ", ") + std::string(debugViewName(static_cast<DebugView>(i)));
+        }
+        *error = "unknown debug view '" + text + "' (" + names + ")";
     }
     return false;
 }
@@ -3576,7 +3644,9 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.shadow.atlas_view", false, "Draw the shadow atlas as an inset in the bottom left corner (Task 5.6; read when the player starts)");
     registry.add<bool>("render.shadow.stabilize", true, "Snap the cascades to the shadow texel grid so edges do not shimmer when the camera moves (Task 5.5; read when the player starts)");
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
-    registry.add<std::string>("render.debug_view", "none", "What meshes show: none (lit), normals or base_color (the unlit base colour; Task 3.3b, 5.1, 5.2; read when the player starts)",
+    registry.add<std::string>("render.debug_view", "none",
+                              "What meshes show: none (lit), normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas, overdraw, light_count, wireframe, "
+                              "lighting_only, ibl_only or depth (Task 3.3b, 5.1, 5.2, 5.10; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

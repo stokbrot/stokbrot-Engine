@@ -101,7 +101,7 @@ VkPipeline GpuDevice::Impl::createGraphicsPipeline(const GpuGraphicsPipelineDesc
     viewport.viewportCount = 1;
     viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.polygonMode = desc.wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     raster.cullMode = desc.cullMode;
     raster.frontFace = desc.frontFace;
     raster.lineWidth = 1.0f;
