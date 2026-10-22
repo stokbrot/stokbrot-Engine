@@ -19,6 +19,7 @@ add_executable(stok_tests
     core/frame_stats_tests.cpp
     anim/animation_tests.cpp
     audio/audio_mixer_tests.cpp
+    nav/nav_mesh_tests.cpp
     core/camera_rig_tests.cpp
     core/debug_draw_tests.cpp
     core/handle_tests.cpp

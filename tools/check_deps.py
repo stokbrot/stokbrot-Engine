@@ -30,6 +30,7 @@ ALLOWED = {
     "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "anim", "runtime"},  # glue: extraction, asset resolution (decision 026), model animation (054)
     "physics": {"core", "physics"},
     "audio": {"core", "audio"},
+    "nav": {"core", "nav"},
     "anim": {"core", "anim"},
     "script": {"core", "script"},
 }

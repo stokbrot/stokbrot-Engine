@@ -51,7 +51,7 @@ All own targets get `stok_target_defaults()`: `/W4 /WX /permissive- /Zc:__cplusp
 
 ## Module dependencies
 
-Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `anim`,
+Allowed direction (CLAUDE.md rule 6): `core -> platform -> gpu -> render`; `scene`, `physics`, `audio`, `nav`, `anim`,
 `script` depend on `core` only; the renderer never includes scene/ECS headers; editor and player depend on
 everything and nothing depends on them. `asset` (decision 023) may use `core`, `platform`, `gpu` and `render`, and only editor, player and cooker use it. `core`, `platform`, `gpu`, `render` and `asset` exist so far.
 
@@ -685,6 +685,13 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - Player: `--audio-demo SECONDS` (audio only, no window or GPU; plays on the default device, or with `--headless` renders offline) and `--audio-dump FILE.wav` (offline float WAV, byte-identical between runs). A hum orbits the listener on bus `music`, footstep events alternate left and right on `sfx`.
 - Observability: log category `audio`, Tracy zones `AudioMixer::create/render`, stats `audio.sounds/buses/voices/voicesStarted/voicesFinished/voicesStolen/voicesRejected/eventsPosted/framesRendered/clippedSamples/renderMicros/peakPermille`.
 - Tests: `Mixer: ...`, `Buses: ...`, `Spatial: ...`, `Voices: ...`, `Events: ...`, `Sound: ...` (21 cases in `tests/audio/audio_mixer_tests.cpp`: exact samples, resampling, loops, bus products and ramps, attenuation and pan numbers, stealing, event determinism) and ctest `audio_demo` (`tests/audio_demo.py`). Not done: Doppler, reverb, occlusion, HRTF, streaming, audio assets in the pipeline, ECS audio components, surface-driven footsteps.
+
+## Navigation (`stok/nav/`, Task 7.10, decision 057)
+
+- `NavMesh::build(NavGeometry | vertices+indices, NavMeshConfig, &error)` (module `nav`, `core` only; Recast and Detour are private): triangles counter-clockwise seen from the walkable side, metres, Y up. One mesh per agent size (`agentRadius/Height`, `maxClimb`, `maxSlopeDegrees`); the walkable area is already shrunk by the radius. Bad input (no triangles, index out of range, non-finite vertex, bad config, grid over 16 M cells, nothing walkable) returns null with a reason.
+- Queries: `findPath(start, end, NavQuery{searchExtents})` gives `NavPath{status, points, length}` with `Found`, `Partial` (end unreachable; points lead to the closest reachable spot), `StartOffMesh`, `EndOffMesh`; `nearestPoint`; `raycast` (straight walk along the mesh, `blocked` + hit point). Not thread-safe.
+- Observability: log category `nav`, Tracy zones `NavMesh::build/findPath/nearestPoint/raycast`, stats `nav.polygons/vertices/buildMicros/pathQueries/pathsFound/pathsPartial/pathsFailed/rayQueries/pointQueries` via `reportStats`.
+- Tests: `Nav: ...` (13 cases in `tests/nav/nav_mesh_tests.cpp`: open floor, wall with gap, sealed room, chasm and bridge, step heights, stairs and ramps, ceilings, doorway width, off-mesh points, raycast, determinism, bad input, stats).
 
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 

@@ -15,6 +15,7 @@
     { "name": "imgui", "features": [ "docking-experimental" ] },
     "meshoptimizer",
     "nlohmann-json",
+    "recastnavigation",
     { "name": "sdl3", "features": [ "vulkan" ] },
     "spdlog",
     "stb",
