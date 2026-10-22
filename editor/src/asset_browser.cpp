@@ -1,0 +1,186 @@
+#include "asset_browser.hpp"
+
+#include "asset_filter.hpp"
+
+#include "stok/core/frame_stats.hpp"
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+#include "stok/render/renderer.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <unordered_set>
+
+STOK_DECLARE_LOG_CATEGORY(Editor)
+
+namespace stok::editor {
+
+namespace {
+
+constexpr const char *ASSET_ROOT = "project://assets";
+
+ImU32 tileColor(AssetType type) {
+    switch (type) {
+    case AssetType::Model: return IM_COL32(52, 82, 120, 255);
+    case AssetType::Texture: return IM_COL32(60, 60, 66, 255);
+    case AssetType::Material: return IM_COL32(110, 70, 60, 255);
+    }
+    return IM_COL32(60, 60, 66, 255);
+}
+
+const char *tileWord(AssetType type) {
+    switch (type) {
+    case AssetType::Model: return "MODEL";
+    case AssetType::Texture: return "TEXTURE";
+    case AssetType::Material: return "MATERIAL";
+    }
+    return "";
+}
+
+} // namespace
+
+AssetBrowser::AssetBrowser(Renderer &renderer, Vfs &vfs, AssetManager &assets, SceneEditing &editing)
+    : renderer_(renderer), vfs_(vfs), assets_(assets), editing_(editing) {
+    refresh();
+}
+
+void AssetBrowser::refresh() {
+    STOK_PROFILE_ZONE("asset browser scan");
+    thumbnails_.clear();
+    const ScanReport &report = database_.scan(vfs_, ASSET_ROOT, false);
+    ++refreshes_;
+    message_.clear();
+    if (!report.missingMetas.empty()) {
+        message_ = std::to_string(report.missingMetas.size()) + " file(s) have no .meta yet: run stok_cooker scan --fix";
+    }
+    STOK_LOG_INFO(Editor, "asset browser: {} assets in {}", database_.size(), ASSET_ROOT);
+}
+
+void AssetBrowser::addToScene(const AssetRecord &record) {
+    const Entity entity = editing_.createEntity(assetFileName(record.path));
+    std::string error;
+    if (!editing_.addComponent(entity, "MeshRenderer", &error) || !editing_.setField(entity, "MeshRenderer", "model", record.guid, &error)) {
+        message_ = error;
+        return;
+    }
+    editing_.select(entity);
+    ++addedToScene_;
+}
+
+void AssetBrowser::draw() {
+    STOK_PROFILE_ZONE("asset browser panel");
+    if (ImGui::SmallButton("Refresh")) {
+        refresh();
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(160.0f);
+    ImGui::InputTextWithHint("##filter", "filter by name", filterText_, sizeof(filterText_));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110.0f);
+    ImGui::Combo("##type", &typeFilter_, "All types\0Models\0Textures\0Materials\0");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90.0f);
+    ImGui::SliderFloat("##size", &tileSize_, 56.0f, 160.0f, "%.0f px");
+    ImGui::Separator();
+    if (!message_.empty()) {
+        ImGui::TextDisabled("%s", message_.c_str());
+    }
+
+    const std::optional<AssetType> type = typeFilter_ == 1 ? std::optional(AssetType::Model)
+                                          : typeFilter_ == 2 ? std::optional(AssetType::Texture)
+                                          : typeFilter_ == 3 ? std::optional(AssetType::Material)
+                                                             : std::nullopt;
+    const std::vector<const AssetRecord *> shown = filterAssets(database_.report().assets, filterText_, type);
+    shown_ = static_cast<int64_t>(shown.size());
+    thumbnailsShown_ = 0;
+    if (shown.empty()) {
+        ImGui::TextDisabled(database_.size() == 0 ? "No assets in the project's assets folder." : "No asset matches the filter.");
+    }
+
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float labelHeight = ImGui::GetTextLineHeight();
+    const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + spacing) / (tileSize_ + spacing)));
+    std::unordered_set<Guid> visible;
+    int index = 0;
+    for (const AssetRecord *record : shown) {
+        if (index % columns != 0) {
+            ImGui::SameLine();
+        }
+        ImGui::PushID(index);
+        ImGui::BeginGroup();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const bool clicked = ImGui::InvisibleButton("tile", ImVec2(tileSize_, tileSize_ + labelHeight + 2.0f));
+        const bool hovered = ImGui::IsItemHovered();
+        ImDrawList *list = ImGui::GetWindowDrawList();
+        const ImVec2 corner(origin.x + tileSize_, origin.y + tileSize_);
+        list->AddRectFilled(origin, corner, tileColor(record->type), 4.0f);
+
+        bool pictureDrawn = false;
+        if (record->type == AssetType::Texture && ImGui::IsRectVisible(origin, corner)) {
+            visible.insert(record->guid);
+            auto found = thumbnails_.find(record->guid);
+            if (found == thumbnails_.end() && thumbnails_.size() < MAX_THUMBNAILS) {
+                found = thumbnails_.emplace(record->guid, assets_.loadTexture(record->guid)).first;
+            }
+            if (found != thumbnails_.end() && found->second.ready()) {
+                if (const uint64_t id = renderer_.uiTextureId(found->second.gpu()); id != 0) {
+                    list->AddImage(ImTextureRef(static_cast<ImTextureID>(id)), ImVec2(origin.x + 2.0f, origin.y + 2.0f), ImVec2(corner.x - 2.0f, corner.y - 2.0f));
+                    pictureDrawn = true;
+                    ++thumbnailsShown_;
+                }
+            }
+        }
+        if (!pictureDrawn) {
+            const char *word = tileWord(record->type);
+            const ImVec2 size = ImGui::CalcTextSize(word);
+            list->AddText(ImVec2(origin.x + (tileSize_ - size.x) * 0.5f, origin.y + (tileSize_ - size.y) * 0.5f), IM_COL32(200, 205, 215, 255), word);
+        }
+        if (selected_ == record->guid || hovered) {
+            list->AddRect(origin, corner, selected_ == record->guid ? IM_COL32(255, 190, 70, 255) : IM_COL32(170, 175, 190, 255), 4.0f, 0, 2.0f);
+        }
+        // the name, cut to the tile's width
+        list->PushClipRect(ImVec2(origin.x, corner.y + 2.0f), ImVec2(corner.x, corner.y + 2.0f + labelHeight), true);
+        list->AddText(ImVec2(origin.x + 2.0f, corner.y + 2.0f), IM_COL32(220, 222, 228, 255), assetFileName(record->path).c_str());
+        list->PopClipRect();
+
+        if (clicked) {
+            selected_ = record->guid;
+        }
+        if (ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload(PAYLOAD, &record->guid, sizeof(Guid));
+            ImGui::TextUnformatted(assetFileName(record->path).c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (hovered && !ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            ImGui::SetItemTooltip("%s\n%s (%s)", record->path.c_str(), record->guid.toString().c_str(), assetTypeName(record->type));
+        }
+        if (ImGui::BeginPopupContextItem("tile_menu")) {
+            selected_ = record->guid;
+            if (ImGui::MenuItem("Copy GUID")) {
+                ImGui::SetClipboardText(record->guid.toString().c_str());
+            }
+            if (record->type == AssetType::Model && ImGui::MenuItem("Add to Scene")) {
+                addToScene(*record);
+            }
+            ImGui::EndPopup();
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+        ++index;
+    }
+    // tiles that scrolled out of sight give their textures back
+    for (auto it = thumbnails_.begin(); it != thumbnails_.end();) {
+        it = visible.contains(it->first) ? std::next(it) : thumbnails_.erase(it);
+    }
+}
+
+void AssetBrowser::publishStats(FrameStats &stats) const {
+    stats.setCounter("editor.assets.listed", static_cast<int64_t>(database_.size()));
+    stats.setCounter("editor.assets.shown", shown_);
+    stats.setCounter("editor.assets.thumbnails", thumbnailsShown_);
+    stats.setCounter("editor.assets.refreshes", refreshes_);
+    stats.setCounter("editor.assets.added_to_scene", addedToScene_);
+}
+
+} // namespace stok::editor

@@ -193,6 +193,16 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
         } else {
             textEdits_.erase(widgetId);
         }
+        // an asset dragged from the Assets panel (Task 6.6)
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("stok.asset")) {
+                Guid dropped;
+                std::memcpy(&dropped, payload->Data, sizeof(Guid));
+                edited = dropped;
+                textEdits_.erase(widgetId);
+            }
+            ImGui::EndDragDropTarget();
+        }
         break;
     }
     case FieldType::EntityRef: {

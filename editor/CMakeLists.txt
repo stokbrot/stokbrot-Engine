@@ -4,6 +4,8 @@ add_executable(stok_editor
     src/editor_scene.cpp
     src/scene_editing.cpp
     src/gizmo.cpp
+    src/asset_browser.cpp
+    src/asset_filter.cpp
     src/viewport_tools.cpp
     src/scene_panels.cpp
     src/editor_shell.cpp

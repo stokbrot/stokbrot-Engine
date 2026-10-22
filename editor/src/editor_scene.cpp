@@ -12,7 +12,7 @@ STOK_DECLARE_LOG_CATEGORY(Editor)
 
 namespace stok::editor {
 
-EditorScene::EditorScene(Renderer &renderer, Vfs &vfs) : assets_(renderer, vfs), runtime_(world_, assets_) {
+EditorScene::EditorScene(Renderer &renderer, Vfs &vfs) : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_) {
     registerBuiltinComponents(types_);
     runtime_.install();
 }
@@ -55,6 +55,7 @@ void EditorScene::publishStats(FrameStats &stats) const {
     runtime_.publishStats(stats);
     editing_.publishStats(stats);
     tools_.publishStats(stats);
+    browser_.publishStats(stats);
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
 }
 

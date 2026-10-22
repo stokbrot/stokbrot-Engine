@@ -53,6 +53,7 @@ struct TextureEntry {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t mipLevels = 0;
+    bool srgb = false; // Task 6.6: the UI shows it through uiTextureId, which has to encode what the sampler decoded
     std::string name;
 };
 
@@ -166,7 +167,7 @@ struct UiPushConstants {
     float translate[2];
     uint64_t vertices;
     uint32_t textureIndex;
-    uint32_t padding;
+    uint32_t srgbTexture; // 1: the texture is sRGB, so the fragment stage encodes it again (the UI target holds gamma-encoded colours)
 };
 static_assert(sizeof(UiPushConstants) == 32);
 static_assert(sizeof(ImDrawIdx) == 2, "the UI index buffer is bound as 16-bit");
@@ -1758,7 +1759,8 @@ void Renderer::Impl::recordUi(VkCommandBuffer commands) {
                                    {static_cast<uint32_t>(maxX - minX + 0.999f), static_cast<uint32_t>(maxY - minY + 0.999f)}};
             vkCmdSetScissor(commands, 0, 1, &scissor);
             constants.vertices = vertexAddress + static_cast<uint64_t>(vertexOffset + cmd.VtxOffset) * sizeof(ImDrawVert);
-            constants.textureIndex = static_cast<uint32_t>(cmd.GetTexID() - 1);
+            constants.textureIndex = static_cast<uint32_t>((cmd.GetTexID() & 0xFFFFFFFFull) - 1);
+            constants.srgbTexture = static_cast<uint32_t>(cmd.GetTexID() >> 32) & 1u;
             vkCmdPushConstants(commands, quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
             vkCmdDrawIndexed(commands, cmd.ElemCount, 1, indexOffset + cmd.IdxOffset, 0, 0);
             ++drawCalls;
@@ -3172,6 +3174,8 @@ TextureHandle Renderer::createTexture(const TextureData &data, const std::string
     entry.width = data.width;
     entry.height = data.height;
     entry.mipLevels = imageDesc.mipLevels;
+    entry.srgb = data.format == GpuFormat::Rgba8Srgb || data.format == GpuFormat::Bgra8Srgb || data.format == GpuFormat::Bc1Srgb ||
+                 data.format == GpuFormat::Bc3Srgb || data.format == GpuFormat::Bc7Srgb;
     entry.image = device.createImage(imageDesc, &message);
     const bool uploaded = !entry.image.isNull() && (data.mipLevels != 0
                                                          ? device.uploadMipChain(entry.image, data.pixels.data(), data.pixels.size(), &message)
@@ -3233,6 +3237,11 @@ bool Renderer::destroyTexture(TextureHandle texture) {
     gpu.defer([vkDevice, view]() { vkDestroyImageView(vkDevice, view, nullptr); }); // frames in flight may still read it
     impl_->device->retireImage(entry->image);
     return impl_->textures.destroy(texture);
+}
+
+uint64_t Renderer::uiTextureId(TextureHandle texture) const {
+    const TextureEntry *entry = impl_->textures.get(texture);
+    return entry == nullptr ? 0 : (static_cast<uint64_t>(entry->slot) + 1) | (entry->srgb ? (1ull << 32) : 0ull);
 }
 
 int64_t Renderer::textureCount() const { return impl_->userTextureCount(); }

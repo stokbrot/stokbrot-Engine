@@ -8,7 +8,7 @@ struct PushConstants {
     float2 translate; // -1 - display origin * scale
     float *vertices;  // GPU address of the first vertex of the draw
     uint textureIndex;
-    uint padding;
+    uint srgbTexture;  // 1: the texture is sRGB (the sampler decoded it), encode it again
 };
 [[vk::push_constant]] PushConstants pc;
 
@@ -36,5 +36,11 @@ VsOut vsMain(uint vertexId : SV_VertexID) {
 
 [shader("fragment")]
 float4 fsMain(VsOut input) : SV_Target {
-    return input.color * textures[NonUniformResourceIndex(input.textureIndex)].Sample(linearSampler, input.uv);
+    float4 texel = textures[NonUniformResourceIndex(input.textureIndex)].Sample(linearSampler, input.uv);
+    if (pc.srgbTexture != 0) {
+        const float3 low = texel.rgb * 12.92;
+        const float3 high = 1.055 * pow(max(texel.rgb, 0.0), 1.0 / 2.4) - 0.055;
+        texel.rgb = select(texel.rgb <= 0.0031308, low, high);
+    }
+    return input.color * texel;
 }

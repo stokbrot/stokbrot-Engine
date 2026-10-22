@@ -9,9 +9,11 @@ Every run is headless and has its own --user-dir, so the developer's real %APPDA
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 EDITOR, PLAYER, COMPARE, GOLDEN_DIR = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])
@@ -23,6 +25,17 @@ def check(name, condition, detail=""):
     print(f"{'PASS' if condition else 'FAIL'}: {name}" + (f"  ({detail})" if detail and not condition else ""))
     if not condition:
         failures.append(name)
+
+
+def write_png(path, width, height, pixel):
+    """A small RGB PNG; pixel(x, y) -> (r, g, b)."""
+    raw = b"".join(b"\x00" + bytes(c for x in range(width) for c in pixel(x, y)) for y in range(height))
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 def run(*args, exe=None):
@@ -226,6 +239,33 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the gizmo drag exits 0 with zero validation messages", dragged.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, dragged.stdout + dragged.stderr)
     check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+
+    # Task 6.6: the Assets panel lists the project's assets with thumbnails of the textures. A project with two textures and a model, cooked by stok_cooker
+    cooker = str(Path(EDITOR).parent / "stok_cooker.exe")
+    run("--new-project", "AssetProject", "--dir", str(projects))
+    asset_dir = projects / "AssetProject"
+    write_png(asset_dir / "assets" / "checker.png", 64, 64, lambda x, y: (255, 200, 40) if (x // 8 + y // 8) % 2 else (30, 60, 200))
+    write_png(asset_dir / "assets" / "gradient.png", 64, 64, lambda x, y: (x * 4, y * 4, 128))
+    sandbox_assets = GOLDEN_DIR.parent.parent / "projects" / "sandbox" / "assets"
+    for name in ("crate.gltf", "crate.bin"):
+        shutil.copy(sandbox_assets / name, asset_dir / "assets" / name)
+    scanned = subprocess.run([cooker, "scan", "--project", str(asset_dir), "--fix"], capture_output=True, text=True, timeout=120)
+    cooked = subprocess.run([cooker, "cook", "--project", str(asset_dir)], capture_output=True, text=True, timeout=300)
+    check("the cooker scanned and cooked the asset project", scanned.returncode == 0 and cooked.returncode == 0, scanned.stdout + scanned.stderr + cooked.stdout + cooked.stderr)
+    assets_click = tmp / "assets.json"
+    assets_click.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 282, "y": 509},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    assets_shot = tmp / "assets.png"
+    browsed = run(*common, "--project", str(asset_dir / "AssetProject.stokproj"), "--frames", "40", "--input-script", str(assets_click), "--screenshot", str(assets_shot))
+    c = counters(stats)
+    check("the asset run exits 0 with zero validation messages", browsed.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0
+          and c.get("log.errors") == 0, browsed.stdout + browsed.stderr + str(c))
+    check("the Assets panel lists the three assets", c.get("editor.assets.listed") == 3 and c.get("editor.assets.shown") == 3, str(c.get("editor.assets.listed")))
+    check("both textures are shown as pictures", c.get("editor.assets.thumbnails") == 2, str(c.get("editor.assets.thumbnails")))
+    result = compare(assets_shot, GOLDEN_DIR / "editor_assets_1280x720.png", "--diff", tmp / "assets_diff.png")
+    check("the Assets panel matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
 
     sky_click = tmp / "sky.json"
     sky_click.write_text(json.dumps({"version": 1, "events": [

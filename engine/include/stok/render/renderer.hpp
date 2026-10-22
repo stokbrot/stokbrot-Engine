@@ -349,6 +349,9 @@ class STOK_API Renderer {
     // The GPU may still draw with it: freed once the frames in flight are done. False for a null or stale handle.
     bool destroyTexture(TextureHandle texture);
     int64_t textureCount() const; // live textures (the renderer's own fallback textures are not counted)
+    // Task 6.6: the id to hand to ImGui::Image (ImTextureID) to show the texture in the overlay, as it looks (an sRGB texture is encoded again by
+    // the UI shader); 0 for a null or stale handle. Valid until the texture is destroyed.
+    uint64_t uiTextureId(TextureHandle texture) const;
 
     // Materials (Task 5.1). A material is a record in a GPU storage buffer, not a GPU object of its own: creating, updating and destroying
     // one is cheap (no allocation, no waiting), and a draw uses it by handle. Every texture handle in `desc` must be live; a material

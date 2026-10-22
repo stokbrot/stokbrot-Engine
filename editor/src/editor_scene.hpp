@@ -1,5 +1,6 @@
 #pragma once
 
+#include "asset_browser.hpp"
 #include "scene_editing.hpp"
 #include "scene_panels.hpp"
 #include "viewport_tools.hpp"
@@ -52,6 +53,8 @@ class EditorScene {
     // Task 6.5: the gizmo, the toolbar and the click that asks for a pick
     ViewportTools &tools() { return tools_; }
     World &world() { return world_; }
+    // Task 6.6: the Assets panel
+    AssetBrowser &assetBrowser() { return browser_; }
 
     // scene.* of the world, asset.* of the manager and runtime.* of the extraction
     void publishStats(FrameStats &stats) const;
@@ -64,6 +67,7 @@ class EditorScene {
     ScenePanels panels_{editing_};
     ViewportTools tools_{editing_};
     AssetManager assets_;
+    AssetBrowser browser_; // holds texture references of the asset manager: destroyed before it
     SceneRuntime runtime_;
     std::optional<Camera> sceneCamera_;
 };

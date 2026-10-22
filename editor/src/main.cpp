@@ -174,6 +174,7 @@ int main(int argc, char **argv) {
     std::unique_ptr<EditorScene> scene; // the open project's start scene; destroyed before the renderer
     EditorCamera editorCamera;
     stok::RenderLight defaultSun = {.type = stok::LightType::Directional, .direction = {0.35f, -0.55f, -0.75f}, .intensity = 3.0f}; // a scene with no light
+    const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory();
     EditorShell shell;
     ProjectBrowser browser;
     std::optional<stok::Project> project;
@@ -228,7 +229,6 @@ int main(int argc, char **argv) {
     };
 
     {
-        const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory();
         std::string error;
         if (!vfs.mountFolder("engine", executableDirectory(argv[0]) / "engine_assets", 0, false, &error) ||
             !vfs.mountFolder("user", userDir, 0, true, &error) || !vfs.mountFolder("cache", userDir / "cache", 0, true, &error)) {
@@ -239,6 +239,7 @@ int main(int argc, char **argv) {
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
+        shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr); // the panels hold the scene: let go before it is destroyed
         shell.setPanelContent("Inspector", nullptr);
@@ -254,6 +255,7 @@ int main(int argc, char **argv) {
         }
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
         shell.setPanelContent("Viewport", [&] { scene->tools().draw(); });
+        shell.setPanelContent("Assets", [&] { scene->assetBrowser().draw(); });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
         const std::optional<stok::Camera> &pose = scene->sceneCamera();
@@ -271,10 +273,20 @@ int main(int argc, char **argv) {
         }
         if (project) {
             vfs.unmountFolder("project", project->rootDirectory());
+            vfs.unmountFolder("cache", project->rootDirectory() / ".cache");
+        } else {
+            vfs.unmountFolder("cache", userDir / "cache");
         }
         project = std::move(loaded.project);
         if (!vfs.mountFolder("project", project->rootDirectory(), 0, false, error)) {
             STOK_LOG_WARN(Editor, "{}", *error);
+        }
+        // the cooked assets of a project live in its .cache, where stok_cooker and the player put and look for them (Task 6.6)
+        std::error_code cacheError;
+        fs::create_directories(project->rootDirectory() / ".cache", cacheError);
+        std::string cacheMountError;
+        if (!vfs.mountFolder("cache", project->rootDirectory() / ".cache", 0, true, &cacheMountError)) {
+            STOK_LOG_WARN(Editor, "{}", cacheMountError);
         }
         shell.setProjectName(project->name());
         if (window) {
@@ -296,11 +308,17 @@ int main(int argc, char **argv) {
             return;
         }
         shell.setEditMenu(nullptr);
+        shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr);
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
         vfs.unmountFolder("project", project->rootDirectory());
+        vfs.unmountFolder("cache", project->rootDirectory() / ".cache");
+        std::string cacheMountError;
+        if (!vfs.mountFolder("cache", userDir / "cache", 0, true, &cacheMountError)) {
+            STOK_LOG_WARN(Editor, "{}", cacheMountError);
+        }
         STOK_LOG_INFO(Editor, "closed project '{}'", project->name());
         project.reset();
         shell.setProjectName("");
