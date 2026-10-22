@@ -168,6 +168,10 @@ Nothing of the editor was run in a visible window; all tests are headless. By ha
 3. **Look.** Is the theme readable on your monitor (text size at 100% and at your Windows scale)? Resize the window: the picture is stretched (the target does not follow yet, Task 6.2), the pointer must still hit the buttons.
 4. **Feel.** Hold a key in a text field (repeat), paste a path with Ctrl+V into "Open a project".
 
+### 7a. After Task 7.6 (character controller)
+
+The numbers are tested (stairs, slopes, jump height, crouch). What no test can say is how it feels. Once the character is wired to input and a camera (Task 7.7 and the player), in a real window with a mouse and keyboard: does walking start and stop crisply, is the jump height and air time right for the game, do stairs and slopes feel smooth (no camera jitter on steps), does crouching under low geometry feel fair? Tune `PhysicsCharacterDesc` and add acceleration in the game layer if instant velocity feels too stiff.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

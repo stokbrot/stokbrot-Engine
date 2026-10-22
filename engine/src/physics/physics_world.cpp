@@ -14,6 +14,7 @@
 #include <Jolt/Physics/Body/BodyInterface.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -22,6 +23,7 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/PhysicsSettings.h>
@@ -164,7 +166,27 @@ struct PhysicsWorld::Impl {
         uint64_t userData = 0;
         bool sensor = false;
         bool contactEvents = false;
+        bool character = false; // the inner body of a character: managed by it
     };
+
+    // ---- characters
+    struct Character {
+        JPH::Ref<JPH::CharacterVirtual> controller;
+        JPH::RefConst<JPH::Shape> stand;
+        JPH::RefConst<JPH::Shape> crouch;
+        float standHalf = 0.0f; // half height of the cylinder part
+        float crouchHalf = 0.0f;
+        float standHeight = 0.0f;
+        float crouchHeight = 0.0f;
+        float stepHeight = 0.0f;
+        float jumpHeight = 0.0f;
+        float radius = 0.0f;
+        bool crouched = false;
+        uint8_t layer = 0;
+        PhysicsBodyId body;
+    };
+    std::unordered_map<uint32_t, Character> characters;
+    uint32_t nextCharacter = 0;
     std::unordered_map<uint32_t, Record> bodies;
     std::vector<std::string> surfaces;
     mutable PhysicsStats stats; // the query counters change in const methods
@@ -275,6 +297,7 @@ struct PhysicsWorld::Impl {
     }
 
     ~Impl() {
+        characters.clear(); // a character removes its inner body from the system
         system.reset();
         jobSystem.reset();
         tempAllocator.reset();
@@ -474,7 +497,7 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
 
 bool PhysicsWorld::destroyBody(PhysicsBodyId id) {
     Impl &impl = *impl_;
-    if (impl.find(id) == nullptr) {
+    if (impl.find(id) == nullptr || impl.find(id)->character) {
         return false;
     }
     impl.bodyInterface().RemoveBody(Impl::joltId(id));
@@ -513,6 +536,189 @@ bool PhysicsWorld::step(float dt) {
     for (const PhysicsContactEvent &ev : impl.events) {
         ++(ev.kind == PhysicsContactKind::Begin ? impl.stats.contactBegins : impl.stats.contactEnds);
     }
+    return true;
+}
+
+namespace {
+
+JPH::RefConst<JPH::Shape> characterShape(float radius, float height) {
+    const float half = (height - 2.0f * radius) * 0.5f;
+    JPH::RefConst<JPH::Shape> capsule = JPH::CapsuleShapeSettings(half, radius).Create().Get();
+    return JPH::RotatedTranslatedShapeSettings(JPH::Vec3(0.0f, height * 0.5f, 0.0f), JPH::Quat::sIdentity(), capsule).Create().Get(); // origin at the feet
+}
+
+} // namespace
+
+PhysicsCharacterId PhysicsWorld::createCharacter(const PhysicsCharacterDesc &d, std::string *error) {
+    STOK_PROFILE_ZONE("PhysicsWorld::createCharacter");
+    Impl &impl = *impl_;
+    auto fail = [&](const std::string &message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return PhysicsCharacterId{};
+    };
+    auto positive = [](float v) { return std::isfinite(v) && v > 0.0f; };
+    if (!finite(d.position) || !positive(d.radius) || !positive(d.height) || !positive(d.crouchHeight) || !positive(d.mass)) {
+        return fail("character: position, radius, height, crouchHeight and mass must be finite and > 0");
+    }
+    if (d.height <= 2.0f * d.radius || d.crouchHeight <= 2.0f * d.radius || d.crouchHeight > d.height) {
+        return fail("character: height and crouchHeight must exceed 2 * radius, and crouchHeight must not exceed height");
+    }
+    if (!std::isfinite(d.maxSlopeDegrees) || d.maxSlopeDegrees <= 0.0f || d.maxSlopeDegrees >= 90.0f || !std::isfinite(d.stepHeight) || d.stepHeight < 0.0f ||
+        !std::isfinite(d.jumpHeight) || d.jumpHeight < 0.0f) {
+        return fail("character: maxSlopeDegrees must be in (0, 90), stepHeight and jumpHeight >= 0");
+    }
+    const int layer = impl.layerByName(d.layer.empty() ? "character" : d.layer);
+    if (layer < 0) {
+        return fail("character: unknown layer \"" + (d.layer.empty() ? std::string("character") : d.layer) + "\"");
+    }
+    if (impl.layers[static_cast<size_t>(layer)].isStatic) {
+        return fail("character: the layer must be a moving layer");
+    }
+
+    Impl::Character c;
+    c.radius = d.radius;
+    c.standHeight = d.height;
+    c.crouchHeight = d.crouchHeight;
+    c.standHalf = (d.height - 2.0f * d.radius) * 0.5f;
+    c.crouchHalf = (d.crouchHeight - 2.0f * d.radius) * 0.5f;
+    c.stepHeight = d.stepHeight;
+    c.jumpHeight = d.jumpHeight;
+    c.layer = static_cast<uint8_t>(layer);
+    c.stand = characterShape(d.radius, d.height);
+    c.crouch = characterShape(d.radius, d.crouchHeight);
+
+    JPH::Ref<JPH::CharacterVirtualSettings> settings = new JPH::CharacterVirtualSettings;
+    settings->mMass = d.mass;
+    settings->mMaxSlopeAngle = JPH::DegreesToRadians(d.maxSlopeDegrees);
+    settings->mShape = c.stand;
+    settings->mUp = JPH::Vec3::sAxisY();
+    settings->mSupportingVolume = JPH::Plane(JPH::Vec3::sAxisY(), -d.radius); // only the rounded bottom supports
+    settings->mInnerBodyShape = c.stand;
+    settings->mInnerBodyLayer = static_cast<JPH::ObjectLayer>(layer);
+    c.controller = new JPH::CharacterVirtual(settings, JPH::RVec3(d.position.x, d.position.y, d.position.z), JPH::Quat::sIdentity(), d.userData, impl.system.get());
+    const JPH::BodyID inner = c.controller->GetInnerBodyID();
+    if (inner.IsInvalid()) {
+        return fail("character: the world is full (no body left for the character)");
+    }
+    c.body = PhysicsBodyId{inner.GetIndexAndSequenceNumber()};
+    impl.bodies[c.body.value] = {PhysicsShapeDesc::capsule(d.radius, c.standHalf), PhysicsBodyType::Kinematic, c.layer, 0, d.userData, false, d.contactEvents, true};
+    const PhysicsCharacterId id{impl.nextCharacter++};
+    impl.characters[id.value] = std::move(c);
+    ++impl.stats.characters;
+    STOK_LOG_INFO(PhysicsLog, "character {} created: height {} radius {} slope {} deg step {} jump {}", id.value, d.height, d.radius, d.maxSlopeDegrees, d.stepHeight, d.jumpHeight);
+    return id;
+}
+
+bool PhysicsWorld::destroyCharacter(PhysicsCharacterId id) {
+    Impl &impl = *impl_;
+    const auto it = impl.characters.find(id.value);
+    if (it == impl.characters.end()) {
+        return false;
+    }
+    impl.bodies.erase(it->second.body.value);
+    impl.characters.erase(it); // removes the inner body
+    --impl.stats.characters;
+    return true;
+}
+
+bool PhysicsWorld::characterAlive(PhysicsCharacterId id) const { return impl_->characters.count(id.value) != 0; }
+
+bool PhysicsWorld::updateCharacter(PhysicsCharacterId id, const PhysicsCharacterInput &input, float dt) {
+    STOK_PROFILE_ZONE("PhysicsWorld::updateCharacter");
+    Impl &impl = *impl_;
+    const auto it = impl.characters.find(id.value);
+    if (it == impl.characters.end() || !std::isfinite(dt) || dt <= 0.0f || dt > 0.25f || !finite(input.velocity)) {
+        return false;
+    }
+    Impl::Character &c = it->second;
+    JPH::CharacterVirtual &ch = *c.controller;
+    const JPH::ObjectLayer layer = c.layer;
+    const JPH::DefaultBroadPhaseLayerFilter broadPhase = impl.system->GetDefaultBroadPhaseLayerFilter(layer);
+    const JPH::DefaultObjectLayerFilter objects = impl.system->GetDefaultLayerFilter(layer);
+    const JPH::IgnoreSingleBodyFilter self(ch.GetInnerBodyID());
+    const JPH::ShapeFilter shapes;
+
+    if (input.crouch != c.crouched) { // standing up fails where the head would be inside something
+        if (ch.SetShape(input.crouch ? c.crouch.GetPtr() : c.stand.GetPtr(), 1.5f * ch.GetCharacterPadding(), broadPhase, objects, self, shapes, *impl.tempAllocator)) {
+            c.crouched = input.crouch;
+            Impl::Record &record = impl.bodies[c.body.value];
+            record.shape = PhysicsShapeDesc::capsule(c.radius, c.crouched ? c.crouchHalf : c.standHalf);
+        }
+    }
+
+    const JPH::Vec3 gravity = impl.system->GetGravity();
+    const JPH::Vec3 up = ch.GetUp();
+    const float g = gravity.Length();
+    const JPH::Vec3 groundVelocity = ch.GetGroundVelocity();
+    const float vertical = ch.GetLinearVelocity().Dot(up);
+    const bool towardsGround = vertical - groundVelocity.Dot(up) < 0.1f;
+    JPH::Vec3 velocity = up * vertical;
+    if (ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround && towardsGround) {
+        velocity = groundVelocity;
+        if (input.jump && g > 0.0f && c.jumpHeight > 0.0f) {
+            // gravity is applied in the same update, so the apex of the stepped motion is (v0 - g dt / 2)^2 / 2g; add the half step to hit jumpHeight
+            velocity += up * (std::sqrt(2.0f * g * c.jumpHeight) + 0.5f * g * dt);
+        }
+    }
+    velocity += gravity * dt;
+    velocity += JPH::Vec3(input.velocity.x, 0.0f, input.velocity.z);
+    ch.SetLinearVelocity(velocity);
+
+    JPH::CharacterVirtual::ExtendedUpdateSettings extended;
+    extended.mStickToFloorStepDown = -up * c.stepHeight;
+    extended.mWalkStairsStepUp = up * c.stepHeight;
+    ch.ExtendedUpdate(dt, gravity, extended, broadPhase, objects, self, shapes, *impl.tempAllocator);
+    ++impl.stats.characterUpdates;
+    return true;
+}
+
+std::optional<PhysicsCharacterState> PhysicsWorld::characterState(PhysicsCharacterId id) const {
+    const auto it = impl_->characters.find(id.value);
+    if (it == impl_->characters.end()) {
+        return std::nullopt;
+    }
+    const Impl::Character &c = it->second;
+    const JPH::CharacterVirtual &ch = *c.controller;
+    PhysicsCharacterState s;
+    const JPH::RVec3 p = ch.GetPosition();
+    s.position = {p.GetX(), p.GetY(), p.GetZ()};
+    s.velocity = fromJolt(ch.GetLinearVelocity());
+    if (ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround) {
+        s.velocity.y = std::max(s.velocity.y, fromJolt(ch.GetGroundVelocity()).y); // the pull of gravity into the floor is not movement
+    }
+    switch (ch.GetGroundState()) {
+    case JPH::CharacterBase::EGroundState::OnGround: s.ground = PhysicsGround::Ground; break;
+    case JPH::CharacterBase::EGroundState::OnSteepGround: s.ground = PhysicsGround::Steep; break;
+    default: s.ground = PhysicsGround::Air; break;
+    }
+    if (ch.IsSupported()) {
+        s.groundNormal = fromJolt(ch.GetGroundNormal());
+        if (!ch.GetGroundBodyID().IsInvalid()) {
+            s.groundBody = PhysicsBodyId{ch.GetGroundBodyID().GetIndexAndSequenceNumber()};
+            if (const Impl::Record *record = impl_->find(s.groundBody)) {
+                s.groundSurface = record->surface;
+            }
+        }
+    }
+    s.crouched = c.crouched;
+    s.height = c.crouched ? c.crouchHeight : c.standHeight;
+    return s;
+}
+
+PhysicsBodyId PhysicsWorld::characterBody(PhysicsCharacterId id) const {
+    const auto it = impl_->characters.find(id.value);
+    return it == impl_->characters.end() ? PhysicsBodyId{} : it->second.body;
+}
+
+bool PhysicsWorld::teleportCharacter(PhysicsCharacterId id, const glm::vec3 &feet) {
+    const auto it = impl_->characters.find(id.value);
+    if (it == impl_->characters.end() || !finite(feet)) {
+        return false;
+    }
+    it->second.controller->SetPosition(JPH::RVec3(feet.x, feet.y, feet.z));
+    it->second.controller->SetLinearVelocity(JPH::Vec3::sZero());
     return true;
 }
 
@@ -838,6 +1044,8 @@ void PhysicsWorld::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("physics.contactEnds", s.contactEnds);
     frameStats.setCounter("physics.contactEvents", s.lastStepEvents);
     frameStats.setCounter("physics.touchingPairs", static_cast<int64_t>(impl_->contacts.pairs.size()));
+    frameStats.setCounter("physics.characters", s.characters);
+    frameStats.setCounter("physics.characterUpdates", s.characterUpdates);
     frameStats.setCounter("physics.stepMicros", static_cast<int64_t>(s.lastStepMs * 1000.0));
     frameStats.setCounter("physics.totalStepMillis", static_cast<int64_t>(s.totalStepMs));
 }

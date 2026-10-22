@@ -35,6 +35,11 @@
 // until the next step. A sensor reports every body its layer collides with; a solid pair reports only if one of the two has `contactEvents`.
 // Sensors detect moving bodies only (not Static ones). A solid contact ends when either body falls asleep and begins again when it wakes.
 //
+// Characters (Task 7.6): a kinematic capsule controller (Jolt CharacterVirtual) that you drive with updateCharacter(id, input, dt) once per
+// tick, before or after step(). It slides along walls, refuses slopes steeper than maxSlopeDegrees, climbs steps up to stepHeight, sticks to the
+// floor going downhill, jumps exactly jumpHeight metres (with gravity of the world) and crouches (it can only stand up again where there is room).
+// It owns an inner body (characterBody) so sensors and queries see it; do not destroy or move that body yourself.
+//
 // Stepping: step(dt) advances by exactly dt seconds, on the calling thread (one job system thread, so a run is reproducible on one
 // machine and build: the same bodies and the same sequence of calls give bit-identical results). Call it with the fixed tick.
 // Not thread-safe. Bodies are referred to by PhysicsBodyId; a destroyed id is refused by every call (no crash) and ids are not reused
@@ -123,6 +128,46 @@ struct PhysicsHit {
     uint64_t userData = 0;    // of the body
 };
 
+struct PhysicsCharacterId {
+    uint32_t value = 0xFFFFFFFFu;
+    bool valid() const { return value != 0xFFFFFFFFu; }
+    friend bool operator==(PhysicsCharacterId a, PhysicsCharacterId b) { return a.value == b.value; }
+};
+
+struct PhysicsCharacterDesc {
+    glm::vec3 position{0.0f};  // the feet
+    float radius = 0.3f;
+    float height = 1.8f;       // standing, feet to top of head (> 2 * radius)
+    float crouchHeight = 1.0f; // (> 2 * radius, <= height)
+    float maxSlopeDegrees = 45.0f;
+    float stepHeight = 0.4f;
+    float jumpHeight = 1.0f;   // metres the feet rise on a jump (0 = cannot jump)
+    float mass = 70.0f;
+    std::string layer;         // empty = "character"; must be a moving layer
+    bool contactEvents = false; // report solid contacts of the inner body too (sensors always see it)
+    uint64_t userData = 0;
+};
+
+struct PhysicsCharacterInput {
+    glm::vec3 velocity{0.0f}; // wanted horizontal velocity in m/s (y is ignored); applied fully, also in the air
+    bool jump = false;        // honoured while standing on walkable ground
+    bool crouch = false;      // held
+};
+
+enum class PhysicsGround : uint8_t { Air, Steep, Ground };
+
+struct PhysicsCharacterState {
+    glm::vec3 position{0.0f}; // the feet
+    glm::vec3 velocity{0.0f};                  // while grounded it never points into the ground
+    PhysicsGround ground = PhysicsGround::Air; // Steep = touching ground that is too steep to stand on
+    glm::vec3 groundNormal{0.0f, 1.0f, 0.0f};
+    PhysicsBodyId groundBody;                  // invalid in the air
+    uint32_t groundSurface = 0;                // surface of groundBody
+    bool crouched = false;
+    float height = 0.0f;                       // current, standing or crouching
+    bool grounded() const { return ground == PhysicsGround::Ground; }
+};
+
 enum class PhysicsContactKind : uint8_t { Begin, End };
 
 // One body pair starting or stopping to touch. For a sensor pair `a` is the sensor; otherwise `a` is the body with the lower id.
@@ -150,6 +195,8 @@ struct PhysicsStats {
     int64_t contactBegins = 0; // events reported so far
     int64_t contactEnds = 0;
     int64_t lastStepEvents = 0;
+    int64_t characters = 0;       // alive now
+    int64_t characterUpdates = 0; // updateCharacter calls that ran
     double lastStepMs = 0.0;
     double totalStepMs = 0.0;
 };
@@ -195,6 +242,17 @@ class STOK_API PhysicsWorld {
     bool moveKinematic(PhysicsBodyId id, const glm::vec3 &targetPosition, const glm::quat &targetRotation, float dt);
     bool setLayer(PhysicsBodyId id, std::string_view layer); // false for an unknown layer or a static/moving mismatch
 
+    // ---- characters
+    // nullopt-like invalid id and a message for a bad desc (non-finite numbers, height <= 2 * radius, crouchHeight out of range, unknown or static layer).
+    PhysicsCharacterId createCharacter(const PhysicsCharacterDesc &desc, std::string *error = nullptr);
+    bool destroyCharacter(PhysicsCharacterId id);
+    bool characterAlive(PhysicsCharacterId id) const;
+    // One tick of movement (0 < dt <= 0.25, finite input); false for a stale id or bad input.
+    bool updateCharacter(PhysicsCharacterId id, const PhysicsCharacterInput &input, float dt);
+    std::optional<PhysicsCharacterState> characterState(PhysicsCharacterId id) const;
+    PhysicsBodyId characterBody(PhysicsCharacterId id) const; // invalid for a stale id
+    bool teleportCharacter(PhysicsCharacterId id, const glm::vec3 &feetPosition); // also stops it
+
     // ---- contact events
     // Begin / End events of the last step(), sorted by (a, b). A body destroyed while touching reports its End in the next step.
     std::span<const PhysicsContactEvent> contactEvents() const;
@@ -230,7 +288,7 @@ class STOK_API PhysicsWorld {
     // ---- observability
     PhysicsStats stats() const;
     // Sets physics.bodies, physics.activeBodies, physics.steps, physics.bodiesCreated, physics.bodiesDestroyed, physics.updateErrors,
-    // physics.queries, physics.queryHits, physics.contactBegins, physics.contactEnds, physics.contactEvents, physics.touchingPairs,
+    // physics.queries, physics.queryHits, physics.contactBegins, physics.contactEnds, physics.contactEvents, physics.touchingPairs, physics.characters, physics.characterUpdates,
     // physics.stepMicros (last), physics.totalStepMillis.
     void reportStats(FrameStats &stats) const;
     // Outlines of every body: static grey, awake dynamic green, sleeping dynamic blue, kinematic yellow.

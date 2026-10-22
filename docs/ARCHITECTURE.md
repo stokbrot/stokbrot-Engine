@@ -389,6 +389,12 @@ The device layer turns keyboard, mouse and gamepad activity into state. The acti
 - A sensor is `a`; otherwise `a` has the lower id and the normal points a to b. Sensors detect moving bodies only. A destroyed body's End shows up in the next step. Events are identical across runs (test).
 - Stats `physics.contactBegins/contactEnds/contactEvents/touchingPairs`. Tests: 5 more `Physics: ...` cases (fall through a sensor, touching and destroy, kinematic mover into a static sensor, solid opt-in with normal, determinism and bad sensor). Not done: stay events, contact impulses for impact sounds, ECS trigger components.
 
+### Character controller (Task 7.6, decision 051)
+
+- `PhysicsWorld::createCharacter(PhysicsCharacterDesc)` (feet position, radius, height, crouchHeight, maxSlopeDegrees, stepHeight, jumpHeight, mass, layer) returns a `PhysicsCharacterId`; `updateCharacter(id, {velocity, jump, crouch}, dt)` once per tick; `characterState(id)` gives feet position, velocity, ground (Air/Steep/Ground), ground normal, ground body and its surface, crouched, height; `characterBody(id)` is the inner body for sensors and queries; `teleportCharacter`, `destroyCharacter`.
+- Behaviour pinned by numbers in `tests/physics/character_tests.cpp` (`Character: ...`, 10 cases): rest height within 3 cm, walking speed, wall slide, 0.2 m stairs climbed and a 0.6 m step refused, 30 degree slope climbed and 60 degree refused (limit 45), steep ground slides, jump apex equals jumpHeight (1.2 m within 2 percent, air time 0.99 s), no double jump, crouch height 1.0 and refusal to stand under a 1.4 m ceiling, sensor Begin/End, ground surface, bit-identical runs, bad input.
+- Stats `physics.characters`, `physics.characterUpdates`; Tracy zones `PhysicsWorld::createCharacter/updateCharacter`; log category `physics`. Not done: acceleration/air control curves, pushing dynamic bodies, moving-platform tests, ECS component, input wiring; feel tuning is a human check (docs/HUMAN_CHECKS.md).
+
 ## GPU device (`stok/gpu/gpu_device.hpp`)
 
 `GpuDevice::create(config, &error)` makes the Vulkan instance, picks a physical device and creates the logical device with one
