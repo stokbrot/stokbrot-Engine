@@ -375,13 +375,19 @@ The device layer turns keyboard, mouse and gamepad activity into state. The acti
 - **Layers:** up to 16 named layers with a symmetric collide matrix (`PhysicsLayerDesc::collidesWith`, naming a pair on one side is enough). Defaults: `static`, `dynamic`, `character`, `trigger` (table in the header). A static layer holds only static bodies, a moving layer only dynamic and kinematic ones (checked at creation and in `setLayer`, which also wakes the body).
 - **Stepping:** `step(dt)` (0 < dt <= 0.25) runs `PhysicsSystem::Update` on the caller's thread with a single-threaded job system; the same bodies and calls give bit-identical results (test). Call it from the fixed tick. Not wired into the runtime stages yet (that comes with the components in a later task).
 - **Observability:** log category `physics`, Tracy zones `PhysicsWorld::create/createBody/step/debugDraw`, `reportStats(FrameStats&)` sets `physics.bodies`, `.activeBodies`, `.steps`, `.bodiesCreated`, `.bodiesDestroyed`, `.updateErrors`, `.stepMicros`, `.totalStepMillis`. `debugDraw(DebugDraw&, depth)` outlines every body (static grey, awake dynamic green, sleeping blue, kinematic yellow) through Task 7.2.
-- **Tests:** `Physics: ...` (11, `tests/physics/physics_world_tests.cpp`, no GPU): box drop rest height, free fall against the closed form, a 6-box stack, bit-identical double run, layers, kinematic push, impulses and forces, stale ids, bad input, sphere and capsule rest height, stats and outlines. Not done: sensors and contact events (7.5), the character (7.6), mesh and heightfield shapes, joints, ECS components, cvars.
+- **Tests:** `Physics: ...` (11, `tests/physics/physics_world_tests.cpp`, no GPU): box drop rest height, free fall against the closed form, a 6-box stack, bit-identical double run, layers, kinematic push, impulses and forces, stale ids, bad input, sphere and capsule rest height, stats and outlines. Not done: , the character (7.6), mesh and heightfield shapes, joints, ECS components, cvars.
 
 ### Physics queries and surfaces (Task 7.4, decision 049)
 
 - `raycast` (closest), `raycastAll` (each body once, closest first, `maxHits`), `sphereCast`, `overlapSphere`, `overlapBox` on the state of the last `step()` / `setPosition`. `PhysicsQueryFilter{layerMask, ignore}`; `layerMask({"static","dynamic"})` builds the mask from layer names. A ray starting inside a body does not hit its inside faces.
 - `PhysicsHit{body, position, normal, distance, surface, userData}`. Surfaces: `PhysicsConfig::surfaces` (default `{"default"}`, max 255), `PhysicsBodyDesc::surface`, `surfaceName/surfaceIndex/surface/setSurface`.
 - Stats `physics.queries`, `physics.queryHits`; Tracy zones `PhysicsWorld::raycast/raycastAll/sphereCast/overlapSphere/overlapBox`. Tests: 7 more `Physics: ...` cases against known geometry (boxes, sphere, capsule, layer masks, ignore, sphere cast stop distance, overlaps, bad input).
+
+### Triggers and contact events (Task 7.5, decision 050)
+
+- `PhysicsBodyDesc::sensor` makes a Static or Kinematic body a trigger volume (overlaps, no response); `contactEvents` opts a solid body into reporting. `PhysicsWorld::contactEvents()` returns the `PhysicsContactEvent{kind Begin/End, sensor, a, b, userDataA/B, position, normal}` list of the last `step()`, sorted by (a, b, kind); `touching(id)` lists the bodies currently paired with `id`.
+- A sensor is `a`; otherwise `a` has the lower id and the normal points a to b. Sensors detect moving bodies only. A destroyed body's End shows up in the next step. Events are identical across runs (test).
+- Stats `physics.contactBegins/contactEnds/contactEvents/touchingPairs`. Tests: 5 more `Physics: ...` cases (fall through a sensor, touching and destroy, kinematic mover into a static sensor, solid opt-in with normal, determinism and bad sensor). Not done: stay events, contact impulses for impact sounds, ECS trigger components.
 
 ## GPU device (`stok/gpu/gpu_device.hpp`)
 

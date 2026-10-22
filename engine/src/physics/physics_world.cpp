@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -29,7 +30,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
+#include <mutex>
 #include <set>
+#include <tuple>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -158,10 +162,75 @@ struct PhysicsWorld::Impl {
         uint8_t layer = 0;
         uint8_t surface = 0;
         uint64_t userData = 0;
+        bool sensor = false;
+        bool contactEvents = false;
     };
     std::unordered_map<uint32_t, Record> bodies;
     std::vector<std::string> surfaces;
     mutable PhysicsStats stats; // the query counters change in const methods
+
+    // ---- contact events
+    class Contacts final : public JPH::ContactListener {
+      public:
+        Impl *impl = nullptr;
+        std::mutex mutex; // Jolt may call from several job threads
+        struct Pair {
+            int shapes = 0; // touching sub shape pairs
+            PhysicsContactEvent info;
+        };
+        std::map<std::pair<uint32_t, uint32_t>, Pair> pairs; // key: the two body ids, lower first
+        std::vector<PhysicsContactEvent> pending;
+
+        static std::pair<uint32_t, uint32_t> key(uint32_t x, uint32_t y) { return x < y ? std::make_pair(x, y) : std::make_pair(y, x); }
+
+        void OnContactAdded(const JPH::Body &b1, const JPH::Body &b2, const JPH::ContactManifold &manifold, JPH::ContactSettings &) override {
+            const uint32_t i1 = b1.GetID().GetIndexAndSequenceNumber();
+            const uint32_t i2 = b2.GetID().GetIndexAndSequenceNumber();
+            const Record *r1 = impl->find(PhysicsBodyId{i1});
+            const Record *r2 = impl->find(PhysicsBodyId{i2});
+            if (r1 == nullptr || r2 == nullptr) {
+                return;
+            }
+            const bool sensor = b1.IsSensor() || b2.IsSensor();
+            if (!sensor && !r1->contactEvents && !r2->contactEvents) {
+                return;
+            }
+            const bool swap = b2.IsSensor() && !b1.IsSensor(); // the sensor goes first
+            PhysicsContactEvent ev;
+            ev.kind = PhysicsContactKind::Begin;
+            ev.sensor = sensor;
+            ev.a = PhysicsBodyId{swap ? i2 : i1};
+            ev.b = PhysicsBodyId{swap ? i1 : i2};
+            ev.userDataA = swap ? r2->userData : r1->userData;
+            ev.userDataB = swap ? r1->userData : r2->userData;
+            const JPH::RVec3 point = swap ? manifold.GetWorldSpaceContactPointOn2(0) : manifold.GetWorldSpaceContactPointOn1(0);
+            ev.position = glm::vec3(point.GetX(), point.GetY(), point.GetZ());
+            ev.normal = fromJolt(swap ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal);
+            const std::lock_guard<std::mutex> lock(mutex);
+            Pair &pair = pairs[key(i1, i2)];
+            if (pair.shapes++ == 0) {
+                pair.info = ev;
+                pending.push_back(ev);
+            }
+        }
+        void OnContactRemoved(const JPH::SubShapeIDPair &sub) override {
+            const std::lock_guard<std::mutex> lock(mutex);
+            const auto it = pairs.find(key(sub.GetBody1ID().GetIndexAndSequenceNumber(), sub.GetBody2ID().GetIndexAndSequenceNumber()));
+            if (it == pairs.end()) {
+                return;
+            }
+            if (--it->second.shapes <= 0) {
+                PhysicsContactEvent ev = it->second.info;
+                ev.kind = PhysicsContactKind::End;
+                ev.position = glm::vec3(0.0f);
+                ev.normal = glm::vec3(0.0f);
+                pending.push_back(ev);
+                pairs.erase(it);
+            }
+        }
+    };
+    Contacts contacts;
+    std::vector<PhysicsContactEvent> events; // of the last step
 
     // ---- queries
     class MaskFilter final : public JPH::ObjectLayerFilter {
@@ -291,6 +360,8 @@ std::unique_ptr<PhysicsWorld> PhysicsWorld::create(const PhysicsConfig &config, 
     impl.system->Init(config.maxBodies, 0, config.maxBodyPairs, config.maxContactConstraints, impl.broadPhaseLayers, impl.objectVsBroadPhase, impl.pairFilter);
     impl.system->SetGravity(toJolt(config.gravity));
     impl.collisionSteps = config.collisionSteps;
+    impl.contacts.impl = &impl;
+    impl.system->SetContactListener(&impl.contacts);
     STOK_LOG_INFO(PhysicsLog, "world created: {} layers, up to {} bodies, gravity ({}, {}, {})", impl.layers.size(), config.maxBodies, config.gravity.x,
                   config.gravity.y, config.gravity.z);
     return world;
@@ -350,6 +421,9 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
         return fail("body: unknown layer \"" + layerName + "\"");
     }
     const bool isStaticType = desc.type == PhysicsBodyType::Static;
+    if (desc.sensor && desc.type == PhysicsBodyType::Dynamic) {
+        return fail("body: a sensor must be Static or Kinematic");
+    }
     if (impl.layers[static_cast<size_t>(layer)].isStatic != isStaticType) {
         return fail(std::string("body: ") + (isStaticType ? "a static body needs a static layer" : "a moving body cannot be in the static layer") + ", \"" +
                     layerName + "\" is " + (isStaticType ? "not static" : "static"));
@@ -382,6 +456,7 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
     settings.mGravityFactor = desc.gravityFactor;
     settings.mAllowSleeping = desc.allowSleeping;
     settings.mUserData = desc.userData;
+    settings.mIsSensor = desc.sensor;
     settings.mLinearVelocity = toJolt(desc.linearVelocity);
     if (desc.type == PhysicsBodyType::Dynamic && desc.mass > 0.0f) {
         settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
@@ -392,7 +467,7 @@ PhysicsBodyId PhysicsWorld::createBody(const PhysicsBodyDesc &desc, std::string 
         return fail("body: the world is full (maxBodies " + std::to_string(impl.system->GetMaxBodies()) + ")");
     }
     const PhysicsBodyId out{id.GetIndexAndSequenceNumber()};
-    impl.bodies[out.value] = {desc.shape, desc.type, static_cast<uint8_t>(layer), static_cast<uint8_t>(surface), desc.userData};
+    impl.bodies[out.value] = {desc.shape, desc.type, static_cast<uint8_t>(layer), static_cast<uint8_t>(surface), desc.userData, desc.sensor, desc.contactEvents};
     ++impl.stats.bodiesCreated;
     return out;
 }
@@ -417,6 +492,7 @@ bool PhysicsWorld::step(float dt) {
     if (!std::isfinite(dt) || dt <= 0.0f || dt > 0.25f) {
         return false;
     }
+    impl.contacts.pending.clear();
     const auto start = std::chrono::steady_clock::now();
     const JPH::EPhysicsUpdateError errors = impl.system->Update(dt, impl.collisionSteps, impl.tempAllocator.get(), impl.jobSystem.get());
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -428,7 +504,30 @@ bool PhysicsWorld::step(float dt) {
         STOK_LOG_WARN(PhysicsLog, "step {} ran out of contact memory (error flags {}); raise maxBodyPairs or maxContactConstraints", impl.stats.steps,
                       static_cast<uint32_t>(errors));
     }
+    impl.events = std::move(impl.contacts.pending);
+    impl.contacts.pending.clear();
+    std::sort(impl.events.begin(), impl.events.end(), [](const PhysicsContactEvent &x, const PhysicsContactEvent &y) {
+        return std::tie(x.a.value, x.b.value, x.kind) < std::tie(y.a.value, y.b.value, y.kind);
+    });
+    impl.stats.lastStepEvents = static_cast<int64_t>(impl.events.size());
+    for (const PhysicsContactEvent &ev : impl.events) {
+        ++(ev.kind == PhysicsContactKind::Begin ? impl.stats.contactBegins : impl.stats.contactEnds);
+    }
     return true;
+}
+
+std::span<const PhysicsContactEvent> PhysicsWorld::contactEvents() const { return impl_->events; }
+
+std::vector<PhysicsBodyId> PhysicsWorld::touching(PhysicsBodyId id) const {
+    std::vector<PhysicsBodyId> out;
+    for (const auto &[key, pair] : impl_->contacts.pairs) {
+        if (key.first == id.value) {
+            out.push_back(PhysicsBodyId{key.second});
+        } else if (key.second == id.value) {
+            out.push_back(PhysicsBodyId{key.first});
+        }
+    }
+    return out;
 }
 
 void PhysicsWorld::setGravity(const glm::vec3 &gravity) {
@@ -735,6 +834,10 @@ void PhysicsWorld::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("physics.updateErrors", s.updateErrors);
     frameStats.setCounter("physics.queries", s.queries);
     frameStats.setCounter("physics.queryHits", s.queryHits);
+    frameStats.setCounter("physics.contactBegins", s.contactBegins);
+    frameStats.setCounter("physics.contactEnds", s.contactEnds);
+    frameStats.setCounter("physics.contactEvents", s.lastStepEvents);
+    frameStats.setCounter("physics.touchingPairs", static_cast<int64_t>(impl_->contacts.pairs.size()));
     frameStats.setCounter("physics.stepMicros", static_cast<int64_t>(s.lastStepMs * 1000.0));
     frameStats.setCounter("physics.totalStepMillis", static_cast<int64_t>(s.totalStepMs));
 }

@@ -588,3 +588,175 @@ TEST_CASE("Physics: surfaces can be changed and bad query input hits nothing") {
     CHECK(frame.counters().at("physics.queries") == 1);
     CHECK(frame.counters().at("physics.queryHits") == 1);
 }
+
+namespace {
+
+std::vector<PhysicsContactEvent> collect(PhysicsWorld &world, float seconds) {
+    std::vector<PhysicsContactEvent> all;
+    const int steps = static_cast<int>(std::lround(seconds / DT));
+    for (int i = 0; i < steps; ++i) {
+        REQUIRE(world.step(DT));
+        for (const PhysicsContactEvent &ev : world.contactEvents()) {
+            all.push_back(ev);
+        }
+    }
+    return all;
+}
+
+PhysicsBodyDesc zone(const glm::vec3 &position, float half) {
+    PhysicsBodyDesc desc;
+    desc.type = PhysicsBodyType::Kinematic;
+    desc.layer = "trigger";
+    desc.sensor = true;
+    desc.shape = PhysicsShapeDesc::box(glm::vec3(half));
+    desc.position = position;
+    desc.userData = 100;
+    return desc;
+}
+
+} // namespace
+
+TEST_CASE("Physics: a sensor reports a falling box entering and leaving once and does not block it") {
+    auto world = makeWorld();
+    const PhysicsBodyId sensor = make(*world, zone({0.0f, 0.0f, 0.0f}, 1.0f)); // y -1..1
+    PhysicsBodyDesc falling = box({0.0f, 4.0f, 0.0f});
+    falling.userData = 5;
+    const PhysicsBodyId body = make(*world, falling);
+
+    const std::vector<PhysicsContactEvent> events = collect(*world, 2.0f);
+    REQUIRE(events.size() == 2);
+    CHECK(events[0].kind == PhysicsContactKind::Begin);
+    CHECK(events[0].sensor);
+    CHECK(events[0].a == sensor);
+    CHECK(events[0].b == body);
+    CHECK(events[0].userDataA == 100);
+    CHECK(events[0].userDataB == 5);
+    CHECK(events[1].kind == PhysicsContactKind::End);
+    CHECK(events[1].a == sensor);
+    CHECK(events[1].b == body);
+    CHECK(events[1].userDataB == 5);
+    CHECK(world->position(body).y < -3.0f); // fell straight through
+    CHECK(world->touching(sensor).empty());
+}
+
+TEST_CASE("Physics: touching lists what is inside a sensor and a destroyed body ends its contact in the next step") {
+    PhysicsConfig config;
+    config.gravity = {0.0f, 0.0f, 0.0f};
+    auto world = makeWorld(config);
+    const PhysicsBodyId sensor = make(*world, zone({0.0f, 0.0f, 0.0f}, 2.0f));
+    const PhysicsBodyId inside = make(*world, box({0.0f, 0.0f, 0.0f}));
+    const PhysicsBodyId outside = make(*world, box({10.0f, 0.0f, 0.0f}));
+    auto events = collect(*world, 0.1f);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].b == inside);
+    const std::vector<PhysicsBodyId> in = world->touching(sensor);
+    REQUIRE(in.size() == 1);
+    CHECK(in[0] == inside);
+    CHECK(world->touching(inside).size() == 1);
+    CHECK(world->touching(outside).empty());
+
+    CHECK(world->destroyBody(inside));
+    events = collect(*world, 0.1f);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].kind == PhysicsContactKind::End);
+    CHECK(events[0].userDataB == 0);
+    CHECK(events[0].b == inside);
+    CHECK(world->touching(sensor).empty());
+}
+
+TEST_CASE("Physics: a moved kinematic body enters and leaves a static sensor") {
+    PhysicsConfig config;
+    config.layers = {{"world", true, {"mover"}}, {"mover", false, {"world"}}};
+    auto world = makeWorld(config);
+    PhysicsBodyDesc z;
+    z.type = PhysicsBodyType::Static;
+    z.layer = "world";
+    z.sensor = true;
+    z.shape = PhysicsShapeDesc::box({1.0f, 1.0f, 1.0f});
+    z.position = {10.0f, 0.0f, 0.0f};
+    const PhysicsBodyId sensor = make(*world, z);
+    PhysicsBodyDesc m = box({0.0f, 0.0f, 0.0f});
+    m.type = PhysicsBodyType::Kinematic;
+    m.layer = "mover";
+    const PhysicsBodyId mover = make(*world, m);
+
+    int begins = 0, ends = 0;
+    for (int i = 0; i < 180; ++i) { // 3 s at 5 m/s: x 0 -> 15
+        const float x = 5.0f * DT * static_cast<float>(i + 1);
+        world->moveKinematic(mover, {x, 0.0f, 0.0f}, glm::quat(1, 0, 0, 0), DT);
+        world->step(DT);
+        for (const PhysicsContactEvent &ev : world->contactEvents()) {
+            CHECK(ev.a == sensor);
+            CHECK(ev.b == mover);
+            if (ev.kind == PhysicsContactKind::Begin) {
+                ++begins;
+                CHECK(x > 8.0f); // box half 0.5 + sensor half 1 = touches from x = 8.5
+                CHECK(x < 8.9f);
+            } else {
+                ++ends;
+                CHECK(x > 11.5f);
+            }
+        }
+    }
+    CHECK(begins == 1);
+    CHECK(ends == 1);
+}
+
+TEST_CASE("Physics: solid contacts report only for bodies that ask and carry position and normal") {
+    for (const bool ask : {false, true}) {
+        auto world = makeWorld();
+        const PhysicsBodyId floor = makeFloor(*world);
+        PhysicsBodyDesc d = box({0.0f, 1.0f, 0.0f});
+        d.contactEvents = ask;
+        d.userData = 9;
+        const PhysicsBodyId body = make(*world, d);
+        const std::vector<PhysicsContactEvent> events = collect(*world, 0.45f); // before the box falls asleep
+        if (!ask) {
+            CHECK(events.empty());
+            continue;
+        }
+        REQUIRE_FALSE(events.empty());
+        const PhysicsContactEvent &first = events.front();
+        CHECK(first.kind == PhysicsContactKind::Begin);
+        CHECK_FALSE(first.sensor);
+        CHECK(((first.a == floor && first.b == body) || (first.a == body && first.b == floor)));
+        const float expectedY = first.a == floor ? 1.0f : -1.0f; // normal points from a to b
+        CHECK(first.normal.y == doctest::Approx(expectedY).epsilon(1e-3));
+        CHECK(first.position.y == doctest::Approx(0.0f).epsilon(0.05));
+        CHECK(world->touching(body).size() == 1);
+    }
+}
+
+TEST_CASE("Physics: contact events are identical in two runs and rejected for a dynamic sensor") {
+    auto runOnce = [] {
+        auto world = makeWorld();
+        make(*world, zone({0.0f, 0.0f, 0.0f}, 1.0f));
+        for (int i = 0; i < 4; ++i) {
+            make(*world, box({0.3f * static_cast<float>(i), 3.0f + 1.5f * static_cast<float>(i), 0.1f * static_cast<float>(i)}));
+        }
+        std::vector<std::string> log;
+        const int steps = 180;
+        for (int i = 0; i < steps; ++i) {
+            world->step(DT);
+            for (const PhysicsContactEvent &ev : world->contactEvents()) {
+                log.push_back(std::to_string(i) + ":" + std::to_string(static_cast<int>(ev.kind)) + ":" + std::to_string(ev.a.value) + ":" + std::to_string(ev.b.value));
+            }
+        }
+        return log;
+    };
+    const std::vector<std::string> first = runOnce();
+    CHECK(first.size() == 8);
+    CHECK(first == runOnce());
+
+    auto world = makeWorld();
+    PhysicsBodyDesc bad = box({0.0f, 0.0f, 0.0f});
+    bad.sensor = true; // Dynamic
+    std::string error;
+    CHECK_FALSE(world->createBody(bad, &error).valid());
+    CHECK(error.find("sensor") != std::string::npos);
+
+    FrameStats frame;
+    world->reportStats(frame);
+    CHECK(frame.counters().at("physics.contactBegins") == 0);
+    CHECK(frame.counters().at("physics.touchingPairs") == 0);
+}

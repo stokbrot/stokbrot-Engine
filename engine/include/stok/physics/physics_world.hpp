@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,6 +29,11 @@
 // Surfaces (Task 7.4): every body has a surface type, a name from PhysicsConfig::surfaces ("default" first, at most 255), which queries
 // report so that footsteps, impacts and decals can pick the right sound and effect. Queries (raycast, raycastAll, sphereCast,
 // overlapSphere, overlapBox) see the world as of the last step() and the last setPosition/setRotation, and take a PhysicsQueryFilter.
+//
+// Triggers and contact events (Task 7.5): a body with `sensor` set is a trigger volume (Static or Kinematic): it is overlapped but never pushes
+// or blocks anything. step() collects Begin / End events per body pair (several touching shapes count once), readable with contactEvents()
+// until the next step. A sensor reports every body its layer collides with; a solid pair reports only if one of the two has `contactEvents`.
+// Sensors detect moving bodies only (not Static ones). A solid contact ends when either body falls asleep and begins again when it wakes.
 //
 // Stepping: step(dt) advances by exactly dt seconds, on the calling thread (one job system thread, so a run is reproducible on one
 // machine and build: the same bodies and the same sequence of calls give bit-identical results). Call it with the fixed tick.
@@ -90,6 +96,8 @@ struct PhysicsBodyDesc {
     float gravityFactor = 1.0f;
     bool allowSleeping = true;
     std::string surface;         // empty = the first surface of the world
+    bool sensor = false;         // a trigger volume: Static or Kinematic only; detects overlaps, causes no collision response
+    bool contactEvents = false;  // report solid contacts of this body (sensors always report)
     uint64_t userData = 0;       // yours, returned by userData(id)
 };
 
@@ -115,6 +123,21 @@ struct PhysicsHit {
     uint64_t userData = 0;    // of the body
 };
 
+enum class PhysicsContactKind : uint8_t { Begin, End };
+
+// One body pair starting or stopping to touch. For a sensor pair `a` is the sensor; otherwise `a` is the body with the lower id.
+// position / normal (from a towards b) are set on Begin only.
+struct PhysicsContactEvent {
+    PhysicsContactKind kind = PhysicsContactKind::Begin;
+    bool sensor = false;
+    PhysicsBodyId a;
+    PhysicsBodyId b;
+    uint64_t userDataA = 0; // as given at creation, kept on End even if the body is gone by then
+    uint64_t userDataB = 0;
+    glm::vec3 position{0.0f};
+    glm::vec3 normal{0.0f};
+};
+
 struct PhysicsStats {
     int64_t bodies = 0;        // alive now
     int64_t activeBodies = 0;  // awake now
@@ -124,6 +147,9 @@ struct PhysicsStats {
     int64_t updateErrors = 0;  // steps that ran out of contact or body pair memory
     int64_t queries = 0;       // raycast / sphereCast / overlap calls with valid input
     int64_t queryHits = 0;     // hits returned by them
+    int64_t contactBegins = 0; // events reported so far
+    int64_t contactEnds = 0;
+    int64_t lastStepEvents = 0;
     double lastStepMs = 0.0;
     double totalStepMs = 0.0;
 };
@@ -169,6 +195,12 @@ class STOK_API PhysicsWorld {
     bool moveKinematic(PhysicsBodyId id, const glm::vec3 &targetPosition, const glm::quat &targetRotation, float dt);
     bool setLayer(PhysicsBodyId id, std::string_view layer); // false for an unknown layer or a static/moving mismatch
 
+    // ---- contact events
+    // Begin / End events of the last step(), sorted by (a, b). A body destroyed while touching reports its End in the next step.
+    std::span<const PhysicsContactEvent> contactEvents() const;
+    // The bodies currently touching `id` (those with a reported pair; for a sensor: what is inside it).
+    std::vector<PhysicsBodyId> touching(PhysicsBodyId id) const;
+
     // ---- queries (valid input: finite numbers, a non-zero direction, maxDistance > 0, radius > 0; otherwise nothing is hit)
     // The closest body hit by the ray from origin along direction (any length) within maxDistance. A body the ray starts inside is not hit
     // by its inside faces, so shoot from outside or ignore the shooter.
@@ -198,7 +230,7 @@ class STOK_API PhysicsWorld {
     // ---- observability
     PhysicsStats stats() const;
     // Sets physics.bodies, physics.activeBodies, physics.steps, physics.bodiesCreated, physics.bodiesDestroyed, physics.updateErrors,
-    // physics.queries, physics.queryHits,
+    // physics.queries, physics.queryHits, physics.contactBegins, physics.contactEnds, physics.contactEvents, physics.touchingPairs,
     // physics.stepMicros (last), physics.totalStepMillis.
     void reportStats(FrameStats &stats) const;
     // Outlines of every body: static grey, awake dynamic green, sleeping dynamic blue, kinematic yellow.
