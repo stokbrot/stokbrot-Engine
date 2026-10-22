@@ -216,6 +216,9 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::Count_: break;
     }
+    if (ImGui::IsItemDeactivated()) {
+        editing_.endGesture(); // the drag or the typing is over: the next edit is a new undo step
+    }
     ImGui::EndDisabled();
     if (!field.tooltip.empty()) {
         ImGui::SetItemTooltip("%s", field.tooltip.c_str());
@@ -231,6 +234,24 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
         }
     }
     ImGui::PopID();
+}
+
+void ScenePanels::drawEditMenu() {
+    // the shortcuts work from every panel, but not while text is being typed (the text field has its own undo)
+    const bool typing = ImGui::GetIO().WantTextInput;
+    bool doUndo = !typing && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal);
+    bool doRedo = !typing && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteGlobal) ||
+                              ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal));
+    if (ImGui::BeginMenu("Edit")) {
+        doUndo |= ImGui::MenuItem("Undo", "Ctrl+Z", false, editing_.canUndo());
+        doRedo |= ImGui::MenuItem("Redo", "Ctrl+Y", false, editing_.canRedo());
+        ImGui::EndMenu();
+    }
+    if (doUndo) {
+        editing_.undo();
+    } else if (doRedo) {
+        editing_.redo();
+    }
 }
 
 void ScenePanels::drawInspector() {

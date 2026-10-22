@@ -19,6 +19,8 @@ class ScenePanels {
 
     void drawHierarchy();
     void drawInspector();
+    // The Edit menu (Undo, Redo) and the Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z shortcuts (Task 6.4); runs inside the main menu bar.
+    void drawEditMenu();
 
     int64_t inspectorWidgets() const { return widgets_; } // widgets drawn so far (editor.inspector.widgets)
 

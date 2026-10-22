@@ -58,6 +58,8 @@ class EditorShell {
     // Task 6.3: what a panel shows instead of its hint; an empty function gives the hint back. `title` is the panel's title ("Hierarchy", "Inspector").
     // The function runs inside the panel's ImGui window every frame it is visible.
     void setPanelContent(std::string_view title, std::function<void()> content);
+    // Task 6.4: a menu the open project adds to the menu bar after File (it draws its own BeginMenu); empty = none.
+    void setEditMenu(std::function<void()> draw) { editMenu_ = std::move(draw); }
 
     // editor.frames, editor.panels.visible (drawn this frame), editor.layout.built / .loaded / .saved, editor.menu.exit_requests
     void publishStats(FrameStats &stats) const;
@@ -89,6 +91,7 @@ class EditorShell {
     bool layoutDirty_ = false;
     bool closeRequested_ = false;
     bool closeProjectRequested_ = false;
+    std::function<void()> editMenu_;
     bool showAbout_ = false;
     ViewportRect viewportRect_;
     bool viewportHovered_ = false;

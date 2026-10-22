@@ -3,15 +3,21 @@
 #include "scene_editing.hpp"
 
 #include "stok/scene/components.hpp"
+#include "stok/scene/serialization.hpp"
 #include "stok/scene/transform.hpp"
 
 #include "stok/core/frame_stats.hpp"
+#include "stok/core/log.hpp"
 
 #include <doctest/doctest.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <random>
+
+STOK_DEFINE_LOG_CATEGORY(Editor, "editor") // main.cpp of the editor defines it; the tests link the editing code without it
 
 namespace {
 
@@ -164,4 +170,146 @@ TEST_CASE("Scene editing: reparenting refuses a cycle and keeps the tree consist
     CHECK(rows[1].entity == b);
     CHECK(rows[1].depth == 1);
     CHECK(rows[2].entity == c);
+}
+
+// ---- Task 6.4: undo and redo
+
+namespace {
+
+// one random edit through the editing API; false if it did nothing
+void randomEdit(SceneEditing &editing, World &world, const TypeRegistry &types, std::mt19937 &rng) {
+    std::vector<Entity> all;
+    for (const Entity entity : world.registry().view<entt::entity>()) {
+        all.push_back(entity);
+    }
+    std::sort(all.begin(), all.end(), [](Entity a, Entity b) { return entt::to_integral(a) < entt::to_integral(b); });
+    const auto pick = [&](size_t count) { return static_cast<size_t>(rng() % count); };
+    const auto anyEntity = [&]() -> Entity { return all.empty() ? Entity{entt::null} : all[pick(all.size())]; };
+    const auto number = [&]() { return static_cast<float>(static_cast<int>(rng() % 2001) - 1000) / 8.0f; };
+    std::string error;
+    switch (rng() % 8) {
+    case 0:
+        editing.createEntity("Made " + std::to_string(rng() % 1000), (rng() % 2) ? anyEntity() : Entity{entt::null});
+        break;
+    case 1:
+        editing.destroyEntity(anyEntity());
+        break;
+    case 2:
+        editing.reparent(anyEntity(), (rng() % 3) ? anyEntity() : Entity{entt::null}, &error);
+        break;
+    case 3:
+        editing.setField(anyEntity(), "Transform", "position", glm::vec3(number(), number(), number()), &error);
+        break;
+    case 4:
+        editing.setField(anyEntity(), "Name", "value", "Name " + std::to_string(rng() % 100000), &error);
+        break;
+    case 5: {
+        const auto components = types.components();
+        editing.addComponent(anyEntity(), components[pick(components.size())]->name, &error);
+        break;
+    }
+    case 6: {
+        const auto components = types.components();
+        editing.removeComponent(anyEntity(), components[pick(components.size())]->name, &error);
+        break;
+    }
+    default:
+        editing.select(anyEntity());
+        editing.endGesture();
+        break;
+    }
+}
+
+} // namespace
+
+TEST_CASE("Undo: random edits then full undo give back the original scene byte for byte") {
+    for (uint32_t seed = 1; seed <= 25; ++seed) {
+        Fixture f;
+        SceneEditing editing(f.world, f.types);
+        std::mt19937 rng(seed);
+        // a small starting scene with a hierarchy
+        const Entity root = editing.createEntity("Root");
+        const Entity child = editing.createEntity("Child", root);
+        editing.createEntity("Other");
+        std::string error;
+        editing.setField(child, "Transform", "position", glm::vec3(1.0f, 2.0f, 3.0f), &error);
+        editing.clearHistory();
+        const std::string original = saveSceneToString(f.world, f.types);
+
+        // the text after every step, to walk back through them one by one
+        std::vector<std::string> states{original};
+        for (int step = 0; step < 60; ++step) {
+            const size_t before = editing.historySize();
+            randomEdit(editing, f.world, f.types, rng);
+            editing.endGesture(); // every edit its own step (the merging has its own test)
+            if (editing.historySize() != before) {
+                states.push_back(saveSceneToString(f.world, f.types));
+            }
+        }
+        const std::string final = saveSceneToString(f.world, f.types);
+        REQUIRE_MESSAGE(states.back() == final, "seed " << seed);
+
+        size_t index = states.size() - 1;
+        while (editing.canUndo()) {
+            REQUIRE(editing.undo());
+            REQUIRE(index > 0);
+            --index;
+            CHECK_MESSAGE(saveSceneToString(f.world, f.types) == states[index], "seed " << seed << " after undoing to step " << index);
+        }
+        CHECK_MESSAGE(saveSceneToString(f.world, f.types) == original, "seed " << seed);
+        CHECK(index == 0);
+
+        while (editing.canRedo()) {
+            REQUIRE(editing.redo());
+            ++index;
+            CHECK_MESSAGE(saveSceneToString(f.world, f.types) == states[index], "seed " << seed << " after redoing to step " << index);
+        }
+        CHECK_MESSAGE(saveSceneToString(f.world, f.types) == final, "seed " << seed);
+    }
+}
+
+TEST_CASE("Undo: the edits of one drag are one step and a new edit ends the redo stack") {
+    Fixture f;
+    SceneEditing editing(f.world, f.types);
+    const Entity cube = editing.createEntity("Cube");
+    editing.clearHistory();
+    std::string error;
+    for (int i = 1; i <= 10; ++i) { // the same field every frame of a drag
+        editing.setField(cube, "Transform", "position", glm::vec3(static_cast<float>(i), 0.0f, 0.0f), &error);
+    }
+    CHECK(editing.historySize() == 1);
+    editing.endGesture();
+    editing.setField(cube, "Transform", "position", glm::vec3(20.0f, 0.0f, 0.0f), &error);
+    CHECK(editing.historySize() == 2);
+
+    CHECK(editing.undo());
+    CHECK(f.world.registry().get<Transform>(cube).position.x == doctest::Approx(10.0f));
+    CHECK(editing.undo());
+    CHECK(f.world.registry().get<Transform>(cube).position.x == doctest::Approx(0.0f));
+    CHECK_FALSE(editing.undo());
+    CHECK(editing.redo());
+    CHECK(f.world.registry().get<Transform>(cube).position.x == doctest::Approx(10.0f));
+    editing.setField(cube, "Name", "value", std::string("Other"), &error); // a new change drops the redo stack
+    CHECK_FALSE(editing.canRedo());
+}
+
+TEST_CASE("Undo: deleting an entity and undoing brings it back with its id, children and selection") {
+    Fixture f;
+    SceneEditing editing(f.world, f.types);
+    const Entity parent = editing.createEntity("Parent");
+    const Entity child = editing.createEntity("Child", parent);
+    const Guid parentId = f.world.registry().get<IdComponent>(parent).guid;
+    editing.select(parent);
+    editing.clearHistory();
+    const std::string before = saveSceneToString(f.world, f.types);
+    CHECK(editing.destroyEntity(parent));
+    CHECK(f.world.stats().entities == 0);
+    CHECK(editing.undo());
+    CHECK(saveSceneToString(f.world, f.types) == before);
+    CHECK(f.world.stats().entities == 2);
+    const Entity back = editing.findById(parentId);
+    REQUIRE(back != entt::null);
+    CHECK(editing.selected() == back);
+    CHECK(childrenOf(f.world, back).size() == 1);
+    (void)child;
 }

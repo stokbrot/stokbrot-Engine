@@ -238,6 +238,7 @@ int main(int argc, char **argv) {
 
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
+        shell.setEditMenu(nullptr);
         shell.setPanelContent("Hierarchy", nullptr); // the panels hold the scene: let go before it is destroyed
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
@@ -250,6 +251,7 @@ int main(int argc, char **argv) {
         if (!scene->load(file, &error)) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
         }
+        shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
         const std::optional<stok::Camera> &pose = scene->sceneCamera();
@@ -291,6 +293,7 @@ int main(int argc, char **argv) {
         if (!project) {
             return;
         }
+        shell.setEditMenu(nullptr);
         shell.setPanelContent("Hierarchy", nullptr);
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();

@@ -5,6 +5,7 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
+#include "stok/scene/serialization.hpp"
 #include "stok/scene/transform.hpp"
 
 #include <algorithm>
@@ -64,6 +65,15 @@ std::vector<HierarchyRow> SceneEditing::rows() const {
 }
 
 Entity SceneEditing::createEntity(std::string name, Entity parent) {
+    Entity entity = entt::null;
+    recorded([&] {
+        entity = createEntityNow(std::move(name), parent);
+        return true;
+    });
+    return entity;
+}
+
+Entity SceneEditing::createEntityNow(std::string name, Entity parent) {
     const Entity entity = world_.create();
     entt::registry &reg = world_.registry();
     reg.emplace<IdComponent>(entity, IdComponent{Guid::generate()});
@@ -77,6 +87,10 @@ Entity SceneEditing::createEntity(std::string name, Entity parent) {
 }
 
 bool SceneEditing::reparent(Entity child, Entity parent, std::string *error) {
+    return recorded([&] { return reparentNow(child, parent, error); });
+}
+
+bool SceneEditing::reparentNow(Entity child, Entity parent, std::string *error) {
     if (!world_.valid(child) || (parent != entt::null && !world_.valid(parent))) {
         fail(error, "the entity does not exist");
         return false;
@@ -97,6 +111,10 @@ bool SceneEditing::reparent(Entity child, Entity parent, std::string *error) {
 }
 
 bool SceneEditing::destroyEntity(Entity entity) {
+    return recorded([&] { return destroyEntityNow(entity); });
+}
+
+bool SceneEditing::destroyEntityNow(Entity entity) {
     if (!world_.valid(entity)) {
         return false;
     }
@@ -119,15 +137,55 @@ const ComponentInfo *SceneEditing::componentFor(Entity entity, std::string_view 
 
 bool SceneEditing::setField(Entity entity, std::string_view component, std::string_view field, const FieldValue &value, std::string *error) {
     STOK_PROFILE_ZONE("inspector set field");
-    if (types_.setField(world_.registry(), entity, component, field, value, error)) {
-        ++edits_;
-        return true;
+    const ComponentInfo *info = types_.find(component);
+    const FieldInfo *fieldInfo = nullptr;
+    if (info) {
+        for (const FieldInfo &candidate : info->fields) {
+            if (candidate.name == field) {
+                fieldInfo = &candidate;
+            }
+        }
     }
-    ++refused_;
-    return false;
+    // an entity reference holds a handle, which does not survive a restore of the scene text: that edit is a structural one
+    if (fieldInfo && fieldInfo->type == FieldType::EntityRef) {
+        const bool done = recorded([&] { return types_.setField(world_.registry(), entity, component, field, value, error); });
+        done ? ++edits_ : ++refused_;
+        return done;
+    }
+    const std::optional<FieldValue> before = types_.getField(world_.registry(), entity, component, field, nullptr);
+    if (!types_.setField(world_.registry(), entity, component, field, value, error)) {
+        ++refused_;
+        return false;
+    }
+    ++edits_;
+    const IdComponent *id = world_.registry().try_get<IdComponent>(entity);
+    const std::optional<FieldValue> after = types_.getField(world_.registry(), entity, component, field, nullptr);
+    if (!before || !after || !id) {
+        return true; // cannot be undone by name; entities made by the editor and loaded from a file always have an id
+    }
+    if (cursor_ == history_.size() && !history_.empty()) {
+        Command &last = history_.back();
+        if (last.open && last.entity == id->guid && last.component == component && last.field == field) {
+            last.after = *after; // the same drag: one entry
+            return true;
+        }
+    }
+    Command command;
+    command.entity = id->guid;
+    command.component = std::string(component);
+    command.field = std::string(field);
+    command.before = *before;
+    command.after = *after;
+    command.open = true;
+    push(std::move(command));
+    return true;
 }
 
 bool SceneEditing::addComponent(Entity entity, std::string_view component, std::string *error) {
+    return recorded([&] { return addComponentNow(entity, component, error); });
+}
+
+bool SceneEditing::addComponentNow(Entity entity, std::string_view component, std::string *error) {
     const ComponentInfo *info = componentFor(entity, component, error);
     if (!info) {
         return false;
@@ -146,6 +204,10 @@ bool SceneEditing::addComponent(Entity entity, std::string_view component, std::
 }
 
 bool SceneEditing::removeComponent(Entity entity, std::string_view component, std::string *error) {
+    return recorded([&] { return removeComponentNow(entity, component, error); });
+}
+
+bool SceneEditing::removeComponentNow(Entity entity, std::string_view component, std::string *error) {
     const ComponentInfo *info = componentFor(entity, component, error);
     if (!info) {
         return false;
@@ -163,6 +225,123 @@ bool SceneEditing::removeComponent(Entity entity, std::string_view component, st
     return true;
 }
 
+Guid SceneEditing::selectedId() const {
+    const Entity entity = selected();
+    if (entity != entt::null) {
+        if (const IdComponent *id = world_.registry().try_get<IdComponent>(entity)) {
+            return id->guid;
+        }
+    }
+    return Guid{};
+}
+
+Entity SceneEditing::findById(const Guid &id) const {
+    if (id.isNull()) {
+        return entt::null;
+    }
+    for (auto [entity, component] : world_.registry().view<IdComponent>().each()) {
+        if (component.guid == id) {
+            return entity;
+        }
+    }
+    return entt::null;
+}
+
+void SceneEditing::push(Command command) {
+    constexpr size_t MAX_HISTORY = 256;
+    history_.resize(cursor_); // a new change ends the redo stack
+    history_.push_back(std::move(command));
+    if (history_.size() > MAX_HISTORY) {
+        history_.erase(history_.begin());
+    }
+    cursor_ = history_.size();
+}
+
+template <typename F> bool SceneEditing::recorded(F &&change) {
+    Command command;
+    command.textBefore = saveSceneToString(world_, types_);
+    command.selectedBefore = selectedId();
+    if (!change()) {
+        return false;
+    }
+    command.textAfter = saveSceneToString(world_, types_);
+    if (command.textAfter != command.textBefore) {
+        command.selectedAfter = selectedId();
+        push(std::move(command));
+    }
+    return true;
+}
+
+void SceneEditing::restore(const std::string &text, const Guid &selected) {
+    STOK_PROFILE_ZONE("undo restore scene");
+    std::vector<Entity> roots;
+    for (const Entity entity : world_.registry().view<entt::entity>()) {
+        if (parentOf(world_, entity) == entt::null) {
+            roots.push_back(entity);
+        }
+    }
+    for (const Entity root : roots) {
+        world_.destroy(root);
+    }
+    std::string error;
+    if (!loadSceneFromString(world_, types_, text, "undo history", {}, nullptr, &error)) {
+        STOK_LOG_ERROR(Editor, "undo could not restore the scene: {}", error);
+    }
+    selected_ = findById(selected);
+}
+
+bool SceneEditing::undo() {
+    if (cursor_ == 0) {
+        return false;
+    }
+    STOK_PROFILE_ZONE("undo");
+    Command &command = history_[cursor_ - 1];
+    if (command.entity.isNull()) {
+        restore(command.textBefore, command.selectedBefore);
+    } else {
+        const Entity entity = findById(command.entity);
+        std::string error;
+        if (entity == entt::null || !types_.setField(world_.registry(), entity, command.component, command.field, command.before, &error)) {
+            STOK_LOG_ERROR(Editor, "undo of {}.{} failed: {}", command.component, command.field, error);
+        }
+    }
+    command.open = false;
+    --cursor_;
+    ++undone_;
+    return true;
+}
+
+bool SceneEditing::redo() {
+    if (cursor_ == history_.size()) {
+        return false;
+    }
+    STOK_PROFILE_ZONE("redo");
+    Command &command = history_[cursor_];
+    if (command.entity.isNull()) {
+        restore(command.textAfter, command.selectedAfter);
+    } else {
+        const Entity entity = findById(command.entity);
+        std::string error;
+        if (entity == entt::null || !types_.setField(world_.registry(), entity, command.component, command.field, command.after, &error)) {
+            STOK_LOG_ERROR(Editor, "redo of {}.{} failed: {}", command.component, command.field, error);
+        }
+    }
+    ++cursor_;
+    ++redone_;
+    return true;
+}
+
+void SceneEditing::endGesture() {
+    if (!history_.empty()) {
+        history_.back().open = false;
+    }
+}
+
+void SceneEditing::clearHistory() {
+    history_.clear();
+    cursor_ = 0;
+}
+
 void SceneEditing::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.edits", edits_);
     stats.setCounter("editor.edits.refused", refused_);
@@ -171,6 +350,9 @@ void SceneEditing::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.components.added", added_);
     stats.setCounter("editor.components.removed", removed_);
     stats.setCounter("editor.entities.reparented", reparented_);
+    stats.setCounter("editor.undo.steps", static_cast<int64_t>(history_.size()));
+    stats.setCounter("editor.undo.undone", undone_);
+    stats.setCounter("editor.undo.redone", redone_);
 }
 
 } // namespace stok::editor

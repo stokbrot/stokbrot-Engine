@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stok/core/guid.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/world.hpp"
 
@@ -59,15 +60,54 @@ class SceneEditing {
     bool addComponent(Entity entity, std::string_view component, std::string *error);
     bool removeComponent(Entity entity, std::string_view component, std::string *error);
 
-    // editor.edits (accepted setField), editor.edits.refused, editor.entities.created/.destroyed, editor.components.added/.removed, editor.entities.reparented
+    // Task 6.4: undo and redo. Every accepted change above is one history entry; the field edits of one drag are merged into one (see endGesture).
+    // A field edit is stored as old and new value, anything that changes the structure (entities, components, hierarchy) as the scene text before
+    // and after, so undoing it gives back the same bytes saveSceneToString wrote before. Entities come back with their GUIDs, not their handles.
+    bool canUndo() const { return cursor_ > 0; }
+    bool canRedo() const { return cursor_ < history_.size(); }
+    bool undo();
+    bool redo();
+    // The next edit of the same field starts a new entry (call when the mouse is released after a drag).
+    void endGesture();
+    // Forgets the history (a new scene was loaded).
+    void clearHistory();
+    size_t historySize() const { return history_.size(); }
+    // The entity with this IdComponent, or entt::null.
+    Entity findById(const Guid &id) const;
+
+    // editor.edits (accepted setField), editor.edits.refused, editor.entities.created/.destroyed, editor.components.added/.removed, editor.entities.reparented, editor.undo.steps (entries), editor.undo.undone, editor.undo.redone
     void publishStats(FrameStats &stats) const;
 
   private:
+    // One history entry. A field edit has `entity` set; otherwise it is a structural one with the whole scene text before and after.
+    struct Command {
+        Guid entity;
+        std::string component, field;
+        FieldValue before, after;
+        std::string textBefore, textAfter;
+        Guid selectedBefore, selectedAfter;
+        bool open = false; // can still absorb the next edit of the same field
+    };
+
     const ComponentInfo *componentFor(Entity entity, std::string_view component, std::string *error) const;
+    Guid selectedId() const;
+    void push(Command command);
+    void restore(const std::string &text, const Guid &selected);
+    // Runs `change` and records it as a structural entry when it succeeded and altered the scene text.
+    template <typename F> bool recorded(F &&change);
+    Entity createEntityNow(std::string name, Entity parent);
+    bool destroyEntityNow(Entity entity);
+    bool reparentNow(Entity child, Entity parent, std::string *error);
+    bool addComponentNow(Entity entity, std::string_view component, std::string *error);
+    bool removeComponentNow(Entity entity, std::string_view component, std::string *error);
 
     World &world_;
     const TypeRegistry &types_;
     Entity selected_ = entt::null;
+    std::vector<Command> history_;
+    size_t cursor_ = 0; // entries before it are applied; the ones after are the redo stack
+    int64_t undone_ = 0;
+    int64_t redone_ = 0;
     int64_t edits_ = 0;
     int64_t refused_ = 0;
     int64_t created_ = 0;
