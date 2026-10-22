@@ -693,6 +693,12 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - Observability: log category `nav`, Tracy zones `NavMesh::build/findPath/nearestPoint/raycast`, stats `nav.polygons/vertices/buildMicros/pathQueries/pathsFound/pathsPartial/pathsFailed/rayQueries/pointQueries` via `reportStats`.
 - Tests: `Nav: ...` (13 cases in `tests/nav/nav_mesh_tests.cpp`: open floor, wall with gap, sealed room, chasm and bridge, step heights, stairs and ramps, ceilings, doorway width, off-mesh points, raycast, determinism, bad input, stats).
 
+### Crowd (`stok/nav/nav_crowd.hpp`, Task 7.11, decision 058)
+
+- `NavCrowd::create(mesh, config)`, `addAgent` / `removeAgent` (generation-checked `NavAgentId`), `setPosition` (the real position, every tick), `setTarget` (finds the path now, returns its `NavPathStatus`), `stop`, `update(dt)`, `desiredVelocity` (horizontal m/s for `PhysicsCharacterInput::velocity`), `state` (`Idle Moving Arrived Unreachable Stuck OffMesh`), `path`. The crowd steers only; the character controller moves the body.
+- Observability: log category `nav`, Tracy zones `NavCrowd::create/update`, stats `navcrowd.agents/updates/agentSteps/repaths/arrivals/unreachable/stuck`.
+- Tests: `Crowd: ...` (10 cases in `tests/nav/nav_crowd_tests.cpp`, a physics world and a navmesh from the same boxes: wall gap, unreachable cage, off mesh, two agents passing, a group at one point, retarget and repath, stuck, determinism, ids, stats).
+
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 
 `stok_editor` is a client of the engine library like the player (public headers only). Log category `editor`, Tracy zones `editor frame`, `editor shell`, `project browser`, `create project`, `editor camera`, `editor scene load`, `editor scene update`, `hierarchy panel`, `hierarchy rows`, `inspector panel`, `inspector set field`.

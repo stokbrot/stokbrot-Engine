@@ -308,7 +308,7 @@ depth); overlay dropdown. Acceptance: every view renders with zero validation me
 **7.8 Animation: ozz cooking, sampling, blending, layers, state machine, events, GPU skinning.** Acceptance: test rig with known pose; joint matrices checked numerically; golden image of a skinned mesh. Struggle: coordinate conversions and bone order; give a tiny test model first. *(7.8a done: own runtime, skeleton/clip/blend/layers/animator with numeric tests, decision 053. 7.8b done: glTF skins and animations cooked into the model asset, joint matrices checked numerically on `skinned_arm.glb`, decision 054. 7.8c done: compute skinning pre-pass, decision 055, golden `skinned_320x180.png`, tests/render/skinning_tests.cpp.)*
 **7.9 Audio: buses, 3D sounds, sound events, voice limits. ✅** Acceptance: numeric mixer tests; 🧑 listen. *(Done: software mixer in `stok/audio`, SDL output in platform, `--audio-demo`, 21 numeric test cases plus `audio_demo`, decision 056; the listening check is HUMAN_CHECKS 7b.)*
 **7.10 Navigation: Recast/Detour build and queries. ✅** Acceptance: path exists/doesn't in test levels. *(Done 2026-10-22: `stok/nav`, decision 057, ARCHITECTURE "Navigation", 13 `Nav: ...` doctests; deviations: solo tile, one agent size, no off-mesh links or dynamic obstacles.)*
-**7.11 Crowd/agents following the character controller.**
+**7.11 Crowd/agents following the character controller. ✅** *(Done 2026-10-22: `NavCrowd` in `stok/nav`, decision 058, ARCHITECTURE "Crowd", 10 `Crowd: ...` doctests driving real `PhysicsWorld` characters; deviations: separation only, no local obstacle avoidance or formations.)*
 
 ### Phase 8: Lua and game modules
 

@@ -32,6 +32,7 @@ add_library(stok_engine STATIC
     src/core/event_bus.cpp
     src/anim/animator.cpp
     src/audio/audio_mixer.cpp
+    src/nav/nav_crowd.cpp
     src/nav/nav_mesh.cpp
     src/audio/sound.cpp
     src/anim/clip.cpp
