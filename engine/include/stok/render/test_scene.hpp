@@ -38,6 +38,9 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   spheres      (Task 5.2) 7 x 7 spheres: metallic 0..1 left to right, roughness 0.05..1 bottom to top, lit by a sun and a point light.
 //   shadows      (Task 5.5) a long ground with boxes, a pole and spheres at growing distances under a sun that casts cascaded shadows.
 //   local_shadows (Task 5.6) a ground, boxes and a sphere lit by a spot and a point light that both cast shadows through the atlas.
+//   viewmodel    (Task 5.9) a wall right in front of the camera and an owner-only bar (first-person arm) that reaches through it: the view-model
+//                pass draws the whole bar with its own field of view and a depth range in front of the world.
+//   hidden_owner (Task 5.9) the owner's own body (hidden from the owner) in front of the camera: not drawn, but its shadow is on the ground.
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,
@@ -54,6 +57,10 @@ struct TestScene {
     std::vector<RenderLight> lights;
     float ambient[3] = {0.0f, 0.0f, 0.0f};
     bool ownLighting = false;
+    // Task 5.9: the owner of the view (RenderList::owner; draws with MeshDraw::owner = this are the owner's) and the field of view of the
+    // view-model pass (0 = the camera's own)
+    uint32_t owner = 0;
+    float viewModelFovY = 0.0f;
 };
 STOK_API const std::vector<std::string> &testSceneNames();
 // false and a message in `error` for an unknown name or a mesh that cannot be created

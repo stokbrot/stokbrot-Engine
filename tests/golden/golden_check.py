@@ -307,6 +307,25 @@ check("shadows: player exits 0 with render.shadow=false", r.returncode == EXIT_O
 r = compare(shot_off, GOLDEN_DIR / "shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
 check("shadows: with render.shadow=false the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
 
+# Task 5.9: owners. "viewmodel": an owner-only bar reaches through a wall and is drawn whole by the view-model pass (own field of view, depth
+# range in front of the world); without the owner the bar is not drawn at all. "hidden_owner": the owner's own body is not drawn but still casts
+# its shadow (3 casters x 4 cascades = 12 shadow draws).
+for scene, view_model_draws, shadow_draws in (("viewmodel", 1, 4), ("hidden_owner", 0, 12)):
+    shot_ow, stats_ow = tmp / f"{scene}.png", tmp / f"{scene}.json"
+    ow_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", f"render.test_scene={scene}"]
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "ow_user"), "--frames", "3", "--screenshot", str(shot_ow), "--stats", str(stats_ow),
+         "--set", "gpu.validation=true"] + ow_args, capture_output=True, text=True, timeout=60)
+    check(f"{scene}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_ow, GOLDEN_DIR / f"{scene}_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"{scene}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_ow.read_text()) if stats_ow.exists() else {}
+    c = c.get("counters", c)
+    check(f"{scene}: zero validation errors and warnings, nothing leaked, {view_model_draws} view-model draw(s), {shadow_draws} shadow draws",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.viewmodel.draws") == view_model_draws and c.get("render.shadow.draws") == shadow_draws,
+          {k: v for k, v in c.items() if k.startswith("render.viewmodel") or k.startswith("render.shadow.draws")})
+
 # Task 5.6: spot and point light shadows in the atlas. A warm spot and a blue point light over a box, a pillar and a sphere: 2 lights, 7 tiles
 # (1 + 6), 28 atlas draws (4 casters x 7), nothing dropped, a gpu.pass.shadow_atlas.us entry when timestamps exist; with the atlas budget at 0 the
 # picture must differ, and with render.shadow.atlas_view only the inset corner changes.

@@ -829,6 +829,17 @@ int main(int argc, char **argv) {
                     std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
                     std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
+                    renderView.list.owner = testScene->owner;
+                    {
+                        stok::Camera viewModelCamera = testScene->camera;
+                        if (testScene->viewModelFovY > 0.0f) {
+                            viewModelCamera.fovY = testScene->viewModelFovY;
+                        }
+                        const glm::mat4 viewModelProjection = stok::cameraViewProjection(
+                            viewModelCamera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+                        std::memcpy(renderView.list.viewModel.viewProjection, &viewModelProjection[0][0], sizeof(renderView.list.viewModel.viewProjection));
+                        std::memcpy(renderView.list.viewModel.previousViewProjection, &viewModelProjection[0][0], sizeof(renderView.list.viewModel.viewProjection));
+                    }
                     renderView.quads = testScene->quads;
                     renderView.list.lights = testScene->ownLighting ? std::span<const stok::RenderLight>(testScene->lights)
                                                                     : std::span<const stok::RenderLight>(&defaultSun, 1);

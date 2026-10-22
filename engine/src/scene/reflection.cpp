@@ -189,12 +189,15 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("castsShadow", &MeshRenderer::castsShadow)
         .field("shadowOnly", &MeshRenderer::shadowOnly).tooltip("Casts a shadow but is not drawn in the colour pass")
         .field("ownerOnly", &MeshRenderer::ownerOnly).tooltip("Only the owner's (first-person) view sees it")
-        .field("hiddenFromOwner", &MeshRenderer::hiddenFromOwner).tooltip("Everybody but the owner sees it");
+        .field("hiddenFromOwner", &MeshRenderer::hiddenFromOwner).tooltip("Everybody but the owner sees it")
+        .field("owner", &MeshRenderer::owner).range(0, 1000000).tooltip("The camera owner id that ownerOnly and hiddenFromOwner refer to (0 = nobody)");
     registry.registerComponent<CameraComponent>("Camera")
         .field("fovY", &CameraComponent::fovY).range(0.01, 3.1).step(0.01).tooltip("Vertical field of view, radians")
         .field("nearPlane", &CameraComponent::nearPlane).range(0.001, 1000.0)
         .field("farPlane", &CameraComponent::farPlane).range(0.01, 100000.0)
-        .field("active", &CameraComponent::active);
+        .field("active", &CameraComponent::active)
+        .field("owner", &CameraComponent::owner).range(0, 1000000).tooltip("Owner id of this view: the first-person arms and body of that owner")
+        .field("viewModelFovY", &CameraComponent::viewModelFovY).range(0.0, 3.1).step(0.01).tooltip("Field of view of the view-model pass, radians (0 = fovY)");
     registry.registerComponent<LightComponent>("Light")
         .field("kind", &LightComponent::kind).enumNames({"Directional", "Point", "Spot"})
         .field("color", &LightComponent::color).asColor()

@@ -83,8 +83,13 @@ struct TextureData {
 struct TextureTag;
 using TextureHandle = Handle<TextureTag>; // null/stale handles are harmless: destroyTexture returns false
 
-// Task 4.3a: visibility of a draw (MeshDraw::flags). ShadowOnly draws are skipped by the colour pass. OwnerOnly (first-person arms) and
-// HiddenFromOwner (the player's own body) need a view owner; there is none yet, so both are drawn until the first-person camera exists.
+// Task 4.3a, owners Task 5.9: visibility of a draw (MeshDraw::flags). A view has an owner (RenderList::owner, 0 = none) and a draw has one
+// (MeshDraw::owner, 0 = none); they match when both are the same non-zero number.
+//  * ShadowOnly: skipped by the colour pass (still casts).
+//  * OwnerOnly (first-person arms): drawn only by the view-model pass of the view whose owner it is, and in no other view (it casts a shadow
+//    only in that view too).
+//  * HiddenFromOwner (the player's own body): skipped by the colour pass of the owner's view, drawn by every other view; it still casts its
+//    shadow into the owner's view.
 enum DrawFlags : uint32_t {
     DRAW_OWNER_ONLY = 1u << 0,
     DRAW_HIDDEN_FROM_OWNER = 1u << 1,
@@ -135,6 +140,7 @@ struct MeshDraw {
     // `previous`); the renderer uploads it with the draw for the motion vectors of Phase 11. Leave it as the identity when nothing moves.
     float previousModel[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
+    uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
 };
 
 // How a texture is read. All of them repeat outside 0..1.
@@ -187,8 +193,19 @@ struct RenderLight {
 };
 inline constexpr uint32_t MAX_SHADED_LIGHTS = 256;
 
+// Task 5.9: the camera of the view-model pass (first-person arms): its own projection (field of view) and a depth range squeezed against the
+// near plane, so the arms are never clipped by a wall in the world. Reversed-Z: the pass draws with the viewport depth range
+// [1 - depthRange, 1] after the world, so every view-model fragment is nearer than everything the world drew farther than near / (1 - depthRange).
+struct ViewModelCamera {
+    float viewProjection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float previousViewProjection[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float depthRange = 0.01f;
+};
+
 struct RenderList {
     RenderCamera camera;
+    uint32_t owner = 0;        // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw is owner-only or hidden from it
+    ViewModelCamera viewModel; // Task 5.9: used by the draws that are OwnerOnly for `owner`
     // Task 5.2: constant ambient radiance (linear), times the diffuse colour and occlusion; the image-based lighting of Task 5.7 replaces it.
     float ambient[3] = {0, 0, 0};
     // Meshes drawn after the clear (and the triangle). Depth is tested against a D32 buffer cleared to 0 with GREATER, so the

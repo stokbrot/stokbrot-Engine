@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner"};
     return NAMES;
 }
 
@@ -450,6 +450,70 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.02f;
         scene.ambient[1] = 0.02f;
         scene.ambient[2] = 0.03f;
+        scene.ownLighting = true;
+    } else if (name == "viewmodel" || name == "hidden_owner") {
+        const bool arms = name == "viewmodel";
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "owner_box", error);
+        const MeshHandle sphere = box.isNull() ? MeshHandle{} : renderer.createMesh(makeUvSphere(0.5f), "owner_sphere", error);
+        if (box.isNull() || sphere.isNull()) {
+            return false;
+        }
+        MaterialDesc wallDesc;
+        wallDesc.baseColor[0] = wallDesc.baseColor[1] = wallDesc.baseColor[2] = 0.6f;
+        wallDesc.roughness = 0.9f;
+        MaterialDesc objectDesc;
+        objectDesc.baseColor[0] = 0.85f;
+        objectDesc.baseColor[1] = 0.4f;
+        objectDesc.baseColor[2] = 0.2f;
+        objectDesc.roughness = 0.6f;
+        const MaterialHandle wallMaterial = renderer.createMaterial(wallDesc, "owner_wall", error);
+        const MaterialHandle objectMaterial = wallMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(objectDesc, "owner_object", error);
+        if (wallMaterial.isNull() || objectMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MeshHandle mesh, MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size, uint32_t flags) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = material;
+            draw.flags = flags;
+            draw.owner = flags & (DRAW_OWNER_ONLY | DRAW_HIDDEN_FROM_OWNER) ? 1u : 0u;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        scene.owner = 1;
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.intensity = 3.0f;
+        sun.castsShadows = true;
+        if (arms) {
+            // a wall right in front of the camera and an arm-like bar that reaches through it: in the world the tip is inside and behind the
+            // wall, so only the view-model pass (own field of view, depth range in front of everything) keeps the bar whole
+            add(box, wallMaterial, {0.0f, 1.5f, 3.6f}, {8.0f, 5.0f, 0.2f}, DRAW_CASTS_SHADOW);
+            add(box, objectMaterial, {0.45f, 1.1f, 3.9f}, {0.25f, 0.25f, 2.0f}, DRAW_OWNER_ONLY);
+            scene.camera.fovY = glm::radians(60.0f);
+            scene.camera.position = {0.0f, 1.5f, 5.0f};
+            scene.camera.target = {0.0f, 1.5f, 0.0f};
+            scene.viewModelFovY = glm::radians(75.0f);
+            sun.direction[0] = 0.3f;
+            sun.direction[1] = -0.5f;
+            sun.direction[2] = -0.8f;
+        } else {
+            // the player's own body (hidden from the owner) stands in front of the camera and still throws its shadow on the ground
+            add(box, wallMaterial, {0.0f, -0.1f, 0.0f}, {20.0f, 0.2f, 20.0f}, DRAW_CASTS_SHADOW);
+            add(box, objectMaterial, {0.0f, 1.0f, 2.0f}, {1.0f, 2.0f, 1.0f}, DRAW_HIDDEN_FROM_OWNER | DRAW_CASTS_SHADOW);
+            add(sphere, objectMaterial, {-2.5f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, DRAW_CASTS_SHADOW);
+            scene.camera.fovY = glm::radians(55.0f);
+            scene.camera.position = {0.0f, 3.0f, 6.0f};
+            scene.camera.target = {0.0f, 0.5f, 0.0f};
+            sun.direction[0] = 0.7f;
+            sun.direction[1] = -0.6f;
+            sun.direction[2] = -0.35f;
+        }
+        scene.lights = {sun};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
         scene.ownLighting = true;
     } else {
         if (error != nullptr) {

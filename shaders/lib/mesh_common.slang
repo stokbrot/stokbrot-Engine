@@ -13,6 +13,7 @@ struct DrawGpu {
     column_major float4x4 mvp; // viewProjection * model, column-major like GLM
     column_major float4x4 model;
     column_major float4x4 previousModel;
+    column_major float4x4 previousMvp; // the previous frame's viewProjection * previousModel (motion vectors)
     float4 normalMatrix0;      // inverse transpose of the model's 3x3, one column per vector (w unused)
     float4 normalMatrix1;
     float4 normalMatrix2;

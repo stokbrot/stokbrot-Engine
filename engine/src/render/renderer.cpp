@@ -74,18 +74,19 @@ constexpr uint32_t MATERIAL_FLAG_ALPHA_MASK = 1u << 0;
 constexpr uint32_t MATERIAL_FLAG_BLEND = 1u << 1;
 constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 2;
 
-// One draw in the per-frame draw buffer (256 bytes), mirrored by DrawGpu in shaders/mesh.slang. The matrices are column-major like GLM;
+// One draw in the per-frame draw buffer (320 bytes), mirrored by DrawGpu in shaders/mesh.slang. The matrices are column-major like GLM;
 // the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4.
 struct DrawGpu {
     float mvp[16];
     float model[16];
     float previousModel[16];
+    float previousMvp[16]; // Task 5.9: the previous frame's viewProjection * previousModel (the view-model's own for its draws), for motion vectors
     float normalMatrix[12];
     uint32_t material; // index into the material buffer
     uint32_t flags;    // DRAW_GPU_FLAG_*
     uint32_t padding[2];
 };
-static_assert(sizeof(DrawGpu) == 256);
+static_assert(sizeof(DrawGpu) == 320);
 constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
 
 // Task 5.2: one light in the light buffer (80 bytes), mirrored by LightGpu in shaders/lib/mesh_common.slang.
@@ -191,6 +192,9 @@ struct Renderer::Impl {
     int64_t lightsDropped = 0;  // lights over MAX_SHADED_LIGHTS
     int64_t drawsOpaque = 0;    // the last frame's mesh draws by kind
     int64_t drawsBlend = 0;
+    size_t viewModelBase = 0;        // Task 5.9: prepared[viewModelBase..] are the view-model draws (drawn last, in a squeezed depth range)
+    float viewModelDepthRange = 0.01f;
+    int64_t viewModelDraws = 0;      // the last frame's view-model draws
     size_t loadedCacheBytes = 0;
     HandlePool<MeshEntry, MeshTag> meshes{MemoryTag::Render};
     int64_t trianglesDrawn = 0;
@@ -2168,11 +2172,20 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
                 VkPipeline bound = VK_NULL_HANDLE;
                 uint32_t drawIndex = 0;
+                // Task 5.9: the world first; then the view-model draws in the squeezed depth range [1 - range, 1] (reversed-Z: nearer than the world)
+                VkViewport viewModelViewport = viewport;
+                viewModelViewport.minDepth = 1.0f - impl_->viewModelDepthRange;
+                viewModelViewport.maxDepth = 1.0f;
                 for (const PreparedDraw &draw : impl_->prepared) {
+                    const bool viewModelDraw = drawIndex >= impl_->viewModelBase;
+                    const VkViewport &drawViewport = viewModelDraw ? viewModelViewport : viewport;
+                    if (viewModelDraw && drawIndex == impl_->viewModelBase) {
+                        bound = VK_NULL_HANDLE; // the viewport is set together with the pipeline below: set it again
+                    }
                     const VkPipeline wanted = draw.pipeline;
                     if (wanted != bound) {
                         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, wanted);
-                        vkCmdSetViewport(commands, 0, 1, &viewport);
+                        vkCmdSetViewport(commands, 0, 1, &drawViewport);
                         vkCmdSetScissor(commands, 0, 1, &scissor);
                         bound = wanted;
                     }
@@ -2596,6 +2609,9 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     STOK_PROFILE_ZONE("prepare draws");
     prepared.clear();
     drawsOpaque = drawsBlend = 0;
+    viewModelBase = 0;
+    viewModelDraws = 0;
+    viewModelDepthRange = std::clamp(view.list.viewModel.depthRange, 0.0001f, 0.5f);
     prepassThisFrame = false;
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
@@ -2656,9 +2672,20 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
     }
 
+    // Task 5.9: who sees what (DrawFlags). The view-model draws are the owner-only ones of this view's owner; the colour pass never draws them.
+    const uint32_t viewOwner = view.list.owner;
+    const auto ownedByView = [viewOwner](const MeshDraw &draw) { return viewOwner != 0 && draw.owner == viewOwner; };
+    const auto isViewModel = [&](const MeshDraw &draw) { return (draw.flags & DRAW_OWNER_ONLY) != 0 && ownedByView(draw); };
+    const auto inColourPass = [&](const MeshDraw &draw) {
+        if ((draw.flags & (DRAW_SHADOW_ONLY | DRAW_OWNER_ONLY)) != 0) {
+            return false;
+        }
+        return !((draw.flags & DRAW_HIDDEN_FROM_OWNER) != 0 && ownedByView(draw));
+    };
+
     size_t wanted = 0;
     for (const MeshDraw &draw : view.list.draws) {
-        wanted += (draw.flags & DRAW_SHADOW_ONLY) ? 0 : 1;
+        wanted += (inColourPass(draw) || (isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0)) ? 1 : 0;
     }
     if (wanted == 0) {
         return;
@@ -2723,7 +2750,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     if (shadowLight >= 0 || atlasWanted) {
         STOK_PROFILE_ZONE("collect shadow casters");
         for (const MeshDraw &draw : view.list.draws) {
-            if ((draw.flags & (DRAW_CASTS_SHADOW | DRAW_SHADOW_ONLY)) == 0) {
+            if ((draw.flags & (DRAW_CASTS_SHADOW | DRAW_SHADOW_ONLY)) == 0 || ((draw.flags & DRAW_OWNER_ONLY) != 0 && !ownedByView(draw))) {
                 continue;
             }
             const MeshEntry *mesh = meshes.get(draw.mesh);
@@ -2769,9 +2796,11 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         float distanceSquared; // from the camera to the origin of the draw
     };
     std::vector<Candidate> candidates;
+    std::vector<Candidate> viewModelCandidates;
     candidates.reserve(wanted);
     for (const MeshDraw &draw : view.list.draws) {
-        if (draw.flags & DRAW_SHADOW_ONLY) {
+        const bool viewModelDraw = isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0;
+        if (!viewModelDraw && !inColourPass(draw)) {
             continue;
         }
         const MeshEntry *mesh = meshes.get(draw.mesh);
@@ -2798,13 +2827,13 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         const uint32_t materialFlags = materialRecords[materialIndex].info[0];
         const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
                                  draw.model[14] - view.list.camera.position[2]};
-        candidates.push_back({&draw, entry, materialIndex, lit && (materialFlags & MATERIAL_FLAG_BLEND) != 0,
-                              (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0,
-                              offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]});
+        (viewModelDraw ? viewModelCandidates : candidates)
+            .push_back({&draw, entry, materialIndex, lit && (materialFlags & MATERIAL_FLAG_BLEND) != 0,
+                        (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0,
+                        offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]});
     }
-    if (lit) {
-        STOK_PROFILE_ZONE("sort draws");
-        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate &a, const Candidate &b) {
+    const auto sortCandidates = [](std::vector<Candidate> &list) {
+        std::stable_sort(list.begin(), list.end(), [](const Candidate &a, const Candidate &b) {
             if (a.blend != b.blend) {
                 return !a.blend; // blend last
             }
@@ -2816,26 +2845,37 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             }
             return a.distanceSquared < b.distanceSquared;
         });
+    };
+    if (lit) {
+        STOK_PROFILE_ZONE("sort draws");
+        sortCandidates(candidates);
+        sortCandidates(viewModelCandidates);
     }
 
     drawsOpaque = drawsBlend = 0;
     // Task 5.3: with the pre-pass the opaque and masked draws are drawn depth-only first and then lit with EQUAL; blend draws are never in it
     prepassThisFrame = lit && view.depthPrepass && std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; });
-    for (const Candidate &candidate : candidates) {
+    const auto appendCandidate = [&](const Candidate &candidate, bool viewModel) {
         PreparedDraw entry = candidate.entry;
         const int doubleSided = candidate.doubleSided ? 1 : 0;
         entry.pipeline = lit ? litPipelines[candidate.blend ? 1 : 0][doubleSided]
                              : (candidate.doubleSided ? meshPipelineDoubleSided : meshPipeline);
-        if (prepassThisFrame && !candidate.blend) {
+        if (prepassThisFrame && !candidate.blend && !viewModel) {
             entry.pipeline = litEqualPipelines[doubleSided];
             entry.depthPipeline = depthPipelines[doubleSided];
         }
-        (candidate.blend ? drawsBlend : drawsOpaque) += 1;
+        if (viewModel) {
+            ++viewModelDraws;
+        } else {
+            (candidate.blend ? drawsBlend : drawsOpaque) += 1;
+        }
         prepared.push_back(entry);
 
         const MeshDraw &draw = *candidate.draw;
         DrawGpu record{};
-        multiply(view.list.camera.viewProjection, draw.model, record.mvp);
+        multiply(viewModel ? view.list.viewModel.viewProjection : view.list.camera.viewProjection, draw.model, record.mvp);
+        multiply(viewModel ? view.list.viewModel.previousViewProjection : view.list.camera.previousViewProjection, draw.previousModel,
+                 record.previousMvp);
         std::memcpy(record.model, draw.model, sizeof(record.model));
         std::memcpy(record.previousModel, draw.previousModel, sizeof(record.previousModel));
         const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
@@ -2845,6 +2885,13 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         record.material = candidate.material;
         record.flags = draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u;
         records[prepared.size() - 1] = record;
+    };
+    for (const Candidate &candidate : candidates) {
+        appendCandidate(candidate, false);
+    }
+    viewModelBase = prepared.size();
+    for (const Candidate &candidate : viewModelCandidates) {
+        appendCandidate(candidate, true);
     }
     shadowDrawBase = static_cast<uint32_t>(prepared.size());
     for (size_t i = 0; i < casterSources.size(); ++i) {
@@ -3253,6 +3300,7 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.lights.shaded", impl_->lightsShaded);
     stats.setCounter("render.lights.dropped", impl_->lightsDropped);
     stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
+    stats.setCounter("render.viewmodel.draws", impl_->viewModelDraws);
     stats.setCounter("render.draws.blend", impl_->drawsBlend);
     stats.setCounter("render.depth_prepass", impl_->prepassThisFrame ? 1 : 0);
     stats.setCounter("render.depthPrepass.draws", impl_->prepassDraws);

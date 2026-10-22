@@ -36,6 +36,7 @@ uint32_t drawFlags(const MeshRenderer &r) {
 
 SceneRuntime::SceneRuntime(World &world, AssetManager &assets) : world_(world), assets_(assets) {
     std::fill(std::begin(lastViewProjection_), std::end(lastViewProjection_), 0.0f);
+    std::fill(std::begin(lastViewModelViewProjection_), std::end(lastViewModelViewProjection_), 0.0f);
 }
 
 SceneRuntime::~SceneRuntime() {
@@ -97,11 +98,14 @@ void SceneRuntime::buildRenderList(double alpha) {
             copyMatrix(world * local, draw.model);
             copyMatrix(wt.previous * local, draw.previousModel);
             draw.flags = flags;
+            draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
             draws_.push_back(draw);
         }
     }
 
     RenderCamera camera;
+    ViewModelCamera viewModel;
+    uint32_t owner = 0;
     bool haveCamera = false;
     for (auto [entity, component, wt] : reg.view<CameraComponent, WorldTransform>().each()) {
         if (!component.active) {
@@ -113,16 +117,23 @@ void SceneRuntime::buildRenderList(double alpha) {
         const glm::mat4 viewProjection = makePerspective(component.fovY, aspect_, component.nearPlane, component.farPlane) * view;
         copyMatrix(viewProjection, camera.viewProjection);
         std::memcpy(camera.position, &rigid.position[0], sizeof(camera.position));
+        // Task 5.9: the view-model pass sees the same view through its own field of view
+        const float viewModelFov = component.viewModelFovY > 0.0f ? component.viewModelFovY : component.fovY;
+        copyMatrix(makePerspective(viewModelFov, aspect_, component.nearPlane, component.farPlane) * view, viewModel.viewProjection);
+        owner = static_cast<uint32_t>(std::max(component.owner, 0));
         haveCamera = true;
         break;
     }
     if (haveCamera && haveLast_) {
         std::memcpy(camera.previousViewProjection, lastViewProjection_, sizeof(lastViewProjection_));
+        std::memcpy(viewModel.previousViewProjection, lastViewModelViewProjection_, sizeof(lastViewModelViewProjection_));
     } else if (haveCamera) {
         std::memcpy(camera.previousViewProjection, camera.viewProjection, sizeof(camera.viewProjection));
+        std::memcpy(viewModel.previousViewProjection, viewModel.viewProjection, sizeof(viewModel.viewProjection));
     }
     if (haveCamera) {
         std::memcpy(lastViewProjection_, camera.viewProjection, sizeof(lastViewProjection_));
+        std::memcpy(lastViewModelViewProjection_, viewModel.viewProjection, sizeof(lastViewModelViewProjection_));
         haveLast_ = true;
     }
 
@@ -144,6 +155,8 @@ void SceneRuntime::buildRenderList(double alpha) {
     }
 
     list_.camera = camera;
+    list_.viewModel = viewModel;
+    list_.owner = owner;
     list_.draws = draws_;
     list_.lights = lights_;
     stats_.draws = static_cast<int64_t>(draws_.size());

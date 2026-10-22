@@ -54,6 +54,7 @@ struct MeshRenderer {
     bool shadowOnly = false;         // casts a shadow but is not drawn in the colour pass
     bool ownerOnly = false;          // first-person arms: only the owner's view sees it
     bool hiddenFromOwner = false;    // the player's own body: everybody but the owner sees it
+    int owner = 0;                   // Task 5.9: whose view ownerOnly / hiddenFromOwner refer to (the CameraComponent::owner of that view); 0 = nobody
 };
 
 // A perspective camera looking down the entity's -Z. The renderer draws from the active one with the lowest entity id; the aspect ratio
@@ -63,6 +64,8 @@ struct CameraComponent {
     float nearPlane = 0.1f;
     float farPlane = 100.0f;
     bool active = true;
+    int owner = 0;               // Task 5.9: the owner of this view (see MeshRenderer::owner); 0 = none
+    float viewModelFovY = 0.0f;  // Task 5.9: field of view of the view-model pass (first-person arms), radians; 0 = fovY
 };
 
 enum class LightKind : uint8_t { Directional, Point, Spot };

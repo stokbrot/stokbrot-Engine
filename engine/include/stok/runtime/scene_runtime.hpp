@@ -66,6 +66,7 @@ class STOK_API SceneRuntime {
     std::vector<RenderLight> lights_;
     RenderList list_;
     float lastViewProjection_[16];
+    float lastViewModelViewProjection_[16];
     bool haveLast_ = false;
     SceneRuntimeStats stats_;
 };
