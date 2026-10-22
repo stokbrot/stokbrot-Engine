@@ -241,6 +241,17 @@ struct Renderer::Impl {
     VkPipelineLayout quadLayout = VK_NULL_HANDLE;
     VkPipeline quadPipeline = VK_NULL_HANDLE;
     int64_t quadsDrawn = 0;
+    // Debug lines (Task 7.2): one line-list pipeline per depth mode, one mapped vertex buffer per frame slot (tested lines first, then overlay)
+    VkPipeline debugLinePipelines[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE}; // [0] depth tested, [1] always on top
+    struct DebugLineBuffer {
+        GpuBufferHandle vertices;
+        uint64_t capacity = 0;
+    };
+    DebugLineBuffer debugLineBuffers[GpuDevice::FRAMES_IN_FLIGHT];
+    int64_t debugLinesDrawn = 0;
+    int64_t debugLineBytes = 0;
+    bool createDebugLinePipelines(std::string *error);
+    uint64_t uploadDebugLines(const RenderView &view); // GPU address of the first vertex (0: nothing to draw)
     int64_t lightsSubmitted = 0; // lights in the render lists so far (stored, not shaded before Phase 5)
 
     // Materials and per-draw data (Task 5.1). `materialRecords` is the CPU copy of the material buffer, indexed like MaterialEntry::index
@@ -816,7 +827,7 @@ bool Renderer::Impl::createPipelines(std::string *error) {
 
     // The mesh pipeline: vertex pulling, so no vertex input; the matrix and the vertex buffer address are push constants. It shares
     // the quad pipeline's layout (bindless textures, samplers, 128 bytes of push constants), so that is created first.
-    if (!createQuadPipeline(error)) {
+    if (!createQuadPipeline(error) || !createDebugLinePipelines(error)) {
         return false;
     }
     const std::string meshPath = "engine://shaders/mesh.spv";
@@ -1042,6 +1053,80 @@ bool Renderer::Impl::createUiPipeline(std::string *error) {
         return fail(error, message);
     }
     return true;
+}
+
+bool Renderer::Impl::createDebugLinePipelines(std::string *error) {
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    const std::string path = "engine://shaders/debug_lines.spv";
+    std::string readError;
+    const std::optional<std::vector<uint8_t>> spirv = vfs->readFile(path, &readError);
+    if (!spirv) {
+        return fail(error, std::format("cannot load shader {}: {}", path, readError));
+    }
+    std::string message;
+    VkShaderModule module = gpu.createShaderModule(spirv->data(), spirv->size(), "debug_lines.spv", message);
+    if (module == VK_NULL_HANDLE) {
+        return fail(error, message);
+    }
+    for (int overlay = 0; overlay < 2; ++overlay) {
+        GpuGraphicsPipelineDesc desc;
+        desc.name = overlay ? "pipeline.debug_lines_overlay" : "pipeline.debug_lines";
+        desc.layout = quadLayout;
+        desc.vertex = module;
+        desc.fragment = module;
+        desc.colorFormats = {HDR_VK_FORMAT};
+        desc.topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+        desc.cullMode = VK_CULL_MODE_NONE;
+        desc.blend = true;
+        desc.depthFormat = DEPTH_VK_FORMAT;
+        desc.depthTest = overlay == 0;
+        desc.depthWrite = false;
+        desc.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL; // reversed-Z; lines lying in a surface still show
+        debugLinePipelines[overlay] = gpu.createGraphicsPipeline(desc, message);
+        if (debugLinePipelines[overlay] == VK_NULL_HANDLE) {
+            vkDestroyShaderModule(gpu.device.device, module, nullptr);
+            return fail(error, message);
+        }
+    }
+    vkDestroyShaderModule(gpu.device.device, module, nullptr);
+    return true;
+}
+
+// Copies the view's debug lines into this frame slot's buffer (tested lines, then overlay lines).
+uint64_t Renderer::Impl::uploadDebugLines(const RenderView &view) {
+    STOK_PROFILE_ZONE("upload debug lines");
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    const size_t tested = view.debugLines.size() / 2 * 2; // whole lines only
+    const size_t overlay = view.debugLinesOverlay.size() / 2 * 2;
+    const uint64_t bytes = static_cast<uint64_t>(tested + overlay) * sizeof(DebugVertex);
+    if (bytes == 0) {
+        return 0;
+    }
+    DebugLineBuffer &buffer = debugLineBuffers[gpu.currentSlot];
+    if (bytes > buffer.capacity) {
+        if (!buffer.vertices.isNull()) {
+            device->retireBuffer(buffer.vertices); // an earlier frame in flight may still read the old one
+        }
+        GpuBufferDesc desc;
+        desc.size = std::max<uint64_t>(bytes * 2, 64 * 1024);
+        desc.usage = GpuBufferUsage::DeviceAddress;
+        desc.location = GpuMemoryLocation::Upload;
+        desc.tag = GpuMemoryTag::Geometry;
+        desc.name = std::format("debug_lines.{}", gpu.currentSlot);
+        std::string error;
+        buffer.vertices = device->createBuffer(desc, &error);
+        STOK_VERIFY(!buffer.vertices.isNull(), "cannot create the debug line buffer: {}", error);
+        buffer.capacity = desc.size;
+    }
+    auto *dst = static_cast<unsigned char *>(device->mappedData(buffer.vertices));
+    std::memcpy(dst, view.debugLines.data(), tested * sizeof(DebugVertex));
+    std::memcpy(dst + tested * sizeof(DebugVertex), view.debugLinesOverlay.data(), overlay * sizeof(DebugVertex));
+    {
+        std::lock_guard lock(gpu.resourceMutex);
+        vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffer.vertices)->allocation, 0, VK_WHOLE_SIZE);
+    }
+    debugLineBytes = static_cast<int64_t>(bytes);
+    return device->bufferAddress(buffer.vertices);
 }
 
 // Samplers, descriptor layouts and pool, and the pipeline of shaders/textured.slang.
@@ -1398,6 +1483,16 @@ void Renderer::Impl::destroyPipelines() {
     if (uiPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, uiPipeline, nullptr);
         uiPipeline = VK_NULL_HANDLE;
+    }
+    for (VkPipeline &pipeline : debugLinePipelines) {
+        if (pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(gpu.device.device, pipeline, nullptr);
+            pipeline = VK_NULL_HANDLE;
+        }
+    }
+    for (DebugLineBuffer &buffer : debugLineBuffers) {
+        device->destroyBuffer(buffer.vertices);
+        buffer = {};
     }
     if (quadPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, quadPipeline, nullptr);
@@ -2270,6 +2365,33 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     ++impl_->drawCalls;
                     ++impl_->quadsDrawn;
                     impl_->trianglesDrawn += 2;
+                }
+            }
+            if ((!view.debugLines.empty() || !view.debugLinesOverlay.empty()) && view.debugView != DebugView::EntityId) {
+                STOK_PROFILE_ZONE("draw debug lines");
+                STOK_ASSERT(impl_->debugLinePipelines[0] != VK_NULL_HANDLE, "drawing debug lines needs RendererConfig::vfs");
+                const uint64_t address = impl_->uploadDebugLines(view);
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const uint32_t counts[2] = {static_cast<uint32_t>(view.debugLines.size() / 2 * 2), static_cast<uint32_t>(view.debugLinesOverlay.size() / 2 * 2)};
+                uint32_t first = 0;
+                for (int mode = 0; mode < 2; ++mode) {
+                    if (counts[mode] != 0) {
+                        struct {
+                            float viewProjection[16];
+                            uint64_t vertices;
+                        } constants{};
+                        std::memcpy(constants.viewProjection, view.list.camera.viewProjection, sizeof(constants.viewProjection));
+                        constants.vertices = address + static_cast<uint64_t>(first) * sizeof(DebugVertex);
+                        vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->debugLinePipelines[mode]);
+                        vkCmdSetViewport(commands, 0, 1, &viewport);
+                        vkCmdSetScissor(commands, 0, 1, &scissor);
+                        vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                        vkCmdDraw(commands, counts[mode], 1, 0, 0);
+                        ++impl_->drawCalls;
+                        impl_->debugLinesDrawn += counts[mode] / 2;
+                        first += counts[mode];
+                    }
                 }
             }
             if (showAtlas) {
@@ -3328,6 +3450,8 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.triangles", impl_->trianglesDrawn);
     stats.setCounter("render.textures", impl_->userTextureCount());
     stats.setCounter("render.quads", impl_->quadsDrawn);
+    stats.setCounter("render.debugLines", impl_->debugLinesDrawn);
+    stats.setCounter("render.debugLineBytes", impl_->debugLineBytes);
     stats.setCounter("render.lights", impl_->lightsSubmitted);
     stats.setCounter("render.targetBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->target)));
     stats.setCounter("render.depthBytes", static_cast<int64_t>(impl_->device->imageBytes(impl_->depth)));

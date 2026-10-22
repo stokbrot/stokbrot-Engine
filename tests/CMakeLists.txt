@@ -17,6 +17,7 @@ add_executable(stok_tests
     core/cvar_tests.cpp
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
+    core/debug_draw_tests.cpp
     core/handle_tests.cpp
     core/image_tests.cpp
     core/input_actions_tests.cpp
@@ -43,6 +44,7 @@ add_executable(stok_tests
     render/depth_tests.cpp
     render/texture_tests.cpp
     render/pass_timing_tests.cpp
+    render/debug_lines_tests.cpp
     render/mesh_tests.cpp
     render/pick_tests.cpp
     render/material_tests.cpp

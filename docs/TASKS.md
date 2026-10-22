@@ -299,7 +299,7 @@ depth); overlay dropdown. Acceptance: every view renders with zero validation me
 ### Phase 7: Gameplay foundations
 
 **7.1 Input actions and contexts.** ✅ done 2026-10-22 (decision 046; ARCHITECTURE "Input actions"; doctests `Actions: ...`; deviations: no runtime rebinding or saved overrides, no chords, not wired into the player yet) Config format, bindings, tests via input scripts.
-**7.2 Debug drawing.**
+**7.2 Debug drawing.** ✅ done 2026-10-22 (decision 047; ARCHITECTURE "Debug drawing"; doctests `DebugDraw: ...`, `DebugLines: ...`; deviations: no cvars yet, no text or filled shapes, lines are tone mapped with the scene, not wired into the player or editor yet)
 **7.3 Jolt integration: world, bodies, layers.** Acceptance: deterministic scenario tests (box drop rest height, stack stability).
 **7.4 Scene queries and surface types.** Acceptance: raycast tests with known geometry.
 **7.5 Triggers and collision events.**

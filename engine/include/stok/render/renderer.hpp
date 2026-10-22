@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stok/core/debug_draw.hpp"
 #include "stok/core/export.hpp"
 #include "stok/core/handle.hpp"
 #include "stok/core/image.hpp"
@@ -314,6 +315,11 @@ struct RenderView {
     bool countOverdraw = false;
     // Task 2.9: textured quads, drawn after the meshes with the same camera and the same depth buffer.
     std::span<const QuadDraw> quads;
+    // Task 7.2: debug lines (DebugDraw::depthTested() / overlay()), pairs of vertices in world space, drawn last in the scene pass (before
+    // post-processing, so they are tone mapped) with the camera of `list`. The first set is hidden by geometry, the second is always on top.
+    // Not drawn in the EntityId view. Needs RendererConfig::vfs.
+    std::span<const DebugVertex> debugLines;
+    std::span<const DebugVertex> debugLinesOverlay;
     // Task 2.12b: called once per frame between ImGui::NewFrame and ImGui::Render when RendererConfig::ui is on; build windows
     // with ImGui::Begin(...) in it (the caller includes <imgui.h>).
     std::function<void()> ui;
