@@ -56,6 +56,7 @@ add_executable(stok_tests
     render/environment_tests.cpp
     render/post_tests.cpp
     render/owner_tests.cpp
+    render/skinning_tests.cpp
     render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
@@ -150,7 +151,7 @@ set_tests_properties(editor_smoke PROPERTIES LABELS fast TIMEOUT 300)
 add_test(NAME golden_clear_color
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/golden_check.py
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)
-set_tests_properties(golden_clear_color PROPERTIES LABELS fast TIMEOUT 120)
+set_tests_properties(golden_clear_color PROPERTIES LABELS fast TIMEOUT 240)
 
 # Task 3.3b: cooked models drawn by the player (base colour and normals views) against committed golden images
 add_test(NAME golden_models

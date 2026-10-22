@@ -61,9 +61,17 @@ struct MeshVertex {
     float tangent[4];
 };
 static_assert(sizeof(MeshVertex) == 48, "shaders/mesh.slang reads the vertices as 12 floats each");
+// Task 7.8c (decision 055): the influence of up to four joints on a vertex. Weights sum to 1 (all 0 = the vertex is not deformed).
+struct MeshSkinVertex {
+    uint16_t joints[4];
+    float weights[4];
+};
+static_assert(sizeof(MeshSkinVertex) == 24, "shaders/skin.slang reads the skin stream as 6 words per vertex");
+inline constexpr uint32_t MAX_SKIN_JOINTS = 256;
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
+    std::vector<MeshSkinVertex> skin; // empty (a static mesh) or one per vertex (a mesh that can be drawn with a palette)
 };
 struct MeshTag;
 using MeshHandle = Handle<MeshTag>; // null/stale handles are harmless: destroyMesh returns false
@@ -144,6 +152,12 @@ struct MeshDraw {
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
     uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
     uint32_t pickId = 0;                // Task 6.5: what DebugView::EntityId draws this mesh as (24 bits; 0 = nothing, the colour of the background)
+    // Task 7.8c: the skin matrices of this draw (model * inverse bind, column-major, `skinJointCount` * 16 floats; at most MAX_SKIN_JOINTS). The
+    // mesh must have been created with a skin stream. The renderer deforms the vertices on the GPU for this frame and draws (and shadows) the
+    // result; `model` still places the deformed mesh. Draws of one mesh that point at the same palette share one deformation. The memory has to
+    // stay valid until renderFrame returns. Null = a static draw. Motion vectors of skinned draws only follow `previousModel`.
+    const float *skinMatrices = nullptr;
+    uint32_t skinJointCount = 0;
 };
 
 // How a texture is read. All of them repeat outside 0..1.

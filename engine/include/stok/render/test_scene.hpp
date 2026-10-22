@@ -41,6 +41,8 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   viewmodel    (Task 5.9) a wall right in front of the camera and an owner-only bar (first-person arm) that reaches through it: the view-model
 //                pass draws the whole bar with its own field of view and a depth range in front of the world.
 //   hidden_owner (Task 5.9) the owner's own body (hidden from the owner) in front of the camera: not drawn, but its shadow is on the ground.
+//   skinned      (Task 7.8c) one 3-joint column drawn twice from the same mesh, straight (identity palette) and bent (two 30 degree turns),
+//                lit and shadowed: the GPU skinning pass deforms both and the shadow pass casts the bent one.
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,

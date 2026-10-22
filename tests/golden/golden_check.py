@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 28 pipelines (debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 28 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 29 pipelines (skinning compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 29 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -306,6 +306,22 @@ r = subprocess.run(
 check("shadows: player exits 0 with render.shadow=false", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
 r = compare(shot_off, GOLDEN_DIR / "shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
 check("shadows: with render.shadow=false the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+
+# Task 7.8c: GPU skinning. A straight and a bent column from one mesh: two deformed copies (2 x 221 vertices, 3 joints each), lit and shadowed.
+shot_sk, stats_sk = tmp / "skinned.png", tmp / "skinned.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "sk_user"), "--frames", "3", "--screenshot", str(shot_sk), "--stats", str(stats_sk),
+     "--set", "gpu.validation=true", "--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=skinned"],
+    capture_output=True, text=True, timeout=60)
+check("skinned: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_sk, GOLDEN_DIR / "skinned_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("skinned: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+c = json.loads(stats_sk.read_text()) if stats_sk.exists() else {}
+c = c.get("counters", c)
+check("skinned: zero validation errors and warnings, nothing leaked, 2 skinned instances of 221 vertices and 3 joints",
+      c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+      and c.get("render.skin.instances") == 2 and c.get("render.skin.vertices") == 442 and c.get("render.skin.joints") == 6,
+      {k: v for k, v in c.items() if k.startswith("render.skin")})
 
 # Task 5.9: owners. "viewmodel": an owner-only bar reaches through a wall and is drawn whole by the view-model pass (own field of view, depth
 # range in front of the world); without the owner the bar is not drawn at all. "hidden_owner": the owner's own body is not drawn but still casts

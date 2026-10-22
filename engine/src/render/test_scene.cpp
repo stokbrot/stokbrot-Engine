@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned"};
     return NAMES;
 }
 
@@ -450,6 +450,109 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.02f;
         scene.ambient[1] = 0.02f;
         scene.ambient[2] = 0.03f;
+        scene.ownLighting = true;
+    } else if (name == "skinned") {
+        // Task 7.8c: one skinned column (3 joints, 13 rings, tent weights) drawn twice from the same mesh: straight (identity palette) on the left and
+        // bent (hand-computed palette) on the right. Two palettes, so two deformed copies of the mesh.
+        constexpr uint32_t SEGMENTS = 16, RINGS = 12;
+        constexpr float HEIGHT = 3.0f, RADIUS = 0.25f, PI = 3.14159265f;
+        MeshData column;
+        for (uint32_t ring = 0; ring <= RINGS; ++ring) {
+            const float y = HEIGHT * static_cast<float>(ring) / static_cast<float>(RINGS);
+            const float t = y / (0.5f * HEIGHT); // 0 at joint 0, 1 at joint 1, 2 at joint 2
+            MeshSkinVertex skin{};
+            skin.joints[0] = static_cast<uint16_t>(t < 1.0f ? 0 : 1);
+            skin.joints[1] = static_cast<uint16_t>(t < 1.0f ? 1 : 2);
+            const float f = t < 1.0f ? t : t - 1.0f;
+            skin.weights[0] = 1.0f - f;
+            skin.weights[1] = f;
+            for (uint32_t segment = 0; segment <= SEGMENTS; ++segment) {
+                const float phi = 2.0f * PI * static_cast<float>(segment) / static_cast<float>(SEGMENTS);
+                MeshVertex vertex{};
+                vertex.position[0] = RADIUS * std::cos(phi);
+                vertex.position[1] = y;
+                vertex.position[2] = RADIUS * std::sin(phi);
+                vertex.normal[0] = std::cos(phi);
+                vertex.normal[2] = std::sin(phi);
+                vertex.uv[0] = static_cast<float>(segment) / static_cast<float>(SEGMENTS);
+                vertex.uv[1] = static_cast<float>(ring) / static_cast<float>(RINGS);
+                vertex.tangent[0] = -std::sin(phi);
+                vertex.tangent[2] = std::cos(phi);
+                vertex.tangent[3] = 1.0f;
+                column.vertices.push_back(vertex);
+                column.skin.push_back(skin);
+            }
+        }
+        for (uint32_t ring = 0; ring < RINGS; ++ring) {
+            for (uint32_t segment = 0; segment < SEGMENTS; ++segment) {
+                const uint32_t a = ring * (SEGMENTS + 1) + segment, b = a + SEGMENTS + 1;
+                for (const uint32_t index : {a, a + 1, b, a + 1, b + 1, b}) {
+                    column.indices.push_back(index);
+                }
+            }
+        }
+        const MeshHandle mesh = renderer.createMesh(column, "skinned_column", error);
+        MaterialDesc desc;
+        desc.baseColor[0] = 0.85f;
+        desc.baseColor[1] = 0.4f;
+        desc.baseColor[2] = 0.2f;
+        desc.roughness = 0.5f;
+        const MaterialHandle material = mesh.isNull() ? MaterialHandle{} : renderer.createMaterial(desc, "skinned_column", error);
+        if (mesh.isNull() || material.isNull()) {
+            return false;
+        }
+        // joints at y = 0, 1.5 and 3 (bind pose: translations); the bent pose turns joint 1 by 30 degrees and joint 2 by 30 more about Z, each about
+        // its own origin. skin matrix = joint's world matrix * inverse bind.
+        static float straight[3][16], bent[3][16];
+        const glm::mat4 up = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.5f, 0.0f));
+        const glm::mat4 turn = glm::rotate(glm::mat4(1.0f), glm::radians(30.0f), glm::vec3(0, 0, 1));
+        const glm::mat4 world1 = up * turn;
+        const glm::mat4 world2 = world1 * up * turn;
+        const glm::mat4 identity(1.0f);
+        const glm::mat4 skins[3] = {glm::mat4(1.0f), world1 * glm::inverse(up), world2 * glm::inverse(up * up)};
+        for (int j = 0; j < 3; ++j) {
+            std::memcpy(straight[j], &identity[0][0], sizeof(straight[j]));
+            std::memcpy(bent[j], &skins[j][0][0], sizeof(bent[j]));
+        }
+        for (int i = 0; i < 2; ++i) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = material;
+            draw.flags = DRAW_CASTS_SHADOW;
+            const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(i == 0 ? -1.2f : 0.6f, 0.0f, 0.0f));
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            draw.skinMatrices = i == 0 ? straight[0] : bent[0];
+            draw.skinJointCount = 3;
+            scene.draws.push_back(draw);
+        }
+        MeshHandle ground = renderer.createMesh(makeColorCube(), "skinned_ground", error);
+        if (ground.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.55f;
+        groundDesc.roughness = 0.9f;
+        MeshDraw floor;
+        floor.mesh = ground;
+        floor.material = renderer.createMaterial(groundDesc, "skinned_ground", error);
+        floor.flags = DRAW_CASTS_SHADOW;
+        const glm::mat4 floorModel = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -0.1f, 0.0f)), glm::vec3(12.0f, 0.2f, 8.0f));
+        std::memcpy(floor.model, &floorModel[0][0], sizeof(floor.model));
+        scene.draws.push_back(floor);
+        scene.camera.fovY = glm::radians(45.0f);
+        scene.camera.position = {0.0f, 1.8f, 8.0f};
+        scene.camera.target = {0.0f, 1.5f, 0.0f};
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.intensity = 3.0f;
+        sun.castsShadows = true;
+        sun.direction[0] = 0.5f;
+        sun.direction[1] = -0.7f;
+        sun.direction[2] = -0.5f;
+        scene.lights = {sun};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
         scene.ownLighting = true;
     } else if (name == "viewmodel" || name == "hidden_owner") {
         const bool arms = name == "viewmodel";

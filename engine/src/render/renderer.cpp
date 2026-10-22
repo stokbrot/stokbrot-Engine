@@ -5,6 +5,7 @@
 #include "gpu/gpu_device_impl.hpp"
 #include "render/environment.hpp"
 #include "render/post.hpp"
+#include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_stats.hpp"
@@ -42,6 +43,10 @@ struct MeshEntry {
     GpuBufferHandle indices;
     uint64_t vertexAddress = 0;
     uint32_t indexCount = 0;
+    uint32_t vertexCount = 0;
+    GpuBufferHandle skin;      // Task 7.8c: the skin stream (null for a static mesh)
+    uint64_t skinAddress = 0;
+    uint32_t skinJoints = 0;   // the palette size a draw of this mesh needs (highest joint index + 1)
     std::string name;
 };
 
@@ -157,6 +162,8 @@ struct PreparedDraw {
     uint32_t indexCount = 0;
     uint32_t firstIndex = 0;
     int32_t vertexOffset = 0;
+    uint64_t vertexAddress = 0; // the mesh's vertices, or (skinned draw) its deformed copy for this frame
+    int64_t skinFirstVertex = -1; // skinned draw: where its deformed copy starts in the skinned vertex buffer (vertexAddress follows in prepareDraws)
     VkPipeline pipeline = VK_NULL_HANDLE; // chosen from the view (lit or unlit), the material (blend, double sided), the pre-pass
     VkPipeline depthPipeline = VK_NULL_HANDLE; // the pre-pass pipeline of an opaque or masked draw (null when there is no pre-pass or for blend)
 };
@@ -363,6 +370,7 @@ struct Renderer::Impl {
     Environment environment;
     // Task 5.8: the post chain (replaces the blit when it exists), its long-lived images' graph states, the sRGB view of the target it draws into
     Post post;
+    Skinning skinning; // Task 7.8c
     RgState bloomState;
     RgState histogramState;
     RgState exposureState;
@@ -630,6 +638,7 @@ Renderer::~Renderer() {
     impl_->meshes.forEach([&](MeshHandle, MeshEntry &mesh) {
         impl_->device->destroyBuffer(mesh.vertices);
         impl_->device->destroyBuffer(mesh.indices);
+        impl_->device->destroyBuffer(mesh.skin);
     });
     impl_->meshes.clear();
     impl_->destroyUi(); // its textures and buffers first: ImGui still points at the textures
@@ -1356,6 +1365,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!post.create(*device, *vfs, error) || !post.resize(width, height, hdrView, error)) {
         return false;
     }
+    // Task 7.8c: the compute pass that deforms skinned meshes
+    if (!skinning.create(*device, *vfs, error)) {
+        return false;
+    }
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1448,6 +1461,7 @@ void Renderer::Impl::destroyPipelines() {
     }
     environment.destroy();
     post.destroy();
+    skinning.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
         atlasView = VK_NULL_HANDLE;
@@ -1983,6 +1997,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         resources.set(histogramRes, impl_->post.histogramImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
         resources.set(exposureRes, impl_->post.exposureImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
     }
+    // Task 7.8c: the skinning pre-pass writes the deformed vertices the later passes pull from (its barrier is recorded by Skinning::record)
+    const bool skins = impl_->skinning.any();
+    const RgPass skinPass = skins ? graph.addPass("skin", true) : 0;
     const bool iblRuns = impl_->iblThisFrame;
     const RgPass iblPass = iblRuns ? graph.addPass("ibl", true) : 0;
     if (iblRuns) {
@@ -2082,6 +2099,14 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     const std::vector<RgBarrier> *pending = nullptr; // the barriers in front of the pass being recorded
     const auto emit = [&] { recordGraphBarriers(commands, *pending, resources); };
 
+    const auto recordSkin = [&] {
+        device.beginPass("skin");
+        STOK_PROFILE_ZONE("skin pass");
+        emit();
+        impl_->skinning.record(commands);
+        device.endPass();
+    };
+
     const auto recordIbl = [&] {
         // Task 5.7: sky or HDRI -> environment cube and mips -> irradiance, prefiltered specular; the BRDF lookup table the first time
         device.beginPass("ibl");
@@ -2121,7 +2146,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     MeshPushConstants constants{};
                     constants.drawAddress = meshFrame.drawAddress;
                     constants.materialAddress = meshFrame.materialAddress;
-                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.vertexAddress = draw.vertexAddress;
                     constants.sceneAddress = meshFrame.sceneAddress;
                     constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
                     constants.viewFlags = cascade; // the shadow vertex shader picks its matrix with it
@@ -2173,7 +2198,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     MeshPushConstants constants{};
                     constants.drawAddress = meshFrame.drawAddress;
                     constants.materialAddress = meshFrame.materialAddress;
-                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.vertexAddress = draw.vertexAddress;
                     constants.sceneAddress = meshFrame.sceneAddress;
                     constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
                     constants.viewFlags = 0x100u | tileIndex; // the shadow vertex shader takes the atlas matrix of this tile
@@ -2225,7 +2250,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             MeshPushConstants constants{};
             constants.drawAddress = meshFrame.drawAddress;
             constants.materialAddress = meshFrame.materialAddress;
-            constants.vertexAddress = draw.mesh->vertexAddress;
+            constants.vertexAddress = draw.vertexAddress;
             constants.drawIndex = index;
             vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
             vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
@@ -2326,7 +2351,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     MeshPushConstants constants{};
                     constants.drawAddress = frameData.drawAddress;
                     constants.materialAddress = frameData.materialAddress;
-                    constants.vertexAddress = draw.mesh->vertexAddress;
+                    constants.vertexAddress = draw.vertexAddress;
                     constants.sceneAddress = frameData.sceneAddress;
                     constants.lightAddress = frameData.sceneAddress + sizeof(SceneGpu);
                     constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
@@ -2521,7 +2546,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     for (const RgPassPlan &passPlan : plan.passes) {
         pending = &passPlan.barriers;
         const RgPass id = passPlan.pass;
-        if (iblRuns && id == iblPass) {
+        if (skins && id == skinPass) {
+            recordSkin();
+        } else if (iblRuns && id == iblPass) {
             recordIbl();
         } else if (shadows && id == shadowPass) {
             recordShadow();
@@ -2587,6 +2614,29 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
         }
     }
 
+    uint32_t skinJoints = 0;
+    if (!data.skin.empty()) {
+        if (data.skin.size() != data.vertices.size()) {
+            fail(error, std::format("cannot create mesh '{}': {} skin entries for {} vertices", name, data.skin.size(), data.vertices.size()));
+            return {};
+        }
+        if (!impl_->skinning.created()) {
+            fail(error, std::format("cannot create mesh '{}': the renderer has no skinning pass", name));
+            return {};
+        }
+        for (const MeshSkinVertex &s : data.skin) {
+            for (int k = 0; k < 4; ++k) {
+                if (s.joints[k] >= MAX_SKIN_JOINTS || !(s.weights[k] >= 0.0f) || !std::isfinite(s.weights[k])) {
+                    fail(error, std::format("cannot create mesh '{}': a skin entry has joint {} (limit {}) or a negative or non-finite weight", name,
+                                            s.joints[k], MAX_SKIN_JOINTS));
+                    return {};
+                }
+                if (s.weights[k] > 0.0f) {
+                    skinJoints = std::max<uint32_t>(skinJoints, s.joints[k] + 1u);
+                }
+            }
+        }
+    }
     GpuDevice &device = *impl_->device;
     const uint64_t vertexBytes = data.vertices.size() * sizeof(MeshVertex);
     const uint64_t indexBytes = data.indices.size() * sizeof(uint32_t);
@@ -2604,21 +2654,37 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
     MeshEntry entry;
     entry.name = name;
     entry.indexCount = static_cast<uint32_t>(data.indices.size());
+    entry.vertexCount = static_cast<uint32_t>(data.vertices.size());
+    entry.skinJoints = skinJoints;
     std::string message;
     entry.vertices = device.createBuffer(vertexDesc, &message);
     if (!entry.vertices.isNull()) {
         entry.indices = device.createBuffer(indexDesc, &message);
     }
-    if (entry.indices.isNull() || !device.uploadToBuffer(entry.vertices, 0, data.vertices.data(), vertexBytes, &message) ||
+    bool skinOk = true;
+    if (!data.skin.empty() && !entry.indices.isNull()) {
+        GpuBufferDesc skinDesc;
+        skinDesc.size = data.skin.size() * sizeof(MeshSkinVertex);
+        skinDesc.usage = GpuBufferUsage::DeviceAddress | GpuBufferUsage::TransferDst;
+        skinDesc.tag = GpuMemoryTag::Geometry;
+        skinDesc.name = "mesh." + name + ".skin";
+        entry.skin = device.createBuffer(skinDesc, &message);
+        skinOk = !entry.skin.isNull() && device.uploadToBuffer(entry.skin, 0, data.skin.data(), skinDesc.size, &message);
+    }
+    if (entry.indices.isNull() || !skinOk || !device.uploadToBuffer(entry.vertices, 0, data.vertices.data(), vertexBytes, &message) ||
         !device.uploadToBuffer(entry.indices, 0, data.indices.data(), indexBytes, &message)) {
         device.destroyBuffer(entry.vertices); // nothing has been drawn with them
         device.destroyBuffer(entry.indices);
+        device.destroyBuffer(entry.skin);
         fail(error, std::format("cannot create mesh '{}': {}", name, message));
         return {};
     }
     entry.vertexAddress = device.bufferAddress(entry.vertices);
-    STOK_LOG_INFO(Render, "mesh '{}': {} vertices, {} triangles, {} bytes", name, data.vertices.size(), data.indices.size() / 3,
-                  vertexBytes + indexBytes);
+    if (!entry.skin.isNull()) {
+        entry.skinAddress = device.bufferAddress(entry.skin);
+    }
+    STOK_LOG_INFO(Render, "mesh '{}': {} vertices, {} triangles, {} bytes{}", name, data.vertices.size(), data.indices.size() / 3,
+                  vertexBytes + indexBytes + data.skin.size() * sizeof(MeshSkinVertex), data.skin.empty() ? "" : ", skinned");
     return impl_->meshes.create(std::move(entry));
 }
 
@@ -2630,6 +2696,7 @@ bool Renderer::destroyMesh(MeshHandle mesh) {
     }
     impl_->device->retireBuffer(entry->vertices); // frames in flight may still draw it
     impl_->device->retireBuffer(entry->indices);
+    impl_->device->retireBuffer(entry->skin); // (a null handle is harmless)
     return impl_->meshes.destroy(mesh);
 }
 
@@ -2783,6 +2850,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     atlasPlan.tiles.clear();
     GpuDevice::Impl &gpu = gpuInternal(*device);
     FrameData &frame = frameData[gpu.currentSlot];
+    skinning.begin(gpu.currentSlot);
     if (frame.overdrawPending) { // the frame that used this slot is finished (beginFrame waited for it)
         {
             std::lock_guard lock(gpu.resourceMutex);
@@ -2843,6 +2911,18 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             return false;
         }
         return !((draw.flags & DRAW_HIDDEN_FROM_OWNER) != 0 && ownedByView(draw));
+    };
+
+    // Task 7.8c: a draw with a palette is deformed by the skinning pass; this registers it and returns where its copy starts (-1 = static draw)
+    const auto skinFor = [&](const MeshDraw &draw, const MeshEntry *mesh) -> int64_t {
+        if (draw.skinMatrices == nullptr) {
+            return -1;
+        }
+        STOK_VERIFY(mesh->skinAddress != 0, "MeshDraw has skin matrices but the mesh '{}' was created without a skin stream", mesh->name);
+        STOK_VERIFY(draw.skinJointCount >= mesh->skinJoints && draw.skinJointCount <= MAX_SKIN_JOINTS,
+                    "MeshDraw has {} skin matrices; the mesh '{}' needs {} and the limit is {}", draw.skinJointCount, mesh->name, mesh->skinJoints,
+                    MAX_SKIN_JOINTS);
+        return skinning.add(mesh, mesh->vertexAddress, mesh->skinAddress, mesh->vertexCount, draw.skinMatrices, draw.skinJointCount);
     };
 
     size_t wanted = 0;
@@ -2935,6 +3015,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             entry.indexCount = drawCount;
             entry.firstIndex = draw.firstIndex;
             entry.vertexOffset = draw.vertexOffset;
+            entry.vertexAddress = mesh->vertexAddress;
+            entry.skinFirstVertex = skinFor(draw, mesh);
             {
                 std::lock_guard lock(gpu.resourceMutex);
                 entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
@@ -2983,6 +3065,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         entry.indexCount = drawCount;
         entry.firstIndex = draw.firstIndex;
         entry.vertexOffset = draw.vertexOffset;
+        entry.vertexAddress = mesh->vertexAddress;
+        entry.skinFirstVertex = skinFor(draw, mesh);
         {
             std::lock_guard lock(gpu.resourceMutex);
             entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
@@ -3067,6 +3151,16 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         records[shadowDrawBase + i] = record;
     }
     flush(frame.drawBuffer, (prepared.size() + casterSources.size()) * sizeof(DrawGpu));
+
+    if (const uint64_t skinnedBase = skinning.finish(gpu.currentSlot); skinnedBase != 0) {
+        for (std::vector<PreparedDraw> *list : {&prepared, &shadowCasters}) {
+            for (PreparedDraw &entry : *list) {
+                if (entry.skinFirstVertex >= 0) {
+                    entry.vertexAddress = skinnedBase + static_cast<uint64_t>(entry.skinFirstVertex) * Skinning::VERTEX_BYTES;
+                }
+            }
+        }
+    }
 
     if (lit) {
         litThisFrame = true;
@@ -3470,6 +3564,10 @@ void Renderer::reportStats(FrameStats &stats) const {
     }
     stats.setCounter("render.materialBufferBytes", materialBytes);
     stats.setCounter("render.drawBufferBytes", drawBytes);
+    stats.setCounter("render.skin.instances", impl_->skinning.instances()); // Task 7.8c: deformed mesh copies this frame
+    stats.setCounter("render.skin.vertices", impl_->skinning.vertices());
+    stats.setCounter("render.skin.joints", impl_->skinning.joints());
+    stats.setCounter("render.skin.bytes", static_cast<int64_t>(impl_->skinning.bytes()));
     stats.setCounter("render.sceneBufferBytes", sceneBytes);
     stats.setCounter("render.lights.shaded", impl_->lightsShaded);
     stats.setCounter("render.lights.dropped", impl_->lightsDropped);

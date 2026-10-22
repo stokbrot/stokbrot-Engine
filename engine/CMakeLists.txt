@@ -63,6 +63,7 @@ add_library(stok_engine STATIC
     src/render/camera.cpp
     src/render/environment.cpp
     src/render/post.cpp
+    src/render/skinning.cpp
     src/render/hdr_image.cpp
     src/render/render_graph.cpp
     src/render/renderer.cpp

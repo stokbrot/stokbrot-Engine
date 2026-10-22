@@ -673,7 +673,8 @@ a second one does it again; the files are byte-identical and the screenshot matc
 
 - `Skeleton` (names, parents with parent < child, bind pose, inverse bind; `skinMatrices(local)` = model * inverseBind), `AnimationClip` (per-joint TRS key tracks, `sample`, events via `eventsBetween`), `blendPoses`, `applyLayer` (Override / Additive, `AnimationMask::subtree`).
 - `Animator`: layers of state machines over parameters (Float/Bool/Trigger), crossfades (a new transition during a fade freezes the blended pose), exit times, events across loop wraps. `update(dt)` rejects dt <= 0 or > 1. Log category `anim`, Tracy zone `Animator::update`, stats `anim.updates/clipSamples/jointsEvaluated/events/transitions`.
-- glTF cooking (7.8b) is described with the model payload above. Not yet: GPU skinning (7.8c).
+- glTF cooking (7.8b) is described with the model payload above.
+- GPU skinning (7.8c, decision 055, `render/skinning.*`, `shaders/skin.slang`): `MeshData::skin` makes a mesh skinnable; `MeshDraw::skinMatrices` + `skinJointCount` (<= 256) deform it in the graph pass `skin` (compute, before ibl) into a per-frame vertex copy that every later pass pulls from. Draws sharing mesh and palette pointer share the copy. Stats `render.skin.instances/vertices/joints/bytes`; test scene `skinned` with golden `skinned_320x180.png`.
 
 ## The editor (`editor/`, Tasks 6.1 to 6.8, decisions 040, 041 and 042)
 
