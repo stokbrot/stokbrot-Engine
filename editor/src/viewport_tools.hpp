@@ -1,0 +1,60 @@
+#pragma once
+
+#include "gizmo.hpp"
+#include "scene_editing.hpp"
+
+#include <glm/glm.hpp>
+
+#include <optional>
+
+namespace stok {
+class FrameStats;
+}
+
+namespace stok::editor {
+
+// What happens in the Viewport panel besides the picture (Task 6.5): the Move / Rotate / Scale toolbar and the transform gizmo of the selected
+// entity (drawn with ImGui over the picture, dragged through SceneEditing so a drag is one undo step), and the click that asks for a pick.
+// A pick is answered by the renderer's entity id view: `main` renders the scene as ids, reads the pixel and selects the entity (the request is
+// served at the start of the next frame, so the picture the user clicked on is the one that is read).
+//
+//   tools.setView(viewProjection, cameraPosition, targetSize);   // before the frame is built
+//   shell.setPanelContent("Viewport", [&] { tools.draw(); });    // inside the panel's ImGui window
+//   if (auto pixel = tools.takePickRequest()) ... select the entity under *pixel
+class ViewportTools {
+  public:
+    explicit ViewportTools(SceneEditing &editing) : editing_(editing) {}
+
+    // The camera of this frame: world -> clip of the whole render target (cameraViewProjectionInRect), where the camera is, and the target size.
+    void setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition, const glm::vec2 &targetSize);
+    // Runs inside the Viewport panel's ImGui window, every frame.
+    void draw();
+    // The pixel of a click that was not on a gizmo and not a drag; empty if there was none since the last call.
+    std::optional<glm::ivec2> takePickRequest();
+    // The result of a pick: selects the entity (entt::null clears the selection).
+    void pickResolved(Entity entity);
+
+    Gizmo &gizmo() { return gizmo_; }
+    // True while a handle is dragged or the pointer is over one (the editor camera and the click-to-select leave the pointer alone).
+    bool busy() const { return gizmo_.dragging(); }
+
+    // editor.gizmo.drags, editor.pick.requests, editor.pick.hits, editor.selection (registry index + 1 of the selected entity, 0 = none)
+    void publishStats(FrameStats &stats) const;
+
+  private:
+    bool currentTarget(GizmoTarget *out) const;
+    void apply(const GizmoTarget &moved);
+
+    SceneEditing &editing_;
+    Gizmo gizmo_;
+    GizmoView view_;
+    bool viewSet_ = false;
+    int hoveredAxis_ = -1;
+    std::optional<glm::vec2> pendingClick_;
+    std::optional<glm::ivec2> pickRequest_;
+    int64_t drags_ = 0;
+    int64_t pickRequests_ = 0;
+    int64_t pickHits_ = 0;
+};
+
+} // namespace stok::editor

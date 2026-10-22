@@ -142,6 +142,7 @@ struct MeshDraw {
     float previousModel[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
     uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
+    uint32_t pickId = 0;                // Task 6.5: what DebugView::EntityId draws this mesh as (24 bits; 0 = nothing, the colour of the background)
 };
 
 // How a texture is read. All of them repeat outside 0..1.
@@ -173,7 +174,7 @@ struct QuadDraw {
 // front of the camera (white near). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
 // value (no exposure, no post chain, no sky) and keep every other lit view setting.
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
 // overdraw, light_count, wireframe, lighting_only, ibl_only, depth
@@ -296,6 +297,9 @@ struct RenderView {
     // Task 4.3a: the camera, the mesh draws and the lights (formerly viewProjection and meshes).
     RenderList list;
     DebugView debugView = DebugView::None;
+    // Task 6.5: draw into the target (and capture it) without taking a swapchain image or presenting, whatever the window does: picking renders
+    // DebugView::EntityId this way, so the id colours are never shown.
+    bool offscreen = false;
     ShadowSettings shadow; // Task 5.5
     EnvironmentSettings environment; // Task 5.7
     PostSettings post;               // Task 5.8

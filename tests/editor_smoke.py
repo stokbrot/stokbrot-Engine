@@ -193,5 +193,48 @@ with tempfile.TemporaryDirectory() as tmp:
     result = compare(inspector_shot, GOLDEN_DIR / "editor_inspector_1280x720.png", "--diff", tmp / "inspector_diff.png")
     check("the selected cube's inspector matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
 
+    # Task 6.5: picking. A click on the cube in the viewport (a known screen position) selects it through the entity id view, a click on the sky
+    # selects nothing, and the gizmo of the selected cube is drawn over the picture
+    pick_click = tmp / "pick.json"
+    pick_click.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    pick_shot = tmp / "pick.png"
+    picked = run(*common, "--project", str(cube_file), "--frames", "10", "--input-script", str(pick_click), "--screenshot", str(pick_shot))
+    c = counters(stats)
+    check("the pick run exits 0", picked.returncode == EXIT_OK, picked.stdout + picked.stderr)
+    check("the click on the cube asked for a pick and hit an entity", c.get("editor.pick.requests") == 1 and c.get("editor.pick.hits") == 1, str(c))
+    check("the pick selected the cube (the third entity made)", c.get("editor.selection", 0) > 0)
+    check("the pick run has zero validation messages", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0)
+    result = compare(pick_shot, GOLDEN_DIR / "editor_gizmo_1280x720.png", "--diff", tmp / "pick_diff.png")
+    check("the selected cube's gizmo matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+    # dragging the red handle of the selected cube to the right moves it along X: one gizmo drag, one undo step
+    drag = tmp / "drag.json"
+    drag.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 8, "type": "mouse_move", "dx": 0, "dy": 0, "x": 680, "y": 296},
+        {"frame": 9, "type": "mouse_down", "button": "Left"},
+        {"frame": 10, "type": "mouse_move", "dx": 0, "dy": 0, "x": 710, "y": 296},
+        {"frame": 11, "type": "mouse_move", "dx": 0, "dy": 0, "x": 740, "y": 296},
+        {"frame": 12, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    dragged = run(*common, "--project", str(cube_file), "--frames", "16", "--input-script", str(drag))
+    c = counters(stats)
+    check("the gizmo drag exits 0 with zero validation messages", dragged.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, dragged.stdout + dragged.stderr)
+    check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
+    check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+
+    sky_click = tmp / "sky.json"
+    sky_click.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 900, "y": 120},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    skied = run(*common, "--project", str(cube_file), "--frames", "10", "--input-script", str(sky_click))
+    c = counters(stats)
+    check("the click on the sky picks nothing", skied.returncode == EXIT_OK and c.get("editor.pick.requests") == 1 and c.get("editor.pick.hits") == 0 and c.get("editor.selection") == 0, str(c))
+
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

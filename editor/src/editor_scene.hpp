@@ -2,6 +2,7 @@
 
 #include "scene_editing.hpp"
 #include "scene_panels.hpp"
+#include "viewport_tools.hpp"
 
 #include "stok/asset/asset_manager.hpp"
 #include "stok/render/camera.hpp"
@@ -48,6 +49,9 @@ class EditorScene {
     // Task 6.3: what the panels do to the world (selection, field edits, entities) and the panels' contents
     SceneEditing &editing() { return editing_; }
     ScenePanels &panels() { return panels_; }
+    // Task 6.5: the gizmo, the toolbar and the click that asks for a pick
+    ViewportTools &tools() { return tools_; }
+    World &world() { return world_; }
 
     // scene.* of the world, asset.* of the manager and runtime.* of the extraction
     void publishStats(FrameStats &stats) const;
@@ -58,6 +62,7 @@ class EditorScene {
     TypeRegistry types_;
     SceneEditing editing_{world_, types_};
     ScenePanels panels_{editing_};
+    ViewportTools tools_{editing_};
     AssetManager assets_;
     SceneRuntime runtime_;
     std::optional<Camera> sceneCamera_;

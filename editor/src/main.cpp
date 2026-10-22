@@ -239,6 +239,7 @@ int main(int argc, char **argv) {
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
+        shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr); // the panels hold the scene: let go before it is destroyed
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
@@ -252,6 +253,7 @@ int main(int argc, char **argv) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
         }
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
+        shell.setPanelContent("Viewport", [&] { scene->tools().draw(); });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
         const std::optional<stok::Camera> &pose = scene->sceneCamera();
@@ -294,6 +296,7 @@ int main(int argc, char **argv) {
             return;
         }
         shell.setEditMenu(nullptr);
+        shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr);
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
@@ -466,6 +469,7 @@ int main(int argc, char **argv) {
             view.list.camera.position[0] = eye.x;
             view.list.camera.position[1] = eye.y;
             view.list.camera.position[2] = eye.z;
+            scene->tools().setView(viewProjection, eye, glm::vec2(targetWidth, targetHeight));
             if (view.list.lights.empty()) {
                 view.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
             }
@@ -480,6 +484,30 @@ int main(int argc, char **argv) {
             view.post.deltaSeconds = view.deltaSeconds;
         } else {
             view.list = {};
+        }
+        if (scene) {
+            if (const std::optional<glm::ivec2> request = scene->tools().takePickRequest()) {
+                // Task 6.5: the click of the last frame: draw the scene as entity ids (never shown) and read the pixel that was clicked
+                stok::RenderView pickView = view;
+                pickView.debugView = stok::DebugView::EntityId;
+                pickView.offscreen = true;
+                pickView.ui = nullptr;
+                pickView.uiInput = nullptr;
+                pickView.post.enabled = false;
+                const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+                std::memcpy(pickView.clearColor, black, sizeof(black));
+                renderer->renderFrame(pickView, true);
+                stok::ImageRgba8 picture;
+                std::string error;
+                stok::Entity hit = entt::null;
+                if (!renderer->readLastCapture(&picture, &error)) {
+                    STOK_LOG_ERROR(Editor, "cannot read the pick picture: {}", error);
+                } else if (request->x >= 0 && request->y >= 0 && static_cast<uint32_t>(request->x) < picture.width && static_cast<uint32_t>(request->y) < picture.height) {
+                    const uint8_t *pixel = picture.pixel(static_cast<uint32_t>(request->x), static_cast<uint32_t>(request->y));
+                    hit = stok::entityFromPickId(scene->world(), static_cast<uint32_t>(pixel[0]) | (static_cast<uint32_t>(pixel[1]) << 8) | (static_cast<uint32_t>(pixel[2]) << 16));
+                }
+                scene->tools().pickResolved(hit);
+            }
         }
         renderer->renderFrame(view, options.screenshot.has_value());
         saveLayout(false);

@@ -15,6 +15,15 @@ float4 fsMain(VsOut input) : SV_Target {
     if ((pc.viewFlags & 4u) != 0) {
         return float4(0.9, 0.95, 1.0, 1.0); // wireframe view (Task 5.10): the edges of every triangle
     }
+    if ((pc.viewFlags & 8u) != 0) {
+        // entity id view (Task 6.5): the id's three bytes as colour. The target is sRGB, so the value written is the decoded one and the
+        // 8-bit picture holds the id's bytes (Renderer::readLastCapture, the pick reads one pixel)
+        const uint3 bytes = uint3(draw.pickId & 255u, (draw.pickId >> 8) & 255u, (draw.pickId >> 16) & 255u);
+        const float3 encoded = float3(bytes) / 255.0;
+        const float3 low = encoded / 12.92;
+        const float3 high = pow((encoded + 0.055) / 1.055, 2.4);
+        return float4(select(encoded <= 0.04045, low, high), 1.0);
+    }
     if ((pc.viewFlags & 1u) != 0) {
         return float4(normalize(input.worldNormal) * 0.5 + 0.5, 1.0);
     }

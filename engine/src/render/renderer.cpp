@@ -76,7 +76,7 @@ constexpr uint32_t MATERIAL_FLAG_BLEND = 1u << 1;
 constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 2;
 
 // Task 5.10: the views that keep the unlit mesh shader; every other one runs the lit shader (and the shadow passes)
-static bool unlitDebugView(DebugView view) { return view == DebugView::Normals || view == DebugView::BaseColor || view == DebugView::Wireframe; }
+static bool unlitDebugView(DebugView view) { return view == DebugView::Normals || view == DebugView::BaseColor || view == DebugView::Wireframe || view == DebugView::EntityId; }
 // The views of the lit shader that show a raw value: no exposure, no post chain, no sky behind
 static bool rawDebugView(DebugView view) { return view != DebugView::None && view != DebugView::ShadowAtlas && !unlitDebugView(view); }
 // Bits 4..7 of the push constant viewFlags: the mode of the lit shader's debug view (pbr.slang DEBUG_*)
@@ -106,7 +106,8 @@ struct DrawGpu {
     float normalMatrix[12];
     uint32_t material; // index into the material buffer
     uint32_t flags;    // DRAW_GPU_FLAG_*
-    uint32_t padding[2];
+    uint32_t pickId;   // Task 6.5: DebugView::EntityId
+    uint32_t padding;
 };
 static_assert(sizeof(DrawGpu) == 320);
 constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
@@ -1794,7 +1795,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // With a window: take the swapchain image first (this also rebuilds the swapchain after a resize), and make the target
     // the size of the window. No image (minimized) means the frame is still drawn, but not shown.
     bool presenting = false;
-    if (device.hasSwapchain() && device.acquireSwapchainImage()) {
+    if (!view.offscreen && device.hasSwapchain() && device.acquireSwapchainImage()) {
         presenting = true;
         const GpuSwapchainInfo swapchain = device.swapchainInfo();
         if (swapchain.width != impl_->width || swapchain.height != impl_->height) {
@@ -2234,7 +2235,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
                     constants.drawIndex = drawIndex++;
                     constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
-                                          (view.debugView == DebugView::Wireframe ? 4u : 0u) | (litDebugMode(view.debugView) << 4) |
+                                          (view.debugView == DebugView::Wireframe ? 4u : 0u) | (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
                                           (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
                     vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
                     vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
@@ -2348,7 +2349,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     const auto recordUiPass = [&] {
         // built here, after the scene is recorded, so the overlay shows this frame's counters; the barrier into the colour layout is recorded
         // either way because the planner assumed the pass ran
-        const bool draw = impl_->prepareUi(view);
+        const bool draw = !view.offscreen && impl_->prepareUi(view); // an offscreen frame (picking) leaves the UI alone
         if (draw) {
             device.beginPass("ui");
         }
@@ -2923,6 +2924,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
         record.material = candidate.material;
         record.flags = draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u;
+        record.pickId = draw.pickId;
         records[prepared.size() - 1] = record;
     };
     for (const Candidate &candidate : candidates) {
@@ -3375,7 +3377,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
-                                        "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth"};
+                                        "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";

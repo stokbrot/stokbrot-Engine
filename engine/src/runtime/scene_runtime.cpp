@@ -15,6 +15,20 @@ STOK_DEFINE_LOG_CATEGORY(Runtime, "runtime")
 
 namespace stok {
 
+uint32_t pickIdOf(Entity entity) { return static_cast<uint32_t>(entt::entt_traits<Entity>::to_entity(entity)) + 1u; }
+
+Entity entityFromPickId(const World &world, uint32_t pickId) {
+    if (pickId == 0) {
+        return entt::null;
+    }
+    for (const Entity entity : world.registry().view<entt::entity>()) {
+        if (pickIdOf(entity) == pickId) {
+            return entity;
+        }
+    }
+    return entt::null;
+}
+
 namespace {
 
 // The runtime side of a MeshRenderer: the handle that keeps the model loaded. Lives in the registry next to the MeshRenderer.
@@ -99,6 +113,7 @@ void SceneRuntime::buildRenderList(double alpha) {
             copyMatrix(wt.previous * local, draw.previousModel);
             draw.flags = flags;
             draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
+            draw.pickId = pickIdOf(entity);
             draws_.push_back(draw);
         }
     }

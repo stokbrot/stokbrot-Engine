@@ -1,0 +1,201 @@
+#include "viewport_tools.hpp"
+
+#include "stok/core/frame_stats.hpp"
+#include "stok/core/profile.hpp"
+#include "stok/scene/components.hpp"
+#include "stok/scene/transform.hpp"
+
+#include <imgui.h>
+
+#include <algorithm>
+
+namespace stok::editor {
+
+namespace {
+
+constexpr float CLICK_SLOP = 4.0f; // pixels the pointer may move between press and release for it to still be a click
+
+ImU32 axisColor(int axis, bool highlighted) {
+    if (highlighted) {
+        return IM_COL32(255, 220, 60, 255);
+    }
+    return axis == 0 ? IM_COL32(230, 70, 70, 255) : axis == 1 ? IM_COL32(90, 210, 90, 255) : IM_COL32(80, 130, 240, 255);
+}
+
+} // namespace
+
+void ViewportTools::setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition, const glm::vec2 &targetSize) {
+    view_.viewProjection = viewProjection;
+    view_.cameraPosition = cameraPosition;
+    view_.targetSize = targetSize;
+    viewSet_ = true;
+}
+
+bool ViewportTools::currentTarget(GizmoTarget *out) const {
+    const Entity entity = editing_.selected();
+    if (entity == entt::null) {
+        return false;
+    }
+    const entt::registry &registry = editing_.world().registry();
+    const Transform *local = registry.try_get<Transform>(entity);
+    const WorldTransform *world = registry.try_get<WorldTransform>(entity);
+    if (!local || !world || !world->computed) {
+        return false;
+    }
+    const Transform decomposed = fromMatrix(world->world);
+    out->position = glm::vec3(world->world[3]);
+    out->rotation = glm::normalize(decomposed.rotation);
+    out->scale = local->scale;
+    return true;
+}
+
+void ViewportTools::apply(const GizmoTarget &moved) {
+    const Entity entity = editing_.selected();
+    const World &world = editing_.world();
+    glm::mat4 parentWorld(1.0f);
+    if (const Entity parent = parentOf(world, entity); parent != entt::null) {
+        if (const WorldTransform *wt = world.registry().try_get<WorldTransform>(parent)) {
+            parentWorld = wt->world;
+        }
+    }
+    std::string error;
+    switch (gizmo_.mode) {
+    case GizmoMode::Translate:
+        editing_.setField(entity, "Transform", "position", glm::vec3(glm::inverse(parentWorld) * glm::vec4(moved.position, 1.0f)), &error);
+        break;
+    case GizmoMode::Rotate:
+        editing_.setField(entity, "Transform", "rotation", glm::normalize(glm::inverse(glm::normalize(fromMatrix(parentWorld).rotation)) * moved.rotation), &error);
+        break;
+    case GizmoMode::Scale:
+        editing_.setField(entity, "Transform", "scale", moved.scale, &error);
+        break;
+    }
+}
+
+void ViewportTools::draw() {
+    STOK_PROFILE_ZONE("viewport tools");
+    ImGuiIO &io = ImGui::GetIO();
+    const bool windowHovered = ImGui::IsWindowHovered();
+
+    // the toolbar
+    bool toolbarHovered = false;
+    const ImVec2 origin = ImGui::GetCursorScreenPos(); // the panel has no padding: this is the picture's top left corner
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + 8.0f, origin.y + 8.0f));
+    const struct {
+        const char *label;
+        GizmoMode mode;
+    } modes[] = {{"Move (W)", GizmoMode::Translate}, {"Rotate (E)", GizmoMode::Rotate}, {"Scale (R)", GizmoMode::Scale}};
+    for (const auto &entry : modes) {
+        const bool active = gizmo_.mode == entry.mode;
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        }
+        if (ImGui::SmallButton(entry.label) && !gizmo_.dragging()) {
+            gizmo_.mode = entry.mode;
+        }
+        if (active) {
+            ImGui::PopStyleColor();
+        }
+        toolbarHovered |= ImGui::IsItemHovered();
+        ImGui::SameLine();
+    }
+    ImGui::NewLine();
+
+    const bool flying = io.MouseDown[1] || io.MouseDown[2] || io.KeyAlt;
+    if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
+        if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
+            gizmo_.mode = GizmoMode::Translate;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_E, false)) {
+            gizmo_.mode = GizmoMode::Rotate;
+        } else if (ImGui::IsKeyPressed(ImGuiKey_R, false)) {
+            gizmo_.mode = GizmoMode::Scale;
+        }
+    }
+
+    GizmoTarget target;
+    const bool haveTarget = viewSet_ && currentTarget(&target);
+    const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
+
+    // the drag in progress
+    if (gizmo_.dragging()) {
+        if (io.MouseDown[0] && haveTarget) {
+            if (const std::optional<GizmoTarget> moved = gizmo_.drag(view_, mouse)) {
+                apply(*moved);
+            }
+        } else {
+            gizmo_.end();
+            editing_.endGesture();
+        }
+    }
+
+    hoveredAxis_ = -1;
+    if (haveTarget && !gizmo_.dragging() && windowHovered && !toolbarHovered && !flying) {
+        hoveredAxis_ = gizmo_.hover(view_, target, mouse);
+    }
+
+    // a press: grabs a handle, or may turn out to be a click on the picture
+    if (windowHovered && !toolbarHovered && !flying && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (hoveredAxis_ >= 0 && gizmo_.begin(view_, target, mouse)) {
+            ++drags_;
+        } else {
+            pendingClick_ = mouse;
+        }
+    }
+    if (pendingClick_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+        if (glm::length(mouse - *pendingClick_) <= CLICK_SLOP && windowHovered && !io.KeyAlt) {
+            pickRequest_ = glm::ivec2(static_cast<int>(mouse.x), static_cast<int>(mouse.y));
+            ++pickRequests_;
+        }
+        pendingClick_.reset();
+    }
+
+    // the handles
+    if (haveTarget) {
+        ImDrawList *list = ImGui::GetWindowDrawList();
+        for (int axis = 0; axis < 3; ++axis) {
+            const bool highlighted = gizmo_.dragging() ? gizmo_.activeAxis() == axis : hoveredAxis_ == axis;
+            if (gizmo_.dragging() && !highlighted) {
+                continue; // while one is dragged the others get out of the way
+            }
+            const ImU32 color = axisColor(axis, highlighted);
+            std::vector<ImVec2> points;
+            for (const glm::vec3 &point : gizmo_.handle(view_, target, axis)) {
+                if (const std::optional<glm::vec2> pixel = projectToPixel(view_, point)) {
+                    points.emplace_back(pixel->x, pixel->y);
+                }
+            }
+            if (points.size() < 2) {
+                continue;
+            }
+            list->AddPolyline(points.data(), static_cast<int>(points.size()), color, ImDrawFlags_None, highlighted ? 3.5f : 2.5f);
+            if (gizmo_.mode == GizmoMode::Translate) {
+                list->AddCircleFilled(points.back(), 5.0f, color);
+            } else if (gizmo_.mode == GizmoMode::Scale) {
+                list->AddRectFilled(ImVec2(points.back().x - 4.0f, points.back().y - 4.0f), ImVec2(points.back().x + 4.0f, points.back().y + 4.0f), color);
+            }
+        }
+    }
+}
+
+std::optional<glm::ivec2> ViewportTools::takePickRequest() {
+    const std::optional<glm::ivec2> request = pickRequest_;
+    pickRequest_.reset();
+    return request;
+}
+
+void ViewportTools::pickResolved(Entity entity) {
+    if (entity != entt::null) {
+        ++pickHits_;
+    }
+    editing_.select(entity);
+}
+
+void ViewportTools::publishStats(FrameStats &stats) const {
+    stats.setCounter("editor.gizmo.drags", drags_);
+    stats.setCounter("editor.pick.requests", pickRequests_);
+    stats.setCounter("editor.pick.hits", pickHits_);
+    const Entity selected = editing_.selected();
+    stats.setCounter("editor.selection", selected == entt::null ? 0 : static_cast<int64_t>(entt::entt_traits<Entity>::to_entity(selected)) + 1);
+}
+
+} // namespace stok::editor

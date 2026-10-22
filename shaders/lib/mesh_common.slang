@@ -19,7 +19,7 @@ struct DrawGpu {
     float4 normalMatrix2;
     uint material;             // index into the material buffer
     uint flags;                // bit 0: axis colours (test aid)
-    uint pad0;
+    uint pickId;               // Task 6.5: DebugView::EntityId
     uint pad1;
 };
 

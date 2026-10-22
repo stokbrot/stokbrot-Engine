@@ -61,6 +61,9 @@ void EditorShell::drawViewportPanel(Panel &panel) {
         const ImVec2 size = ImGui::GetContentRegionAvail();
         viewportRect_ = {origin.x, origin.y, size.x, size.y};
         viewportHovered_ = ImGui::IsWindowHovered();
+        if (panel.content) {
+            panel.content(); // the toolbar and the gizmo (Task 6.5)
+        }
     }
     ImGui::End();
 }

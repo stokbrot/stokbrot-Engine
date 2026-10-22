@@ -54,6 +54,7 @@ void EditorScene::publishStats(FrameStats &stats) const {
     assets_.publishStats(stats);
     runtime_.publishStats(stats);
     editing_.publishStats(stats);
+    tools_.publishStats(stats);
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
 }
 

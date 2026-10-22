@@ -26,6 +26,11 @@ namespace stok {
 
 class FrameStats;
 
+// Task 6.5: what MeshDraw::pickId holds for the draws of an entity (its registry index + 1, so 0 stays "nothing"; the renderer's id view keeps
+// 24 bits) and the way back: the live entity with that id, entt::null if there is none.
+STOK_API uint32_t pickIdOf(Entity entity);
+STOK_API Entity entityFromPickId(const World &world, uint32_t pickId);
+
 struct SceneRuntimeStats {
     int64_t draws = 0;     // in the latest list
     int64_t lights = 0;
