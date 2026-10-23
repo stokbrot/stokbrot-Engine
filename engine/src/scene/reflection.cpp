@@ -38,6 +38,16 @@ const FieldInfo *ComponentInfo::findField(std::string_view fieldName) const {
 TypeRegistry::TypeRegistry() = default;
 TypeRegistry::~TypeRegistry() = default;
 
+bool TypeRegistry::removeComponent(std::string_view name) {
+    for (auto it = components_.begin(); it != components_.end(); ++it) {
+        if ((*it)->name == name) {
+            components_.erase(it);
+            return true;
+        }
+    }
+    return false;
+}
+
 ComponentInfo *TypeRegistry::addComponent(std::string_view name) {
     if (name.empty()) {
         addError("a component needs a name");

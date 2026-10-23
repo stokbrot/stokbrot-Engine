@@ -11,3 +11,8 @@ target_link_libraries(fps_game PRIVATE fps_game_components stok::engine)
 stok_target_defaults(fps_game)
 # a module is a DLL on Windows but CMake files MODULE targets under the library directory: put it next to the executables
 set_target_properties(fps_game PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+# Hot reload (Task 8.3): the host loads a copy of the DLL. /PDBALTPATH:%_PDB% records only the .pdb's file name in the DLL, so a debugger looks
+# next to the loaded copy (where the host also copies the .pdb) and never locks the build's .pdb, which the linker needs to overwrite.
+if(MSVC)
+    target_link_options(fps_game PRIVATE /PDBALTPATH:%_PDB%)
+endif()

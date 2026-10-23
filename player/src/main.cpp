@@ -170,7 +170,8 @@ int main(int argc, char **argv) {
     stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
     std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
-    std::unique_ptr<stok::GameModule> gameModule;   // the project's game module (Task 8.2); null without one or when it was refused
+    std::optional<stok::GameModuleHost> gameHost;   // the project's game module (Tasks 8.2, 8.3); empty without one or when it was refused
+    bool gameHotReload = false;                     // game.hot_reload
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -221,8 +222,11 @@ int main(int argc, char **argv) {
         if (typeRegistry) {
             typeRegistry->publishStats(stats);
         }
-        if (gameModule) {
-            gameModule->publishStats(stats);
+        if (gameHost) {
+            gameHost->publishStats(stats);
+            if (gameHost->module()) {
+                gameHost->module()->publishStats(stats);
+            }
         }
         stok::publishGameModuleStats(stats);
         if (useGpu) {
@@ -316,6 +320,7 @@ int main(int argc, char **argv) {
     stok::registerGpuCVars(cvars);
     stok::registerRenderCVars(cvars);
     stok::registerAssetCVars(cvars);
+    stok::registerGameCVars(cvars);
     registerFlyCameraCVars(cvars);
     {
         std::string error;
@@ -351,15 +356,13 @@ int main(int argc, char **argv) {
         const fs::path moduleFile = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
         if (!moduleFile.empty()) {
             std::string moduleError;
-            gameModule = stok::GameModule::open(moduleFile, &moduleError);
-            if (gameModule) {
-                typeRegistry.emplace();
-                stok::registerBuiltinComponents(*typeRegistry);
-                if (!gameModule->registerTypes(*typeRegistry, &moduleError) || !gameModule->registerSystems(world, &moduleError)) {
-                    STOK_LOG_ERROR(Player, "game module: {}", moduleError);
-                }
-                std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n", gameModule->name().c_str(),
-                            gameModule->componentCount(), gameModule->systemCount());
+            typeRegistry.emplace();
+            stok::registerBuiltinComponents(*typeRegistry);
+            // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
+            gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");
+            if (gameHost->load(*typeRegistry, world, &moduleError)) {
+                std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n", gameHost->module()->name().c_str(),
+                            gameHost->module()->componentCount(), gameHost->module()->systemCount());
             }
         }
     }
@@ -773,7 +776,13 @@ int main(int argc, char **argv) {
         });
     }
     const int64_t exitAfterReloads = std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
+    gameHotReload = std::get<bool>(cvars.info("game.hot_reload")->value) && gameHost && gameHost->module();
+    const int64_t exitAfterModuleReloads = std::get<int64_t>(cvars.info("game.exit_after_reloads")->value);
+    int64_t moduleReloadAttempts = 0;
     const auto reloadsDone = [&] {
+        if (exitAfterModuleReloads > 0 && moduleReloadAttempts >= exitAfterModuleReloads) {
+            return true;
+        }
         if (exitAfterReloads == 0 || !assets) {
             return false;
         }
@@ -811,6 +820,11 @@ int main(int argc, char **argv) {
             }
         }
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
+        if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
+            std::string reloadError;
+            gameHost->reload(*typeRegistry, world, &reloadError);
+            ++moduleReloadAttempts;
+        }
         {
             STOK_PROFILE_ZONE("frame");
             for (int tick = 0; tick < step.ticks; ++tick) {

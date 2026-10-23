@@ -75,6 +75,7 @@ struct STOK_API ComponentInfo {
     std::function<void(entt::registry &, Entity)> remove;
     std::function<void *(entt::registry &, Entity)> get;  // null if the entity has none (a tag gives a non-null dummy when present)
     std::function<const void *(const entt::registry &, Entity)> getConst;
+    std::function<void(entt::registry &)> dropStorage; // discards the component's pool (every instance); module hot reload, Task 8.3
 };
 
 class TypeRegistry;
@@ -205,6 +206,9 @@ class STOK_API TypeRegistry {
 
     const ComponentInfo *find(std::string_view name) const;
     std::vector<const ComponentInfo *> components() const; // in registration order
+    // Forgets a component (module hot reload, Task 8.3): the name can be registered again. False if unknown. Pointers to its ComponentInfo
+    // become invalid. The caller has dropped the component's pool from every registry first (ComponentInfo::dropStorage).
+    bool removeComponent(std::string_view name);
 
     // Value of a field of a live entity's component. nullopt and a message if the entity is dead, lacks the component, or a name is unknown.
     std::optional<FieldValue> getField(const entt::registry &registry, Entity entity, std::string_view component, std::string_view field,
@@ -243,6 +247,7 @@ ComponentBuilder<T> TypeRegistry::registerComponent(std::string_view name) {
         info->has = [](const entt::registry &r, Entity e) { return r.all_of<T>(e); };
         info->add = [](entt::registry &r, Entity e) { r.emplace_or_replace<T>(e); };
         info->remove = [](entt::registry &r, Entity e) { r.remove<T>(e); };
+        info->dropStorage = [](entt::registry &r) { r.reset(entt::type_hash<T>::value()); };
         if constexpr (std::is_empty_v<T>) {
             static const char dummy = 0; // a tag has no storage to point to
             info->get = [](entt::registry &r, Entity e) -> void * { return r.all_of<T>(e) ? const_cast<char *>(&dummy) : nullptr; };

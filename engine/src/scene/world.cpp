@@ -87,6 +87,19 @@ bool World::addSystem(Stage stage, std::string_view name, SystemFunction functio
     return true;
 }
 
+bool World::removeSystem(Stage stage, std::string_view name) {
+    STOK_VERIFY(!running_, "removeSystem('{}') while the world is running a stage", name);
+    std::vector<System> &list = systems_[static_cast<size_t>(stage)];
+    for (auto it = list.begin(); it != list.end(); ++it) {
+        if (it->name == name) {
+            list.erase(it);
+            --stats_.stageSystems[static_cast<size_t>(stage)];
+            return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::string> World::systemNames(Stage stage) const {
     std::vector<std::string> names;
     for (const System &system : systems_[static_cast<size_t>(stage)]) {

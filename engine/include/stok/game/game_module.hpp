@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stok/core/cvar.hpp"
 #include "stok/core/export.hpp"
 #include "stok/core/project.hpp"
 #include "stok/platform/dynamic_library.hpp"
@@ -129,8 +130,14 @@ class STOK_API GameModule {
     const std::vector<std::pair<Stage, std::string>> &systems() const { return systems_; }
 
     // Calls onShutdown once. Destroying a GameModule never unloads the library (systems and component functions in the World still point into
-    // it): it stays in the process until exit. Hot reload (Task 8.3) removes those first and then calls unload().
+    // it): it stays in the process until exit. Hot reload (GameModuleHost, Task 8.3) calls teardown() first.
     void shutdown();
+
+    // Hot reload (Task 8.3): removes everything this module put into `world` and `types` (its systems; its components' pools in the world's
+    // registry, so every instance, and their reflection entries), calls onShutdown and unloads the library. After this the object is empty.
+    // The caller has stored what it wants to keep (component values) and must not hold pointers into the module (ComponentInfo, functions).
+    void teardown(World &world, TypeRegistry &types);
+    const std::vector<std::string> &componentNames() const { return componentNames_; }
 
     void publishStats(FrameStats &out) const; // game.module.loaded, .components, .systems
 
@@ -141,6 +148,7 @@ class STOK_API GameModule {
     const GameModuleApi *api_ = nullptr;
     std::string name_;
     size_t componentCount_ = 0;
+    std::vector<std::string> componentNames_;
     std::vector<std::pair<Stage, std::string>> systems_;
     bool shutDown_ = false;
 };
@@ -149,6 +157,64 @@ class STOK_API GameModule {
 // executable's folder first). Empty path if the project names none; the first directory's candidate (which will fail to open, with a message
 // naming it) if none of them has the file.
 STOK_API std::filesystem::path findGameModuleFile(const Project &project, const std::vector<std::filesystem::path> &directories);
+
+// Opens the project's module from a private copy and replaces it while the program runs (Task 8.3, decision 062). The copy (module and, if
+// there is one, its .pdb, in a folder of its own per load under `shadowRoot`) is what gets loaded, so the build can overwrite the original at
+// any time and a debugger holds the copy's .pdb, not the build's. Reload keeps the entities: the values of the module's components are read
+// through reflection, the old library is torn down and unloaded, the new one registers and the values are written back (fields that no longer
+// exist are dropped, new ones keep their defaults). A reload that fails at any step leaves the old module in place (or puts it back).
+// Everything is on the calling thread, between frames (not while a stage runs). Module-side requirements: no engine pointers kept across
+// frames, and handlers a module subscribed to the event bus must be removed in onShutdown.
+class STOK_API GameModuleHost {
+  public:
+    GameModuleHost(std::filesystem::path file, std::filesystem::path shadowRoot);
+    ~GameModuleHost();
+    GameModuleHost(const GameModuleHost &) = delete;
+    GameModuleHost &operator=(const GameModuleHost &) = delete;
+
+    // First load: copy, open, validate, registerTypes, registerSystems. False and a message if any step fails (nothing stays registered).
+    bool load(TypeRegistry &types, World &world, std::string *error);
+
+    // True when the module file differs from the loaded one (size or time) and has not changed for one poll interval (a build writes it in
+    // pieces). Cheap: one stat per interval. A file that failed to reload is not tried again until it changes.
+    bool changed();
+    // Replaces the loaded module by the file's current version, keeping the values of its components. False and a message if that failed;
+    // the previous module is then still (or again) loaded and working.
+    bool reload(TypeRegistry &types, World &world, std::string *error);
+    // changed() then reload(). True if a reload happened.
+    bool poll(TypeRegistry &types, World &world);
+
+    GameModule *module() { return module_.get(); }
+    const std::filesystem::path &file() const { return file_; }
+    void publishStats(FrameStats &out) const; // game.module.reloads, .reload_failures, .last_reload_us
+
+  private:
+    struct Signature {
+        uint64_t size = 0;
+        int64_t time = 0;
+        bool exists = false;
+        bool operator==(const Signature &other) const = default;
+    };
+    Signature signatureOf() const;
+    std::filesystem::path makeShadow(std::string *error);
+
+    std::filesystem::path file_;
+    std::filesystem::path shadowRoot_;
+    std::unique_ptr<GameModule> module_;
+    std::filesystem::path shadowFile_; // the copy that is loaded
+    Signature loaded_;                 // of file_, when the loaded copy was made
+    Signature seen_;                   // at the last poll
+    Signature failed_;                 // the version that failed to reload
+    bool failedValid_ = false;
+    int64_t nextPollNanoseconds_ = 0;
+    int serial_ = 0;
+    int64_t reloads_ = 0;
+    int64_t failures_ = 0;
+    double lastReloadMs_ = 0.0;
+};
+
+// game.hot_reload (watch the module file and reload it while the program runs; read at startup) and the test aid game.exit_after_reloads.
+STOK_API void registerGameCVars(CVarRegistry &registry);
 
 // Counters over the whole run: game.module.opened, game.module.refused.
 STOK_API void publishGameModuleStats(FrameStats &out);

@@ -93,6 +93,8 @@ class STOK_API World {
     // used for the Tracy zone and in logs.
     bool addSystem(Stage stage, std::string_view name, SystemFunction function);
     std::vector<std::string> systemNames(Stage stage) const;
+    // Removes a system by name (module hot reload, Task 8.3). False if there is none. Not while a stage is running.
+    bool removeSystem(Stage stage, std::string_view name);
 
     void runFixedTick(double tickSeconds);            // PreSimulation, Physics, PostSimulation
     void runFrame(double frameSeconds, double alpha); // Presentation, Extraction
