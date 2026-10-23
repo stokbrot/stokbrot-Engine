@@ -1,0 +1,26 @@
+==============================================================================
+ PHASE 8 SHOWCASE: engine DLL, game module, data files, gameplay facade
+==============================================================================
+
+[PASS] 8.1 Engine as a DLL
+      the player loads stok_engine.dll and the fps_game module (components + systems registered)
+      100% tests passed, 0 tests failed out of 1
+
+[PASS] 8.2/8.3 Hot reload of the game module
+      rebuild fps_game.dll while running: values kept, failed reload keeps the old module
+      100% tests passed, 0 tests failed out of 1
+
+[PASS] 8.4 Reflection for data structs
+      plain structs/lists to JSON and back, errors with file and field path
+      test cases:   29 |   29 passed | 0 failed | 643 skipped
+
+[PASS] 8.5 Data files reload on change
+      edit project://data/alarm.json while running; broken file keeps the last good data
+      100% tests passed, 0 tests failed out of 1
+
+[PASS] 8.6 Gameplay facade (door + alarm)
+      a trigger starts alarm.json: siren, door opens, motor, siren (deterministic --fixed-dt)
+      100% tests passed, 0 tests failed out of 1
+
+==============================================================================
+all Phase 8 checks passed
