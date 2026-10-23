@@ -51,6 +51,11 @@ struct STOK_API DataTypeInfo {
     std::string name;
     size_t typeHash = 0; // of the C++ type, so a nested struct or a read can be checked against it
     std::vector<DataField> fields;
+    // Whole objects of the type without knowing it (the DataStore, Task 8.5). They are code of whoever registered the struct, so they go away
+    // with it (removeStruct): objects must be destroyed before that.
+    std::function<void *()> create;                // new T()
+    std::function<void(void *)> destroy;           // delete
+    std::function<void(void *, void *)> assign;    // *dst = std::move(*src)
 
     const DataField *findField(std::string_view fieldName) const;
 };
@@ -151,6 +156,9 @@ StructBuilder<T> registerStruct(TypeRegistry &registry, std::string_view name) {
     DataTypeInfo *info = registry.addStruct(name);
     if (info) {
         info->typeHash = entt::type_hash<T>::value();
+        info->create = [] { return static_cast<void *>(new T()); };
+        info->destroy = [](void *object) { delete static_cast<T *>(object); };
+        info->assign = [](void *to, void *from) { *static_cast<T *>(to) = std::move(*static_cast<T *>(from)); };
     }
     return StructBuilder<T>(&registry, info);
 }

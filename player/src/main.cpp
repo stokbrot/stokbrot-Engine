@@ -18,6 +18,7 @@
 #include "stok/asset/asset_watcher.hpp"
 #include "stok/asset/model_loader.hpp"
 #include "stok/core/vfs.hpp"
+#include "stok/game/data_store.hpp"
 #include "stok/game/game_module.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
@@ -172,6 +173,8 @@ int main(int argc, char **argv) {
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
     std::optional<stok::GameModuleHost> gameHost;   // the project's game module (Tasks 8.2, 8.3); empty without one or when it was refused
     bool gameHotReload = false;                     // game.hot_reload
+    std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
+    bool dataHotReload = false;                     // data.hot_reload
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -221,6 +224,9 @@ int main(int argc, char **argv) {
         stok::publishSceneSerializationStats(stats);
         if (typeRegistry) {
             typeRegistry->publishStats(stats);
+        }
+        if (dataFiles) {
+            dataFiles->publishStats(stats);
         }
         if (gameHost) {
             gameHost->publishStats(stats);
@@ -321,6 +327,7 @@ int main(int argc, char **argv) {
     stok::registerRenderCVars(cvars);
     stok::registerAssetCVars(cvars);
     stok::registerGameCVars(cvars);
+    stok::registerDataCVars(cvars);
     registerFlyCameraCVars(cvars);
     {
         std::string error;
@@ -777,11 +784,28 @@ int main(int argc, char **argv) {
     }
     const int64_t exitAfterReloads = std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
     gameHotReload = std::get<bool>(cvars.info("game.hot_reload")->value) && gameHost && gameHost->module();
+    // Task 8.5: data files; independent of the module's hot reload (the only contact is suspend/resume around a module reload)
+    if (typeRegistry && project) {
+        dataFiles.emplace(*typeRegistry, vfs);
+        dataFiles->setPollInterval(std::get<int64_t>(cvars.info("data.poll_ms")->value));
+        stok::attachDataStore(world, &*dataFiles);
+        dataFiles->scan();
+        dataHotReload = std::get<bool>(cvars.info("data.hot_reload")->value);
+    }
+    const int64_t exitAfterDataReloads = std::get<int64_t>(cvars.info("data.exit_after_reloads")->value);
     const int64_t exitAfterModuleReloads = std::get<int64_t>(cvars.info("game.exit_after_reloads")->value);
     int64_t moduleReloadAttempts = 0;
+    std::optional<Clock::time_point> dataReloadSeen;
     const auto reloadsDone = [&] {
         if (exitAfterModuleReloads > 0 && moduleReloadAttempts >= exitAfterModuleReloads) {
             return true;
+        }
+        if (exitAfterDataReloads > 0 && dataFiles && dataFiles->reloadAttempts() >= exitAfterDataReloads) {
+            // a test aid: stay a moment so that systems tick with the new data before the run ends
+            if (!dataReloadSeen) {
+                dataReloadSeen = Clock::now();
+            }
+            return Clock::now() - *dataReloadSeen > std::chrono::milliseconds(300);
         }
         if (exitAfterReloads == 0 || !assets) {
             return false;
@@ -822,8 +846,17 @@ int main(int argc, char **argv) {
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
+            if (dataFiles) {
+                dataFiles->suspend(); // the module's data structs go away with it
+            }
             gameHost->reload(*typeRegistry, world, &reloadError);
+            if (dataFiles) {
+                dataFiles->resume(); // success or not: whatever struct is registered now reads its files again
+            }
             ++moduleReloadAttempts;
+        }
+        if (dataHotReload && dataFiles) {
+            dataFiles->poll();
         }
         {
             STOK_PROFILE_ZONE("frame");

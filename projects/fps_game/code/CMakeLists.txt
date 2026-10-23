@@ -1,6 +1,6 @@
 # The game's own components (Task 4.7): a static library that only uses the engine's public headers. The tests link it directly to prove a
 # component defined outside the engine reaches saved scenes; the game module below carries it into the player and the editor.
-add_library(fps_game_components STATIC src/components.cpp)
+add_library(fps_game_components STATIC src/components.cpp src/data.cpp)
 target_include_directories(fps_game_components PUBLIC include)
 target_link_libraries(fps_game_components PUBLIC stok::engine)
 stok_target_defaults(fps_game_components)

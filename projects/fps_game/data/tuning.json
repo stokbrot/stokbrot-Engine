@@ -1,0 +1,6 @@
+{
+  "$type": "fps_game.Tuning",
+  "playerSpeed": 6.0,
+  "jumpHeight": 1.1,
+  "maxHealth": 100.0
+}

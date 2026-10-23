@@ -18,6 +18,12 @@ if(STOK_SHARED_ENGINE)
         set_target_properties(stok_reload_module_v${variant} PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules
                               RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules)
     endforeach()
+    # a module with a data struct and a system that follows its data file, for the data reload smoke test (Task 8.5)
+    add_library(stok_data_probe_module MODULE game/data_probe_module.cpp)
+    target_link_libraries(stok_data_probe_module PRIVATE stok::engine)
+    stok_target_defaults(stok_data_probe_module)
+    set_target_properties(stok_data_probe_module PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules
+                          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules)
 endif()
 
 add_executable(stok_tests
@@ -106,12 +112,13 @@ if(STOK_SHARED_ENGINE)
     target_sources(stok_tests PRIVATE core/shared_engine_tests.cpp)
     target_link_libraries(stok_tests PRIVATE stok_probe_module)
     # game modules (Task 8.2): the real fps_game module and a DLL that is no module
-    target_sources(stok_tests PRIVATE game/game_module_tests.cpp)
+    target_sources(stok_tests PRIVATE game/game_module_tests.cpp game/data_store_tests.cpp)
     add_dependencies(stok_tests fps_game stok_reload_module_v1 stok_reload_module_v2)
     target_compile_definitions(stok_tests PRIVATE STOK_TEST_FPS_GAME_MODULE="$<TARGET_FILE:fps_game>"
                                                   STOK_TEST_NOT_A_MODULE="$<TARGET_FILE:stok_probe_module>"
                                                   STOK_TEST_RELOAD_V1="$<TARGET_FILE:stok_reload_module_v1>"
-                                                  STOK_TEST_RELOAD_V2="$<TARGET_FILE:stok_reload_module_v2>")
+                                                  STOK_TEST_RELOAD_V2="$<TARGET_FILE:stok_reload_module_v2>"
+                                                  STOK_TEST_FPS_GAME_PROJECT="${CMAKE_SOURCE_DIR}/projects/fps_game")
 endif()
 # the committed glTF test models (tools/make_test_models.py) the importer tests read
 target_compile_definitions(stok_tests PRIVATE STOK_TEST_ASSETS_DIR="${CMAKE_SOURCE_DIR}/test_assets")
@@ -160,6 +167,10 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/game_module_reload_smoke.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_reload_module_v1> $<TARGET_FILE:stok_reload_module_v2> $<TARGET_FILE:stok_probe_module>)
     set_tests_properties(game_module_reload_smoke PROPERTIES LABELS fast TIMEOUT 180)
+    add_test(NAME data_reload_smoke
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/data_reload_smoke.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_data_probe_module>)
+    set_tests_properties(data_reload_smoke PROPERTIES LABELS fast TIMEOUT 180)
 endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)

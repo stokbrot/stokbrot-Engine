@@ -1,4 +1,5 @@
 #include "fps_game/components.hpp"
+#include "fps_game/data.hpp"
 
 #include "stok/game/game_module.hpp"
 
@@ -10,6 +11,7 @@ namespace {
 
 void registerTypes(stok::TypeRegistry &types) {
     fps_game::registerComponents(types);
+    fps_game::registerData(types);
 }
 
 void registerSystems(stok::SystemRegistrar &systems) {

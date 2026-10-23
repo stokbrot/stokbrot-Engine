@@ -55,6 +55,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/project.cpp
     src/core/version.cpp
     src/core/vfs.cpp
+    src/game/data_store.cpp
     src/game/game_module.cpp
     src/gpu/gpu_compute.cpp
     src/gpu/gpu_device.cpp

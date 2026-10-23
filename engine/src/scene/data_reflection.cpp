@@ -152,6 +152,9 @@ class Reader {
             return fail(path, "expects an object");
         }
         for (const auto &[key, value] : json.items()) {
+            if (path.empty() && key == "$type") { // names the struct in a data file (DataStore, Task 8.5); not a field
+                continue;
+            }
             const DataField *field = type.findField(key);
             if (!field) {
                 std::string known;

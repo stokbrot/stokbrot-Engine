@@ -1,0 +1,33 @@
+#pragma once
+
+#include "stok/scene/data_reflection.hpp"
+
+#include <string>
+#include <vector>
+
+namespace fps_game {
+
+// Numbers a designer changes without a build (project://data/tuning.json, "$type": "fps_game.Tuning"). Reloaded while the game runs.
+struct Tuning {
+    float playerSpeed = 6.0f;   // meters per second
+    float jumpHeight = 1.1f;    // meters
+    float maxHealth = 100.0f;
+};
+
+// One entry of a spawn table: which enemy, how many, and how long after the wave starts.
+struct SpawnWave {
+    std::string enemy = "grunt";
+    int count = 1;
+    float delay = 0.0f; // seconds
+};
+
+// project://data/spawn_table.json, "$type": "fps_game.SpawnTable".
+struct SpawnTable {
+    float interval = 5.0f; // seconds between waves
+    std::vector<SpawnWave> waves;
+};
+
+// Describes the game's data structs to the engine ("fps_game.Tuning", "fps_game.SpawnWave", "fps_game.SpawnTable").
+void registerData(stok::TypeRegistry &registry);
+
+} // namespace fps_game

@@ -1,0 +1,9 @@
+{
+  "$type": "fps_game.SpawnTable",
+  "interval": 5.0,
+  "waves": [
+    { "enemy": "grunt", "count": 3, "delay": 0.0 },
+    { "enemy": "grunt", "count": 5, "delay": 4.0 },
+    { "enemy": "brute", "count": 1, "delay": 10.0 }
+  ]
+}
