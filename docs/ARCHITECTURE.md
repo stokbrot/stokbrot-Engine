@@ -781,3 +781,7 @@ applies the version rule of decision 006. `Project::resolve()` maps project-rela
 absolute paths and `../` escapes. It does not follow symlinks; new code should use `project://` paths through the VFS
 instead (it is stricter and link-safe), and `resolve()` is kept for the project loader's own checks.
 The scene named by `startScene` does not have to exist yet.
+
+### Reflection for data (Task 8.4, decision 063)
+
+`registerStruct<T>(registry, name)` (`stok/scene/data_reflection.hpp`) registers a plain struct with scalar fields, nested structs (`nested`), lists of scalars (`list`) and lists of structs (`structList`); nested types are registered first. `readData<T>` / `writeData<T>` (and the untyped `dataFromJson` / `dataToJson`) convert to and from JSON: keys in registration order, unknown keys are errors, missing keys keep their value, a list replaces the list, a failed read changes nothing. Errors have the form `file: waves[2].count: reason`. `TypeRegistry::removeStruct` and `GameModule::teardown` unregister structs for module reload. Stats `scene.reflection.structs`, `data.reads/.read_failures/.writes`. Tests: 7 `DataReflection: ...` doctests.

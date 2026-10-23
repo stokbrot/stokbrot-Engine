@@ -149,6 +149,7 @@ class STOK_API GameModule {
     std::string name_;
     size_t componentCount_ = 0;
     std::vector<std::string> componentNames_;
+    std::vector<std::string> structNames_; // data structs (Task 8.4)
     std::vector<std::pair<Stage, std::string>> systems_;
     bool shutDown_ = false;
 };

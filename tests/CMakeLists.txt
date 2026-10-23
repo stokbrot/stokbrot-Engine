@@ -85,6 +85,7 @@ add_executable(stok_tests
     scene/serialization_tests.cpp
     scene/transform_tests.cpp
     scene/game_component_tests.cpp
+    scene/data_reflection_tests.cpp
     scene/world_tests.cpp
     render/renderer_tests.cpp
     render/ui_tests.cpp

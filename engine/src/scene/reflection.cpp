@@ -4,6 +4,7 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
+#include "stok/scene/data_reflection.hpp"
 
 #include <algorithm>
 
@@ -60,6 +61,47 @@ ComponentInfo *TypeRegistry::addComponent(std::string_view name) {
     components_.push_back(std::make_unique<ComponentInfo>());
     components_.back()->name = std::string(name);
     return components_.back().get();
+}
+
+DataTypeInfo *TypeRegistry::addStruct(std::string_view name) {
+    if (name.empty()) {
+        addError("a data struct needs a name");
+        return nullptr;
+    }
+    if (findStruct(name)) {
+        addError("data struct '" + std::string(name) + "' is already registered");
+        return nullptr;
+    }
+    structs_.push_back(std::make_unique<DataTypeInfo>());
+    structs_.back()->name = std::string(name);
+    return structs_.back().get();
+}
+
+const DataTypeInfo *TypeRegistry::findStruct(std::string_view name) const {
+    for (const auto &s : structs_) {
+        if (s->name == name) {
+            return s.get();
+        }
+    }
+    return nullptr;
+}
+
+std::vector<const DataTypeInfo *> TypeRegistry::structs() const {
+    std::vector<const DataTypeInfo *> list;
+    for (const auto &s : structs_) {
+        list.push_back(s.get());
+    }
+    return list;
+}
+
+bool TypeRegistry::removeStruct(std::string_view name) {
+    for (auto it = structs_.begin(); it != structs_.end(); ++it) {
+        if ((*it)->name == name) {
+            structs_.erase(it);
+            return true;
+        }
+    }
+    return false;
 }
 
 void TypeRegistry::addError(std::string text) {
@@ -183,6 +225,8 @@ void TypeRegistry::publishStats(FrameStats &out) const {
     out.setCounter("scene.reflection.components", static_cast<int64_t>(components_.size()));
     out.setCounter("scene.reflection.fields", fields);
     out.setCounter("scene.reflection.refused", static_cast<int64_t>(errors_.size()));
+    out.setCounter("scene.reflection.structs", static_cast<int64_t>(structs_.size()));
+    publishDataReflectionStats(out);
 }
 
 void registerBuiltinComponents(TypeRegistry &registry) {

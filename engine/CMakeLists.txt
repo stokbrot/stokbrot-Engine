@@ -89,6 +89,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/model_animation.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
+    src/scene/data_reflection.cpp
     src/scene/serialization.cpp
     src/scene/transform.cpp
     src/scene/world.cpp)

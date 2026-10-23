@@ -4,6 +4,7 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/core/version.hpp"
+#include "stok/scene/data_reflection.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -193,7 +194,17 @@ bool GameModule::registerTypes(TypeRegistry &types, std::string *error) {
     for (const ComponentInfo *info : types.components()) {
         before.push_back(info->name);
     }
+    std::vector<std::string> structsBefore;
+    for (const DataTypeInfo *info : types.structs()) {
+        structsBefore.push_back(info->name);
+    }
     api_->registerTypes(types);
+    structNames_.clear();
+    for (const DataTypeInfo *info : types.structs()) {
+        if (std::find(structsBefore.begin(), structsBefore.end(), info->name) == structsBefore.end()) {
+            structNames_.push_back(info->name);
+        }
+    }
     componentNames_.clear();
     for (const ComponentInfo *info : types.components()) {
         if (std::find(before.begin(), before.end(), info->name) == before.end()) {
@@ -258,6 +269,10 @@ void GameModule::teardown(World &world, TypeRegistry &types) {
         types.removeComponent(name);
     }
     componentNames_.clear();
+    for (const std::string &name : structNames_) { // data structs hold accessors into the library too (Task 8.4)
+        types.removeStruct(name);
+    }
+    structNames_.clear();
     componentCount_ = 0;
     shutdown();
     library_.close();

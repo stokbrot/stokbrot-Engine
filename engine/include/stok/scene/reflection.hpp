@@ -39,6 +39,7 @@
 namespace stok {
 
 class FrameStats;
+struct DataTypeInfo; // stok/scene/data_reflection.hpp
 
 enum class FieldType : uint8_t { Bool, Int, Float, Vec3, Quat, Color, String, Guid, EntityRef, Enum, Count_ };
 STOK_API const char *fieldTypeName(FieldType type); // "bool", "int", "float", "vec3", "quat", "color", "string", "guid", "entity", "enum"
@@ -210,6 +211,13 @@ class STOK_API TypeRegistry {
     // become invalid. The caller has dropped the component's pool from every registry first (ComponentInfo::dropStorage).
     bool removeComponent(std::string_view name);
 
+    // Data structs (Task 8.4, stok/scene/data_reflection.hpp). Names share no namespace with components.
+    const DataTypeInfo *findStruct(std::string_view name) const;
+    std::vector<const DataTypeInfo *> structs() const; // in registration order
+    // Forgets a data struct (module hot reload): the name can be registered again. False if unknown. Pointers to it become invalid; structs that
+    // name it as a nested type fail to read until it is registered again.
+    bool removeStruct(std::string_view name);
+
     // Value of a field of a live entity's component. nullopt and a message if the entity is dead, lacks the component, or a name is unknown.
     std::optional<FieldValue> getField(const entt::registry &registry, Entity entity, std::string_view component, std::string_view field,
                                        std::string *error) const;
@@ -229,10 +237,12 @@ class STOK_API TypeRegistry {
 
     // For ComponentBuilder: adds an empty component entry; null (and an error text) for a duplicate or empty name.
     ComponentInfo *addComponent(std::string_view name);
+    DataTypeInfo *addStruct(std::string_view name); // for registerStruct
     void addError(std::string text);
 
   private:
     std::vector<std::unique_ptr<ComponentInfo>> components_;
+    std::vector<std::unique_ptr<DataTypeInfo>> structs_;
     std::vector<std::string> errors_;
 };
 
