@@ -641,6 +641,13 @@ MaterialHandle MaterialRef::gpu() const {
     return entry_->gpuMaterial;
 }
 
+std::shared_ptr<const ModelData> ModelRef::skinModel() const {
+    if (!entry_ || entry_->core == nullptr || entry_->state != AssetState::Ready) {
+        return nullptr;
+    }
+    return entry_->model.skinModel;
+}
+
 const std::vector<MeshDraw> &ModelRef::draws() const {
     if (!entry_ || entry_->core == nullptr) {
         return NO_DRAWS;

@@ -293,6 +293,10 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("follow", &PlayerCamera::follow).tooltip("Name of the entity to follow; empty = the first CharacterController")
         .field("armLength", &PlayerCamera::armLength).range(0.1, 50.0).step(0.1).tooltip("Third person")
         .field("shoulderOffset", &PlayerCamera::shoulderOffset).range(-5.0, 5.0).step(0.1).tooltip("Third person: metres to the right");
+    registry.registerComponent<AnimatorComponent>("Animator")
+        .field("controller", &AnimatorComponent::controller).tooltip("project://anim/<name>.json; empty = loop `clip`")
+        .field("clip", &AnimatorComponent::clip).tooltip("Clip to loop without a controller; empty = the model's first clip")
+        .field("speed", &AnimatorComponent::speed).range(0.0, 10.0).step(0.05);
     registry.registerComponent<Static>("Static");
 }
 

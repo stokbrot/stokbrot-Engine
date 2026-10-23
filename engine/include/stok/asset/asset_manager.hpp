@@ -3,6 +3,7 @@
 #include "stok/asset/cooked_asset.hpp"
 #include "stok/core/guid.hpp"
 #include "stok/asset/material_asset.hpp"
+#include "stok/asset/model_asset.hpp"
 #include "stok/core/export.hpp"
 #include "stok/render/renderer.hpp"
 
@@ -113,6 +114,9 @@ class STOK_API ModelRef : public AssetRef {
     // colour of their slot). While the model is not Ready and when it Failed: one draw of a cube with the checker texture.
     // The reference stays valid until the next call after any asset changed state.
     const std::vector<MeshDraw> &draws() const;
+    // Task 9.4: the joints and clips of a Ready skinned model (a ModelData with only those two filled), else null. Its draws point at a mesh with a skin
+    // stream; give a draw MeshDraw::skinMatrices to deform it.
+    std::shared_ptr<const ModelData> skinModel() const;
 
   private:
     using AssetRef::AssetRef;

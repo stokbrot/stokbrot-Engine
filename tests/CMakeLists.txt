@@ -87,6 +87,7 @@ add_executable(stok_tests
     render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
+    runtime/animation_runtime_tests.cpp
     runtime/audio_runtime_tests.cpp
     scene/reflection_tests.cpp
     scene/serialization_tests.cpp
@@ -178,6 +179,12 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 9.4: an Animator component plays a skinned model, its clip events reach the game module
+    add_test(NAME anim_events_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/anim_events_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game
+                ${CMAKE_SOURCE_DIR}/test_assets)
+    set_tests_properties(anim_events_scenario PROPERTIES LABELS fast TIMEOUT 300)
     # Task 9.1: Collider/RigidBody components become bodies; raycast and trigger events reach fps_game
     add_test(NAME physics_world_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/physics_world_scenario.py
@@ -279,6 +286,14 @@ add_test(NAME cc0_assets
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox
             ${CMAKE_SOURCE_DIR}/test_assets/external ${CMAKE_BINARY_DIR}/cc0_work)
 set_tests_properties(cc0_assets PROPERTIES LABELS fast TIMEOUT 600 SKIP_RETURN_CODE 77)
+
+# Task 9.4: the fetched skeleton enemy plays "Walking_A" through the Animator component and is compared at two fixed times; SKIPPED without the data.
+add_test(NAME golden_enemy_pose
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/enemy_pose_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/external ${CMAKE_CURRENT_SOURCE_DIR}/golden
+            ${CMAKE_BINARY_DIR}/cc0_work)
+set_tests_properties(golden_enemy_pose PROPERTIES LABELS fast TIMEOUT 600 SKIP_RETURN_CODE 77)
 
 # Task 7.9: the audio demo renders offline deterministically and pans; the device path runs against SDL's dummy audio driver
 add_test(NAME audio_demo

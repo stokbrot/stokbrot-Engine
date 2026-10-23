@@ -6,7 +6,10 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 // Core components (Task 4.2). Plain data only; the logic lives in systems (transform.hpp). Every entity can have any of them.
 
@@ -133,6 +136,29 @@ struct PlayerCamera {
     std::string follow;         // entity name; empty = the first CharacterController
     float armLength = 3.0f;     // third person
     float shoulderOffset = 0.0f; // third person, metres to the right
+};
+
+// Task 9.4 (decision 070): next to a MeshRenderer whose model is skinned. The animation runtime plays the model's clips on its skeleton and
+// hands the skin matrices to the render list. `controller` names a state machine file, project://anim/<controller>.json (parameters, layers,
+// states, transitions, clip events; schema in stok/runtime/animation_runtime.hpp); without one the entity loops `clip` (empty = the model's first
+// clip). `speed` multiplies the playback time (0 pauses).
+struct AnimatorComponent {
+    std::string controller;
+    std::string clip;
+    float speed = 1.0f;
+};
+
+// Runtime only, not saved: what gameplay asked of the Animator since the last animation update (the facade's setAnimFloat / setAnimBool /
+// triggerAnim write it, the animation runtime consumes it).
+struct AnimatorInput {
+    std::vector<std::pair<std::string, float>> values; // Bool parameters take 0 / 1
+    std::vector<std::string> triggers;
+};
+
+// Runtime only, not saved: the skin matrices of the entity's pose (model * inverse bind, one per joint), written by the animation runtime in
+// Presentation and read by the extraction. The vector is replaced by a new one only when the joint count changes, so draws may point into it.
+struct SkinPose {
+    std::shared_ptr<std::vector<glm::mat4>> matrices;
 };
 
 // Tags. Static: never moves by itself (its Transform is not watched for changes), it still follows a moving parent.

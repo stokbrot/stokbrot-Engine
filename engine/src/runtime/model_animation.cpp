@@ -54,7 +54,7 @@ std::shared_ptr<const Skeleton> makeSkeleton(const ModelData &model, std::string
     return std::make_shared<const Skeleton>(std::move(*skeleton));
 }
 
-bool makeClips(const ModelData &model, const Skeleton &skeleton, std::vector<std::shared_ptr<const AnimationClip>> *out, std::string *error) {
+bool makeClips(const ModelData &model, const Skeleton &skeleton, std::vector<std::shared_ptr<const AnimationClip>> *out, std::string *error, const ClipEvents *events) {
     STOK_PROFILE_ZONE("makeClips");
     std::vector<std::shared_ptr<const AnimationClip>> clips;
     for (const ModelClip &source : model.clips) {
@@ -70,7 +70,9 @@ bool makeClips(const ModelData &model, const Skeleton &skeleton, std::vector<std
             track.scales = vec3s(t.scales);
             tracks.push_back(std::move(track));
         }
-        std::optional<AnimationClip> clip = AnimationClip::create(source.name, source.duration, std::move(tracks), {}, skeleton.jointCount(), error);
+        std::optional<AnimationClip> clip = AnimationClip::create(source.name, source.duration, std::move(tracks),
+                                                          events && events->contains(source.name) ? events->at(source.name) : std::vector<AnimationEvent>(),
+                                                          skeleton.jointCount(), error);
         if (!clip) {
             return false;
         }

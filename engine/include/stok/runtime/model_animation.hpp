@@ -6,6 +6,7 @@
 #include "stok/core/export.hpp"
 
 #include <memory>
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,9 @@ namespace stok {
 STOK_API std::shared_ptr<const Skeleton> makeSkeleton(const ModelData &model, std::string *error = nullptr);
 
 // Every clip of the model against `skeleton` (the one makeSkeleton returned for it). A clip that fails AnimationClip::create is an error.
-STOK_API bool makeClips(const ModelData &model, const Skeleton &skeleton, std::vector<std::shared_ptr<const AnimationClip>> *out, std::string *error = nullptr);
+// `events` (Task 9.4) adds named events to clips by clip name: glTF has none, the animation controller file lists them.
+using ClipEvents = std::unordered_map<std::string, std::vector<AnimationEvent>>;
+STOK_API bool makeClips(const ModelData &model, const Skeleton &skeleton, std::vector<std::shared_ptr<const AnimationClip>> *out, std::string *error = nullptr,
+                        const ClipEvents *events = nullptr);
 
 } // namespace stok

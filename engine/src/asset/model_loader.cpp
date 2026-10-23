@@ -73,7 +73,17 @@ bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &
     data.vertices.resize(model.vertices.size());
     std::memcpy(data.vertices.data(), model.vertices.data(), model.vertices.size() * sizeof(ModelVertex));
     data.indices = model.indices;
+    if (!model.skin.empty()) {
+        data.skin.resize(model.skin.size());
+        std::memcpy(data.skin.data(), model.skin.data(), model.skin.size() * sizeof(MeshSkinVertex));
+    }
     UploadedModel result;
+    if (model.skinned()) {
+        auto skinOnly = std::make_shared<ModelData>();
+        skinOnly->joints = model.joints;
+        skinOnly->clips = model.clips;
+        result.skinModel = std::move(skinOnly);
+    }
     std::string message;
     result.mesh = renderer.createMesh(data, name, &message);
     if (result.mesh.isNull()) {

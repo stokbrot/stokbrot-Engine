@@ -26,6 +26,7 @@ struct UploadedModel {
     std::vector<uint32_t> drawMaterialSlots; // the glTF material slot of each draw (MODEL_NO_MATERIAL: none)
     std::vector<MaterialHandle> materials;   // owned by the model: one per material slot its draws use (destroyModel frees them)
     std::vector<TextureHandle> textures;     // owned by the model: the textures applyModelMaterials created (destroyModel frees them)
+    std::shared_ptr<const ModelData> skinModel; // Task 9.4: a skinned model's joints and clips (a ModelData holding only those), else null
 };
 
 // The debug colour of a material slot (linear): a fixed palette, light grey for NO_MATERIAL.

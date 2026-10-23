@@ -237,6 +237,31 @@ void setRotation(World &world, EntityId entity, const glm::quat &rotation) {
     }
 }
 
+namespace {
+AnimatorInput *animInput(World &world, EntityId entity) {
+    if (!isAlive(world, entity) || !world.registry().all_of<AnimatorComponent>(toEntity(entity))) {
+        return nullptr;
+    }
+    return &world.registry().get_or_emplace<AnimatorInput>(toEntity(entity));
+}
+} // namespace
+
+void setAnimFloat(World &world, EntityId entity, std::string_view parameter, float value) {
+    if (AnimatorInput *input = animInput(world, entity)) {
+        input->values.emplace_back(std::string(parameter), value);
+    }
+}
+
+void setAnimBool(World &world, EntityId entity, std::string_view parameter, bool value) {
+    setAnimFloat(world, entity, parameter, value ? 1.0f : 0.0f);
+}
+
+void triggerAnim(World &world, EntityId entity, std::string_view trigger) {
+    if (AnimatorInput *input = animInput(world, entity)) {
+        input->triggers.emplace_back(trigger);
+    }
+}
+
 std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) {
     Gameplay *g = gameplay(world);
     return g ? g->raycast(origin, direction, maxDistance) : std::nullopt;

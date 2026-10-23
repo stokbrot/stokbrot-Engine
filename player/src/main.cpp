@@ -25,6 +25,7 @@
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/platform/input_actions.hpp"
+#include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
@@ -171,6 +172,8 @@ int main(int argc, char **argv) {
     std::optional<stok::AssetManager> assets;   // after the renderer, so it goes first (Task 3.6a)
     stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
     std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
+    std::optional<stok::AnimationRuntime> animation; // Task 9.4: Animator components -> skin matrices; after the scene runtime, so it goes first
+    stok::EventBus::Subscription animEventForward;           // AnimationEventFired -> the module's events
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
     std::optional<stok::GameModuleHost> gameHost;   // the project's game module (Tasks 8.2, 8.3); empty without one or when it was refused
     bool gameHotReload = false;                     // game.hot_reload
@@ -281,6 +284,11 @@ int main(int argc, char **argv) {
                     watcher->publishStats(stats);
                 }
                 watcher.reset();
+                if (animation) {
+                    animation->publishStats(stats);
+                }
+                animEventForward = {};
+                animation.reset();
                 if (sceneRuntime) {
                     sceneRuntime->publishStats(stats);
                 }
@@ -781,6 +789,15 @@ int main(int argc, char **argv) {
             if (!sceneRuntime) {
                 sceneRuntime.emplace(world, *assets);
                 sceneRuntime->install();
+            }
+            if (!animation) {
+                animation.emplace(world, *assets, vfs);
+                animation->install();
+                animEventForward = world.events().subscribe<stok::AnimationEventFired>([&](const stok::AnimationEventFired &event) {
+                    if (gameplay) {
+                        gameplay->emit(event.name, static_cast<stok::game::EntityId>(event.entity));
+                    }
+                });
             }
             if (!loadSceneFile(*scenePath)) {
                 return finish(EXIT_RUNTIME_FAILURE);

@@ -147,6 +147,10 @@ STOK_API std::string name(World &world, EntityId entity);     // "" if not alive
 STOK_API glm::vec3 position(World &world, EntityId entity);   // (0,0,0) if not alive
 STOK_API void setPosition(World &world, EntityId entity, const glm::vec3 &position);
 STOK_API glm::quat rotation(World &world, EntityId entity);
+// Task 9.4: parameters of the entity's Animator (applied at its next animation update; an unknown name or a wrong type is a logged warning there)
+STOK_API void setAnimFloat(World &world, EntityId entity, std::string_view parameter, float value);
+STOK_API void setAnimBool(World &world, EntityId entity, std::string_view parameter, bool value);
+STOK_API void triggerAnim(World &world, EntityId entity, std::string_view trigger);
 STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotation);
 
 // World queries and sounds (need the backends the program connected; without them: no hit, no sound, counted as nothing)

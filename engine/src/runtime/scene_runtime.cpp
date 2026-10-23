@@ -105,6 +105,8 @@ void SceneRuntime::buildRenderList(double alpha) {
         ++renderers;
         const glm::mat4 world = interpolateWorld(wt, a);
         const uint32_t flags = drawFlags(renderer);
+        const SkinPose *pose = reg.try_get<SkinPose>(entity); // Task 9.4: the animation runtime's skin matrices of this entity
+        const bool skinned = pose && pose->matrices && !pose->matrices->empty();
         for (const MeshDraw &source : binding.ref.draws()) {
             MeshDraw draw = source;
             glm::mat4 local;
@@ -114,6 +116,10 @@ void SceneRuntime::buildRenderList(double alpha) {
             draw.flags = flags;
             draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
             draw.pickId = pickIdOf(entity);
+            if (skinned) {
+                draw.skinMatrices = &(*pose->matrices)[0][0][0];
+                draw.skinJointCount = static_cast<uint32_t>(pose->matrices->size());
+            }
             draws_.push_back(draw);
         }
     }
