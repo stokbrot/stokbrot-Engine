@@ -1,0 +1,5 @@
+# 066 Phase 9 plan: wire the Phase 7 systems first, CC0 art, RmlUi, folder export, short slice
+
+- Exploration at the start of Phase 9 showed that none of the Phase 7 systems (physics, character controller, input actions, camera rig, audio, animation, navigation) run in the player; they exist only as classes used by unit tests. So Phase 9 starts by putting them into the world (components plus systems in `runtime`), and the game features (weapon, enemy, level) come after. fps_game keeps using only the gameplay façade (decision 065), which grows by the functions each task needs.
+- User decisions (2026-10-23): art comes from CC0 packs fetched by `tools/fetch_test_assets.py` like Sponza (tests that need them skip with 77); HUD and menus use RmlUi (vcpkg port 6.3 with freetype); the first export is a folder (player, DLLs, module, engine_assets, cooked data) without `.stokpak`, which stays in 12.1; the level is a short 3-5 minute slice first and grows after the playtest.
+- Acceptance is scenario tests: headless player, `--input-script`, `--fixed-dt`, assertions on the saved scene and stats; visual parts get goldens. Every playtest is a 🧑 check for the user.
