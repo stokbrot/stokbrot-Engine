@@ -142,7 +142,8 @@ TEST_CASE("Physics: the same scenario twice gives bit-identical results") {
     REQUIRE(a.size() == b.size());
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
     // and it is a real simulation: the ball hit the tower, which is no longer exactly where it started
-    CHECK(a[4 * 7 + 0] != -4.0f);
+    REQUIRE(a.size() == 4 * 7);
+    CHECK(a[3 * 7 + 0] != -4.0f); // the ball is body 3: its x started at -4
 }
 
 TEST_CASE("Physics: layers decide who collides") {

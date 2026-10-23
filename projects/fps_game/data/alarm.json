@@ -1,0 +1,9 @@
+{
+  "$type": "fps_game.AlarmSequence",
+  "steps": [
+    { "at": 0.0, "sound": "alarm_siren", "target": "alarm_panel" },
+    { "at": 1.0, "event": "door.open", "target": "door" },
+    { "at": 1.5, "sound": "door_motor", "target": "door" },
+    { "at": 3.0, "sound": "alarm_siren", "target": "alarm_panel" }
+  ]
+}

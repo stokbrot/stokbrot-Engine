@@ -1,0 +1,88 @@
+#include "fps_game/level.hpp"
+
+#include "fps_game/components.hpp"
+#include "fps_game/data.hpp"
+
+#include "stok/game/gameplay.hpp"
+
+#include <algorithm>
+#include <cstdint>
+
+// Game code for the door and the alarm. Engine surface used: the façade (stok/game/gameplay.hpp), the World and the module API.
+
+namespace fps_game {
+
+namespace {
+
+namespace game = stok::game;
+
+// "alarm.start": every step of the data file becomes a timer; what a step does is looked up when it fires
+void startAlarm(stok::World &world, game::EntityId) {
+    const AlarmSequence *alarm = game::data<AlarmSequence>(world, "alarm");
+    if (!alarm) {
+        return;
+    }
+    for (const AlarmStep &step : alarm->steps) {
+        game::after(world, step.at, [&world, step] {
+            const game::EntityId target = game::find(world, step.target);
+            if (!step.sound.empty()) {
+                game::playSound(world, step.sound, game::position(world, target));
+            }
+            if (!step.event.empty()) {
+                game::emit(world, step.event, target);
+            }
+        });
+    }
+}
+
+void openDoor(stok::World &world, game::EntityId subject) {
+    if (game::alive(world, subject)) {
+        if (Door *door = world.registry().try_get<Door>(static_cast<stok::Entity>(subject))) {
+            door->open = true;
+        }
+    }
+}
+
+} // namespace
+
+void registerLevelSystems(stok::SystemRegistrar &systems) {
+    // handlers are code of this module: registered on the first tick and again after every module reload
+    systems.add(stok::Stage::PreSimulation, "level_handlers", [](stok::World &world, const stok::StageContext &) {
+        static uint32_t seen = UINT32_MAX;
+        if (game::callbacksStale(world, seen)) {
+            game::onEvent(world, "alarm.start", [&world](game::EntityId subject) { startAlarm(world, subject); });
+            game::onEvent(world, "door.open", [&world](game::EntityId subject) { openDoor(world, subject); });
+        }
+    });
+    systems.add(stok::Stage::PreSimulation, "movers", [](stok::World &world, const stok::StageContext &context) {
+        for (const stok::Entity entity : world.registry().view<Mover>()) {
+            const game::EntityId id = static_cast<game::EntityId>(entity);
+            game::setPosition(world, id, game::position(world, id) + world.registry().get<Mover>(entity).velocity * static_cast<float>(context.dt));
+        }
+    });
+    systems.add(stok::Stage::PostSimulation, "triggers", [](stok::World &world, const stok::StageContext &) {
+        for (const stok::Entity entity : world.registry().view<Trigger>()) {
+            Trigger &trigger = world.registry().get<Trigger>(entity);
+            const game::EntityId self = static_cast<game::EntityId>(entity);
+            const game::EntityId watched = game::find(world, trigger.watch);
+            if (!trigger.fired && watched != game::NO_ENTITY && glm::distance(game::position(world, watched), game::position(world, self)) <= trigger.radius) {
+                trigger.fired = true; // before emit: a handler must not see it armed again
+                game::emit(world, trigger.event, self);
+            }
+        }
+    });
+    systems.add(stok::Stage::PostSimulation, "doors", [](stok::World &world, const stok::StageContext &context) {
+        for (const stok::Entity entity : world.registry().view<Door>()) {
+            Door &door = world.registry().get<Door>(entity);
+            const float target = door.open ? door.openHeight : 0.0f;
+            const float step = door.speed * static_cast<float>(context.dt);
+            door.progress += std::clamp(target - door.progress, -step, step);
+            const game::EntityId id = static_cast<game::EntityId>(entity);
+            glm::vec3 p = game::position(world, id);
+            p.y = door.closedY + door.progress;
+            game::setPosition(world, id, p);
+        }
+    });
+}
+
+} // namespace fps_game

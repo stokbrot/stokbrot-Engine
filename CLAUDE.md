@@ -70,8 +70,10 @@ a player-only fly camera, and Phase 4: EnTT world with stages, transforms/hierar
 event bus, game-defined components).
 Phases 5 (lighting, materials, render graph), 6 (editor) and 7 (gameplay foundations: input actions, debug draw, Jolt physics, character
 controller, camera rig, animation and GPU skinning, audio, navigation, crowd) are done. Open 🧑 checks are in docs/HUMAN_CHECKS.md (7a/7b feel and
-listening, the Phase 6 editor gate). Next: Phase 8 as replanned in decision 059 (no Lua; engine DLL, hot-reloadable game module, data files,
-gameplay façade), starting with Task 8.1.
+listening, the Phase 6 editor gate). Phase 8 (decision 059, no Lua) is done: the engine is a DLL, game code is a hot-reloadable C++ module
+(`stok/game/game_module.hpp`), data files in `project://data` reload on change (`DataStore`, decision 064), and fps_game uses only the gameplay
+façade (`stok/game/gameplay.hpp`, decision 065; check_deps enforces it). Known gap: the player does not connect physics or audio to the façade yet.
+Next: see docs/TASKS.md for the following phase.
 The phase reports, deviations and open issues are at the end of Phase 1, 3 and 4 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write

@@ -130,8 +130,23 @@ def check_engine_file(root, path):
     return errors
 
 
+# The game project's code (Task 8.6, decision 065): the gameplay facade, the module API, core and the reflection headers; nothing else of the engine.
+GAME_PROJECT_DIR = "projects/fps_game"
+GAME_PROJECT_ALLOWED = {"stok/game/gameplay.hpp", "stok/game/game_module.hpp", "stok/scene/reflection.hpp", "stok/scene/data_reflection.hpp",
+                        "stok/scene/world.hpp", "stok/scene/components.hpp"}
+
+
+def game_project_errors(root, path):
+    relative = path.relative_to(root).as_posix()
+    if not relative.startswith(GAME_PROJECT_DIR + "/"):
+        return []
+    return [(number, f'"{text}": the game project may include only the gameplay facade, the module API, core and reflection headers')
+            for number, _, text in includes(path)
+            if text.startswith("stok/") and not text.startswith("stok/core/") and text not in GAME_PROJECT_ALLOWED]
+
+
 def check_client_file(root, path):
-    errors = vulkan_access_errors(path, False, False)
+    errors = vulkan_access_errors(path, False, False) + game_project_errors(root, path)
     ancestors = [p for p in path.parents if root in p.parents]  # up to, not including, the repo root
     for number, _, text in includes(path):
         if text.startswith("stok/"):
@@ -173,6 +188,9 @@ SELF_TEST_FILES = {  # fixture tree shared by all cases
     "engine/include/stok/core/ok.hpp": "",
     "engine/include/stok/render/ok.hpp": "",
     "engine/include/stok/scene/ok.hpp": "",
+    "engine/include/stok/scene/world.hpp": "",
+    "engine/include/stok/game/gameplay.hpp": "",
+    "engine/include/stok/render/ok.hpp": "",
     "engine/src/core/secret.hpp": "",
     "engine/src/scene/b.hpp": "",
     "engine/src/gpu/gpu_device_impl.hpp": "",
@@ -209,6 +227,9 @@ SELF_TEST_CASES = {
     "core must not include the gpu impl": ("engine/src/core/a.cpp", '#include "gpu/gpu_device_impl.hpp"\n', 2),
     "player calls gpuInternal": ("player/src/a.cpp", 'auto &x = gpuInternal(device);\n', 1),
     "gpuInternal in a comment is fine": ("player/src/a.cpp", '// see gpuInternal(device)\n', 0),
+    "game project uses the facade and core": ("projects/fps_game/code/src/a.cpp", '#include "stok/game/gameplay.hpp"\n#include "stok/core/ok.hpp"\n#include "stok/scene/world.hpp"\n', 0),
+    "game project includes another engine module": ("projects/fps_game/code/src/a.cpp", '#include "stok/render/ok.hpp"\n#include "stok/scene/ok.hpp"\n', 2),
+    "other projects are not limited": ("projects/other/a.cpp", '#include "stok/render/ok.hpp"\n', 0),
     "samples are exempt": ("samples/s/a.cpp", '#include "../../engine/src/core/secret.hpp"\n', 0),
 }
 

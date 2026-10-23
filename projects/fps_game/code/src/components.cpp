@@ -6,6 +6,19 @@ void registerComponents(stok::TypeRegistry &registry) {
     registry.registerComponent<Health>("fps_game.Health")
         .field("current", &Health::current).range(0.0, 10000.0).tooltip("Hit points left")
         .field("max", &Health::max).range(1.0, 10000.0).tooltip("Hit points at full health");
+    registry.registerComponent<Door>("fps_game.Door")
+        .field("open", &Door::open).tooltip("Slides up while true")
+        .field("closedY", &Door::closedY).tooltip("Height of the closed door")
+        .field("openHeight", &Door::openHeight).range(0.0, 100.0).tooltip("Meters the door slides up")
+        .field("speed", &Door::speed).range(0.0, 100.0).tooltip("Meters per second")
+        .field("progress", &Door::progress).range(0.0, 100.0).tooltip("Meters opened now");
+    registry.registerComponent<Trigger>("fps_game.Trigger")
+        .field("watch", &Trigger::watch).tooltip("Name of the entity that sets it off")
+        .field("radius", &Trigger::radius).range(0.0, 1000.0)
+        .field("event", &Trigger::event).tooltip("Event emitted once")
+        .field("fired", &Trigger::fired);
+    registry.registerComponent<Mover>("fps_game.Mover")
+        .field("velocity", &Mover::velocity).tooltip("Meters per second");
 }
 
 } // namespace fps_game

@@ -1,0 +1,298 @@
+#include "stok/game/gameplay.hpp"
+
+#include "stok/core/frame_stats.hpp"
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+#include "stok/scene/components.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace stok::game {
+
+namespace {
+
+STOK_DEFINE_LOG_CATEGORY(GameLog, "game")
+
+constexpr size_t SOUND_LOG_LIMIT = 64;
+
+Entity toEntity(EntityId id) {
+    return static_cast<Entity>(id);
+}
+
+EntityId toId(Entity entity) {
+    return static_cast<EntityId>(entity);
+}
+
+bool isAlive(World &world, EntityId id) {
+    return id != NO_ENTITY && world.valid(toEntity(id));
+}
+
+} // namespace
+
+Gameplay::Gameplay(World &world) : world_(world) {
+    // events emitted by anyone on the bus (also GameEvent published by engine code) reach the handlers
+    subscription_ = world.events().subscribe<GameEvent>([this](const GameEvent &event) {
+        STOK_PROFILE_ZONE("Gameplay::dispatch");
+        std::vector<HandlerId> ids; // handlers may be added or removed while they run
+        for (const Handler &handler : handlers_) {
+            if (handler.name == event.name) {
+                ids.push_back(handler.id);
+            }
+        }
+        for (const HandlerId id : ids) {
+            const auto it = std::find_if(handlers_.begin(), handlers_.end(), [&](const Handler &h) { return h.id == id; });
+            if (it != handlers_.end()) {
+                const std::function<void(EntityId)> function = it->function; // the vector may change inside the call
+                function(event.subject);
+            }
+        }
+    });
+}
+
+Gameplay::~Gameplay() = default;
+
+bool Gameplay::registerSystems() {
+    return world_.addSystem(Stage::PreSimulation, "gameplay_timers", [this](World &, const StageContext &context) { tick(context.dt); });
+}
+
+void Gameplay::tick(double dt) {
+    STOK_PROFILE_ZONE("Gameplay::tick");
+    time_ += dt;
+    // a timer may make or cancel timers: fire by id, one at a time, earliest first
+    for (;;) {
+        Timer *next = nullptr;
+        for (Timer &timer : timers_) {
+            if (timer.due <= time_ && (!next || timer.due < next->due)) {
+                next = &timer;
+            }
+        }
+        if (!next) {
+            break;
+        }
+        const TimerId id = next->id;
+        const std::function<void()> callback = next->callback;
+        if (next->repeat) {
+            next->due += std::max(next->interval, 1e-6);
+        } else {
+            timers_.erase(timers_.begin() + (next - timers_.data()));
+        }
+        ++timersFired_;
+        callback();
+        (void)id;
+    }
+}
+
+void Gameplay::clearCallbacks() {
+    timers_.clear();
+    handlers_.clear();
+    ++epoch_;
+    STOK_LOG_INFO(GameLog, "gameplay callbacks cleared (epoch {})", epoch_);
+}
+
+TimerId Gameplay::addTimer(double seconds, bool repeat, std::function<void()> callback) {
+    if (!callback) {
+        return 0;
+    }
+    Timer timer;
+    timer.id = nextTimer_++;
+    timer.interval = std::max(seconds, 0.0);
+    timer.due = time_ + timer.interval;
+    timer.repeat = repeat;
+    timer.callback = std::move(callback);
+    timers_.push_back(std::move(timer));
+    return timers_.back().id;
+}
+
+bool Gameplay::cancelTimer(TimerId id) {
+    const auto it = std::find_if(timers_.begin(), timers_.end(), [&](const Timer &t) { return t.id == id; });
+    if (it == timers_.end()) {
+        return false;
+    }
+    timers_.erase(it);
+    return true;
+}
+
+HandlerId Gameplay::addHandler(std::string name, std::function<void(EntityId)> handler) {
+    if (!handler) {
+        return 0;
+    }
+    handlers_.push_back({nextHandler_++, std::move(name), std::move(handler)});
+    return handlers_.back().id;
+}
+
+bool Gameplay::removeHandler(HandlerId id) {
+    const auto it = std::find_if(handlers_.begin(), handlers_.end(), [&](const Handler &h) { return h.id == id; });
+    if (it == handlers_.end()) {
+        return false;
+    }
+    handlers_.erase(it);
+    return true;
+}
+
+void Gameplay::emit(const std::string &name, EntityId subject) {
+    ++eventsEmitted_;
+    world_.events().publish(GameEvent{name, subject});
+}
+
+void Gameplay::playSound(std::string_view name, const glm::vec3 &position) {
+    ++sounds_;
+    char stamp[32];
+    std::snprintf(stamp, sizeof stamp, "@%.2f", time_);
+    soundLog_.push_back(std::string(name) + stamp);
+    if (soundLog_.size() > SOUND_LOG_LIMIT) {
+        soundLog_.erase(soundLog_.begin());
+    }
+    if (sound_) {
+        sound_(name, position);
+    }
+}
+
+std::optional<RayHit> Gameplay::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const {
+    ++raycasts_;
+    return raycast_ ? raycast_(origin, direction, maxDistance) : std::nullopt;
+}
+
+void Gameplay::publishStats(FrameStats &out) const {
+    out.setCounter("game.timers", static_cast<int64_t>(timers_.size()));
+    out.setCounter("game.handlers", static_cast<int64_t>(handlers_.size()));
+    out.setCounter("game.timers_fired", timersFired_);
+    out.setCounter("game.events_emitted", eventsEmitted_);
+    out.setCounter("game.sounds", sounds_);
+    out.setCounter("game.raycasts", raycasts_);
+    std::string log;
+    for (const std::string &entry : soundLog_) {
+        log += (log.empty() ? "" : ",") + entry;
+    }
+    out.setRunValue("game.sound_log", log);
+}
+
+void attachGameplay(World &world, Gameplay *gameplay) {
+    auto &ctx = world.registry().ctx();
+    if (Gameplay **slot = ctx.find<Gameplay *>()) {
+        *slot = gameplay;
+    } else {
+        ctx.emplace<Gameplay *>(gameplay);
+    }
+}
+
+Gameplay *gameplay(World &world) {
+    Gameplay **slot = world.registry().ctx().find<Gameplay *>();
+    return slot ? *slot : nullptr;
+}
+
+EntityId spawn(World &world, std::string_view name, const glm::vec3 &position) {
+    const Entity entity = world.create();
+    world.registry().emplace<Name>(entity, Name{std::string(name)});
+    world.registry().emplace<Transform>(entity, Transform{.position = position});
+    return toId(entity);
+}
+
+void destroy(World &world, EntityId entity) {
+    if (isAlive(world, entity)) {
+        world.destroy(toEntity(entity));
+    }
+}
+
+bool alive(World &world, EntityId entity) {
+    return isAlive(world, entity);
+}
+
+EntityId find(World &world, std::string_view name) {
+    for (const Entity entity : world.registry().view<Name>()) {
+        if (world.registry().get<Name>(entity).value == name) {
+            return toId(entity);
+        }
+    }
+    return NO_ENTITY;
+}
+
+std::string name(World &world, EntityId entity) {
+    if (!isAlive(world, entity)) {
+        return {};
+    }
+    const Name *n = world.registry().try_get<Name>(toEntity(entity));
+    return n ? n->value : std::string();
+}
+
+glm::vec3 position(World &world, EntityId entity) {
+    const Transform *t = isAlive(world, entity) ? world.registry().try_get<Transform>(toEntity(entity)) : nullptr;
+    return t ? t->position : glm::vec3(0.0f);
+}
+
+void setPosition(World &world, EntityId entity, const glm::vec3 &position) {
+    if (Transform *t = isAlive(world, entity) ? world.registry().try_get<Transform>(toEntity(entity)) : nullptr) {
+        t->position = position;
+    }
+}
+
+glm::quat rotation(World &world, EntityId entity) {
+    const Transform *t = isAlive(world, entity) ? world.registry().try_get<Transform>(toEntity(entity)) : nullptr;
+    return t ? t->rotation : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+}
+
+void setRotation(World &world, EntityId entity, const glm::quat &rotation) {
+    if (Transform *t = isAlive(world, entity) ? world.registry().try_get<Transform>(toEntity(entity)) : nullptr) {
+        t->rotation = rotation;
+    }
+}
+
+std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) {
+    Gameplay *g = gameplay(world);
+    return g ? g->raycast(origin, direction, maxDistance) : std::nullopt;
+}
+
+void playSound(World &world, std::string_view name, const glm::vec3 &position) {
+    if (Gameplay *g = gameplay(world)) {
+        g->playSound(name, position);
+    }
+}
+
+HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler) {
+    Gameplay *g = gameplay(world);
+    return g ? g->addHandler(name, std::move(handler)) : 0;
+}
+
+void offEvent(World &world, HandlerId id) {
+    if (Gameplay *g = gameplay(world)) {
+        g->removeHandler(id);
+    }
+}
+
+void emit(World &world, const std::string &name, EntityId subject) {
+    if (Gameplay *g = gameplay(world)) {
+        g->emit(name, subject);
+    }
+}
+
+TimerId after(World &world, double seconds, std::function<void()> callback) {
+    Gameplay *g = gameplay(world);
+    return g ? g->addTimer(seconds, false, std::move(callback)) : 0;
+}
+
+TimerId every(World &world, double seconds, std::function<void()> callback) {
+    Gameplay *g = gameplay(world);
+    return g ? g->addTimer(seconds, true, std::move(callback)) : 0;
+}
+
+void cancel(World &world, TimerId id) {
+    if (Gameplay *g = gameplay(world)) {
+        g->cancelTimer(id);
+    }
+}
+
+double time(World &world) {
+    const Gameplay *g = gameplay(world);
+    return g ? g->time() : 0.0;
+}
+
+bool callbacksStale(World &world, uint32_t &seen) {
+    const Gameplay *g = gameplay(world);
+    if (!g || g->epoch() == seen) {
+        return false;
+    }
+    seen = g->epoch();
+    return true;
+}
+
+} // namespace stok::game

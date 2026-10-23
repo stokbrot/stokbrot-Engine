@@ -1,0 +1,168 @@
+#pragma once
+
+#include "stok/core/export.hpp"
+#include "stok/game/data_store.hpp"
+#include "stok/scene/world.hpp"
+
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// The gameplay façade (Task 8.6, decision 065): free functions over handles, the only engine surface a game module (fps_game) uses besides
+// reflection and the module API. It is also the list a scripting layer would bind later: nothing here needs a pointer, a template or an ECS type.
+//
+//   void onTrigger(stok::World &w) {
+//       using namespace stok::game;
+//       EntityId door = find(w, "door");
+//       onEvent(w, "alarm.start", [&w](EntityId who) { playSound(w, "siren", position(w, who)); });
+//       after(w, 2.0, [&w, door] { emit(w, "door.open", door); });
+//       if (auto hit = raycast(w, position(w, door), {0, 0, 1}, 10.0f)) { destroy(w, hit->entity); }
+//   }
+//
+// Handles are plain integers (EntityId, TimerId, HandlerId); a handle of a destroyed entity is simply "not alive" and every function accepts it.
+// The services live in the world (attachGameplay), the engine glues physics and audio in through the two backend hooks, so this module needs
+// neither. Time is simulation time: timers run in a PreSimulation system with the fixed tick, so a run with --fixed-dt is deterministic.
+//
+// Callbacks are code of the game module. They must not outlive it: the program calls Gameplay::clearCallbacks() before a module reload (timers,
+// event handlers) and a module registers its handlers again when callbacksStale() says so. Main thread only.
+
+namespace stok::game {
+
+using EntityId = uint32_t;
+inline constexpr EntityId NO_ENTITY = 0xFFFFFFFFu;
+using TimerId = uint32_t; // 0 = none
+using HandlerId = uint32_t; // 0 = none
+
+struct RayHit {
+    EntityId entity = NO_ENTITY; // NO_ENTITY when the hit body has no entity
+    glm::vec3 point{0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    float distance = 0.0f;
+};
+
+// Published on the world's EventBus by emit(), so engine code can listen too.
+struct GameEvent {
+    std::string name;
+    EntityId subject = NO_ENTITY;
+};
+
+// The services behind the functions. Create one, give it the backends, attach it to the world. The program owns it.
+class STOK_API Gameplay {
+  public:
+    using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance)>;
+    using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
+
+    explicit Gameplay(World &world);
+    ~Gameplay();
+    Gameplay(const Gameplay &) = delete;
+    Gameplay &operator=(const Gameplay &) = delete;
+
+    void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
+    void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
+
+    // Adds the "gameplay_timers" system (PreSimulation) that advances time and fires timers. Call once, before the first tick.
+    bool registerSystems();
+
+    // Drops every timer and event handler and bumps the epoch (module hot reload). Time keeps running.
+    void clearCallbacks();
+
+    // Timers and handlers are in the order they were made. A timer that fires may make or cancel timers.
+    TimerId addTimer(double seconds, bool repeat, std::function<void()> callback);
+    bool cancelTimer(TimerId id);
+    HandlerId addHandler(std::string name, std::function<void(EntityId)> handler);
+    bool removeHandler(HandlerId id);
+    void emit(const std::string &name, EntityId subject);
+
+    void playSound(std::string_view name, const glm::vec3 &position);
+    std::optional<RayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const;
+
+    double time() const { return time_; } // simulation seconds
+    uint32_t epoch() const { return epoch_; }
+    // Sounds requested so far, in order (the last 64 are kept), for tests and the stats run value "game.sounds".
+    const std::vector<std::string> &soundLog() const { return soundLog_; }
+
+    // game.timers, game.handlers, game.events_emitted, game.timers_fired, game.sounds, game.raycasts; run value game.sound_log ("name@time,...").
+    void publishStats(FrameStats &out) const;
+
+  private:
+    struct Timer {
+        TimerId id = 0;
+        double due = 0.0;
+        double interval = 0.0;
+        bool repeat = false;
+        std::function<void()> callback;
+    };
+    struct Handler {
+        HandlerId id = 0;
+        std::string name;
+        std::function<void(EntityId)> function;
+    };
+    void tick(double dt);
+
+    World &world_;
+    EventBus::Subscription subscription_;
+    RaycastBackend raycast_;
+    SoundBackend sound_;
+    std::vector<Timer> timers_;
+    std::vector<Handler> handlers_;
+    std::vector<std::string> soundLog_;
+    double time_ = 0.0;
+    uint32_t epoch_ = 0;
+    uint32_t nextTimer_ = 1;
+    uint32_t nextHandler_ = 1;
+    mutable int64_t raycasts_ = 0;
+    int64_t timersFired_ = 0;
+    int64_t eventsEmitted_ = 0;
+    int64_t sounds_ = 0;
+};
+
+STOK_API void attachGameplay(World &world, Gameplay *gameplay); // null detaches
+STOK_API Gameplay *gameplay(World &world);                     // null if none attached; the functions below do nothing then
+
+// Entities
+STOK_API EntityId spawn(World &world, std::string_view name, const glm::vec3 &position);
+STOK_API void destroy(World &world, EntityId entity);
+STOK_API bool alive(World &world, EntityId entity);
+STOK_API EntityId find(World &world, std::string_view name);  // first entity with that Name, NO_ENTITY if none
+STOK_API std::string name(World &world, EntityId entity);     // "" if not alive or unnamed
+
+// Transform (local position and rotation; the world matrix follows by itself)
+STOK_API glm::vec3 position(World &world, EntityId entity);   // (0,0,0) if not alive
+STOK_API void setPosition(World &world, EntityId entity, const glm::vec3 &position);
+STOK_API glm::quat rotation(World &world, EntityId entity);
+STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotation);
+
+// World queries and sounds (need the backends the program connected; without them: no hit, no sound, counted as nothing)
+STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance);
+STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+
+// Events (names are free text, "door.open"); handlers get the subject of the event
+STOK_API HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler);
+STOK_API void offEvent(World &world, HandlerId id);
+STOK_API void emit(World &world, const std::string &name, EntityId subject = NO_ENTITY);
+
+// Timers (simulation seconds)
+STOK_API TimerId after(World &world, double seconds, std::function<void()> callback);
+STOK_API TimerId every(World &world, double seconds, std::function<void()> callback);
+STOK_API void cancel(World &world, TimerId id);
+STOK_API double time(World &world);
+
+// Data files (Task 8.5): the object of project://data/<name>.json if it is loaded and its struct is T. Do not keep the pointer across frames.
+template <class T>
+const T *data(World &world, std::string_view name) {
+    const DataStore *store = dataStore(world);
+    return store ? store->get<T>(name) : nullptr;
+}
+
+// True once per callback reset: a module keeps `uint32_t seen = UINT32_MAX;` and registers its handlers when this returns true (first run and
+// after every module reload).
+STOK_API bool callbacksStale(World &world, uint32_t &seen);
+
+} // namespace stok::game

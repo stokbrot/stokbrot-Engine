@@ -6,7 +6,7 @@ target_link_libraries(fps_game_components PUBLIC stok::engine)
 stok_target_defaults(fps_game_components)
 
 # The game module (Task 8.2, decision 061): fps_game.dll next to the executables; the project file names it (settings.gameModule).
-add_library(fps_game MODULE src/module.cpp)
+add_library(fps_game MODULE src/module.cpp src/level.cpp)
 target_link_libraries(fps_game PRIVATE fps_game_components stok::engine)
 stok_target_defaults(fps_game)
 # a module is a DLL on Windows but CMake files MODULE targets under the library directory: put it next to the executables

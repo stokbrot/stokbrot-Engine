@@ -98,14 +98,14 @@ TEST_CASE("GameModule: the fps_game module registers its component and its syste
 
     stok::TypeRegistry types;
     CHECK(module->registerTypes(types, &error));
-    CHECK(module->componentCount() == 1);
+    CHECK(module->componentCount() == 4); // Health, Door, Trigger, Mover
     CHECK(types.find("fps_game.Health") != nullptr);
 
     stok::World world;
     CHECK(module->registerSystems(world, &error));
-    REQUIRE(module->systemCount() == 1);
-    CHECK(module->systems()[0].first == stok::Stage::PostSimulation);
-    CHECK(module->systems()[0].second == "fps_game.clamp_health");
+    REQUIRE(module->systemCount() == 5); // level_handlers, movers, triggers, doors, clamp_health
+    CHECK(module->systems().back().first == stok::Stage::PostSimulation);
+    CHECK(module->systems().back().second == "fps_game.clamp_health");
 
     // registering the same module into the same world again is refused (duplicate system name), not silently doubled
     stok::GameModule::open(STOK_TEST_FPS_GAME_MODULE, &error)->registerSystems(world, &error);

@@ -27,6 +27,19 @@ struct SpawnTable {
     std::vector<SpawnWave> waves;
 };
 
+// One step of the alarm: `at` seconds after "alarm.start", play `sound` at `target` and/or emit `event` with `target` as the subject.
+struct AlarmStep {
+    float at = 0.0f;
+    std::string sound;           // empty = no sound
+    std::string event;           // empty = no event
+    std::string target = "door"; // name of an entity in the scene
+};
+
+// project://data/alarm.json, "$type": "fps_game.AlarmSequence".
+struct AlarmSequence {
+    std::vector<AlarmStep> steps;
+};
+
 // Describes the game's data structs to the engine ("fps_game.Tuning", "fps_game.SpawnWave", "fps_game.SpawnTable").
 void registerData(stok::TypeRegistry &registry);
 

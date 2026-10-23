@@ -20,6 +20,7 @@
 #include "stok/core/vfs.hpp"
 #include "stok/game/data_store.hpp"
 #include "stok/game/game_module.hpp"
+#include "stok/game/gameplay.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
@@ -175,6 +176,7 @@ int main(int argc, char **argv) {
     bool gameHotReload = false;                     // game.hot_reload
     std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
     bool dataHotReload = false;                     // data.hot_reload
+    std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; physics and audio backends are not connected here
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -227,6 +229,9 @@ int main(int argc, char **argv) {
         }
         if (dataFiles) {
             dataFiles->publishStats(stats);
+        }
+        if (gameplay) {
+            gameplay->publishStats(stats);
         }
         if (gameHost) {
             gameHost->publishStats(stats);
@@ -366,6 +371,9 @@ int main(int argc, char **argv) {
             typeRegistry.emplace();
             stok::registerBuiltinComponents(*typeRegistry);
             // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
+            gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
+            gameplay->registerSystems();
+            stok::game::attachGameplay(world, &*gameplay);
             gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");
             if (gameHost->load(*typeRegistry, world, &moduleError)) {
                 std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n", gameHost->module()->name().c_str(),
@@ -846,6 +854,9 @@ int main(int argc, char **argv) {
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
+            if (gameplay) {
+                gameplay->clearCallbacks(); // timers and handlers are code of the module that is about to go away
+            }
             if (dataFiles) {
                 dataFiles->suspend(); // the module's data structs go away with it
             }

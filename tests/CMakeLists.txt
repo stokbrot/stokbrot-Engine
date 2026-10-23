@@ -108,6 +108,7 @@ add_executable(stok_tests
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/editor/src)
 target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
+target_sources(stok_tests PRIVATE game/gameplay_tests.cpp)
 if(STOK_SHARED_ENGINE)
     target_sources(stok_tests PRIVATE core/shared_engine_tests.cpp)
     target_link_libraries(stok_tests PRIVATE stok_probe_module)
@@ -171,6 +172,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/data_reload_smoke.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_data_probe_module>)
     set_tests_properties(data_reload_smoke PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 8.6: the door and the alarm of fps_game, from the module plus project://data/alarm.json, deterministic with --fixed-dt
+    add_test(NAME door_alarm_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
 endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)
