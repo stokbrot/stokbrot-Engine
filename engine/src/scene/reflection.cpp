@@ -258,6 +258,25 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("intensity", &LightComponent::intensity).range(0.0, 1000000.0)
         .field("range", &LightComponent::range).range(0.0, 100000.0)
         .field("castsShadows", &LightComponent::castsShadows);
+    registry.registerComponent<RigidBody>("RigidBody")
+        .field("kind", &RigidBody::kind).enumNames({"Static", "Kinematic", "Dynamic"})
+        .field("mass", &RigidBody::mass).range(0.0, 1000000.0).tooltip("kg, 0 = from the collider volume at 1000 kg/m^3")
+        .field("friction", &RigidBody::friction).range(0.0, 10.0).step(0.05)
+        .field("restitution", &RigidBody::restitution).range(0.0, 1.0).step(0.05)
+        .field("linearDamping", &RigidBody::linearDamping).range(0.0, 100.0)
+        .field("angularDamping", &RigidBody::angularDamping).range(0.0, 100.0)
+        .field("gravityFactor", &RigidBody::gravityFactor).range(-10.0, 10.0);
+    registry.registerComponent<Collider>("Collider")
+        .field("shape", &Collider::shape).enumNames({"Box", "Sphere", "Capsule"})
+        .field("halfExtents", &Collider::halfExtents).step(0.1).tooltip("Box: half the size along each axis, before the entity's scale")
+        .field("radius", &Collider::radius).range(0.001, 10000.0).step(0.1).tooltip("Sphere and capsule")
+        .field("halfHeight", &Collider::halfHeight).range(0.0, 10000.0).step(0.1).tooltip("Capsule: half the straight part")
+        .field("layer", &Collider::layer).tooltip("Physics layer name; empty = the default of the body kind")
+        .field("surface", &Collider::surface).tooltip("Surface name (footsteps, impacts); empty = default")
+        .field("trigger", &Collider::trigger).tooltip("Reports overlaps, blocks nothing")
+        .field("contactEvents", &Collider::contactEvents)
+        .field("enterEvent", &Collider::enterEvent).tooltip("Game event when a body enters this trigger; the subject is the entering entity")
+        .field("exitEvent", &Collider::exitEvent).tooltip("Game event when a body leaves this trigger");
     registry.registerComponent<Static>("Static");
 }
 

@@ -24,6 +24,7 @@
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
+#include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/reflection.hpp"
@@ -176,7 +177,9 @@ int main(int argc, char **argv) {
     bool gameHotReload = false;                     // game.hot_reload
     std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
     bool dataHotReload = false;                     // data.hot_reload
-    std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; physics and audio backends are not connected here
+    std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is physics (Task 9.1), audio is not connected here
+    std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
+    stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -229,6 +232,9 @@ int main(int argc, char **argv) {
         }
         if (dataFiles) {
             dataFiles->publishStats(stats);
+        }
+        if (physics) {
+            physics->publishStats(stats);
         }
         if (gameplay) {
             gameplay->publishStats(stats);
@@ -351,6 +357,15 @@ int main(int argc, char **argv) {
         }
     }
 
+    // Task 9.1: the physics world is the player's; its systems come first in their stages. Without a game module nobody listens to the events.
+    physics.emplace(world);
+    physics->install();
+    triggerForward = world.events().subscribe<stok::PhysicsTriggerEvent>([&](const stok::PhysicsTriggerEvent &event) {
+        if (gameplay) {
+            gameplay->emit(event.name, event.subject == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(event.subject));
+        }
+    });
+
     std::optional<stok::Project> project;
     if (options.project) {
         stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
@@ -372,6 +387,14 @@ int main(int argc, char **argv) {
             stok::registerBuiltinComponents(*typeRegistry);
             // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
             gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
+            gameplay->setRaycastBackend([&physics](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) -> std::optional<stok::game::RayHit> {
+                const std::optional<stok::PhysicsRayHit> hit = physics ? physics->raycast(origin, direction, maxDistance) : std::nullopt;
+                if (!hit) {
+                    return std::nullopt;
+                }
+                return stok::game::RayHit{hit->entity == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(hit->entity), hit->point,
+                                          hit->normal, hit->distance, hit->surface};
+            });
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);
             gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");

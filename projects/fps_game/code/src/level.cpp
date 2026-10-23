@@ -60,6 +60,26 @@ void registerLevelSystems(stok::SystemRegistrar &systems) {
             game::setPosition(world, id, game::position(world, id) + world.registry().get<Mover>(entity).velocity * static_cast<float>(context.dt));
         }
     });
+    systems.add(stok::Stage::PostSimulation, "ray_probes", [](stok::World &world, const stok::StageContext &) {
+        for (const stok::Entity entity : world.registry().view<RayProbe>()) {
+            RayProbe &probe = world.registry().get<RayProbe>(entity);
+            if (probe.done) {
+                continue;
+            }
+            const game::EntityId self = static_cast<game::EntityId>(entity);
+            const auto hit = game::raycast(world, game::position(world, self), probe.direction, probe.maxDistance);
+            if (!hit) {
+                continue;
+            }
+            probe.done = true; // before emit: a handler must not see it armed again
+            probe.hitName = game::name(world, hit->entity);
+            probe.hitDistance = hit->distance;
+            probe.hitSurface = hit->surface;
+            if (!probe.event.empty()) {
+                game::emit(world, probe.event, hit->entity);
+            }
+        }
+    });
     systems.add(stok::Stage::PostSimulation, "triggers", [](stok::World &world, const stok::StageContext &) {
         for (const stok::Entity entity : world.registry().view<Trigger>()) {
             Trigger &trigger = world.registry().get<Trigger>(entity);

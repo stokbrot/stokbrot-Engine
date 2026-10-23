@@ -79,6 +79,35 @@ struct LightComponent {
     bool castsShadows = false;
 };
 
+// Physics components (Task 9.1, decision 067). The `runtime` module (PhysicsRuntime) turns them into bodies of the physics world; this module only
+// holds the data. A Collider alone is a static body (a trigger one is kinematic, in the "trigger" layer); a RigidBody next to it says how it moves.
+enum class BodyKind : uint8_t { Static, Kinematic, Dynamic };
+struct RigidBody {
+    BodyKind kind = BodyKind::Dynamic;
+    float mass = 0.0f; // kg, 0 = from the volume at 1000 kg/m^3
+    float friction = 0.5f;
+    float restitution = 0.0f;
+    float linearDamping = 0.0f;
+    float angularDamping = 0.05f;
+    float gravityFactor = 1.0f;
+};
+
+enum class ColliderShape : uint8_t { Box, Sphere, Capsule };
+// Sizes are local: the entity's scale multiplies them when the body is made. Box: halfExtents; sphere: radius; capsule: radius and halfHeight
+// (half the straight part along local Y).
+struct Collider {
+    ColliderShape shape = ColliderShape::Box;
+    glm::vec3 halfExtents{0.5f};
+    float radius = 0.5f;
+    float halfHeight = 0.5f;
+    std::string layer;   // empty = the default of the body kind (see physics_world.hpp)
+    std::string surface; // empty = "default"
+    bool trigger = false; // overlaps are reported, nothing is blocked
+    bool contactEvents = false;
+    std::string enterEvent; // game event published when a body enters the trigger (the subject is the entering entity)
+    std::string exitEvent;  // ... and when it leaves
+};
+
 // Tags. Static: never moves by itself (its Transform is not watched for changes), it still follows a moving parent.
 // TransformDirty: the local transform changed (or the entity is new); the next update recomputes this entity and its subtree.
 struct Static {};

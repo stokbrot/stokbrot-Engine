@@ -37,6 +37,18 @@ struct Mover {
     glm::vec3 velocity{0.0f};
 };
 
+// Casts a ray from its entity along `direction` (world space) every tick until it hits something, then stops: the hit is recorded here and `event`
+// is emitted with the hit entity as subject. A scenario-test fixture for the raycast of the facade (and what a weapon will build on).
+struct RayProbe {
+    glm::vec3 direction{0.0f, -1.0f, 0.0f};
+    float maxDistance = 10.0f;
+    std::string event;
+    bool done = false;
+    std::string hitName;
+    float hitDistance = -1.0f;
+    std::string hitSurface;
+};
+
 // Describes the game's components to the engine (scene files, the inspector): "fps_game.Health".
 void registerComponents(stok::TypeRegistry &registry);
 

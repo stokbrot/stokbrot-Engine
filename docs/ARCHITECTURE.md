@@ -376,7 +376,7 @@ The device layer turns keyboard, mouse and gamepad activity into state. The acti
 
 - **What:** `PhysicsWorld::create(PhysicsConfig, &error)` wraps Jolt 5.6.0 (PRIVATE dependency, module `physics` includes `core` only). Metres, kilograms, seconds, Y up. Bodies are `PhysicsBodyId`s (Jolt's index + sequence number: a destroyed id is refused everywhere, never reused until the sequence wraps); shapes are box, sphere and capsule (`PhysicsShapeDesc`), body types Static / Kinematic / Dynamic.
 - **Layers:** up to 16 named layers with a symmetric collide matrix (`PhysicsLayerDesc::collidesWith`, naming a pair on one side is enough). Defaults: `static`, `dynamic`, `character`, `trigger` (table in the header). A static layer holds only static bodies, a moving layer only dynamic and kinematic ones (checked at creation and in `setLayer`, which also wakes the body).
-- **Stepping:** `step(dt)` (0 < dt <= 0.25) runs `PhysicsSystem::Update` on the caller's thread with a single-threaded job system; the same bodies and calls give bit-identical results (test). Call it from the fixed tick. Not wired into the runtime stages yet (that comes with the components in a later task).
+- **Stepping:** `step(dt)` (0 < dt <= 0.25) runs `PhysicsSystem::Update` on the caller's thread with a single-threaded job system; the same bodies and calls give bit-identical results (test). Call it from the fixed tick. Wired into the world by `PhysicsRuntime` (Task 9.1, below).
 - **Observability:** log category `physics`, Tracy zones `PhysicsWorld::create/createBody/step/debugDraw`, `reportStats(FrameStats&)` sets `physics.bodies`, `.activeBodies`, `.steps`, `.bodiesCreated`, `.bodiesDestroyed`, `.updateErrors`, `.stepMicros`, `.totalStepMillis`. `debugDraw(DebugDraw&, depth)` outlines every body (static grey, awake dynamic green, sleeping blue, kinematic yellow) through Task 7.2.
 - **Tests:** `Physics: ...` (11, `tests/physics/physics_world_tests.cpp`, no GPU): box drop rest height, free fall against the closed form, a 6-box stack, bit-identical double run, layers, kinematic push, impulses and forces, stale ids, bad input, sphere and capsule rest height, stats and outlines. Not done: , the character (7.6), mesh and heightfield shapes, joints, ECS components, cvars.
 
@@ -637,6 +637,14 @@ Components `MeshRenderer`, `CameraComponent`, `LightComponent` live in `scene` (
 (render) and `stok::LightType` (render) exist. The player's `render.debug_model` (with materials) is now a model entity plus a camera entity; the fly
 camera is a Presentation system (`fly_camera`) that writes the camera entity's `Transform`. The palette model (`render.model_materials=false`) and
 test scenes still fill the render list by hand.
+
+### Physics in the world (`stok/runtime/physics_runtime.hpp`, Task 9.1, decision 067)
+
+- **Components:** `Collider` (shape box/sphere/capsule, sizes, layer, surface, `trigger`, `contactEvents`, `enterEvent`/`exitEvent`) and `RigidBody` (kind, mass, friction, restitution, damping, gravityFactor) in `stok/scene/components.hpp`. A Collider alone is static (trigger: kinematic, layer "trigger"); a RigidBody picks dynamic/kinematic.
+- **Systems:** `PhysicsRuntime` (the player makes one for every run) adds PreSimulation `physics_create` (bodies for new Colliders, destroys those of lost Colliders or dead entities) and Physics `physics_step` (kinematic poses pushed with `moveKinematic`, `step(dt)`, awake dynamic bodies written to `Transform`, trigger events published as `PhysicsTriggerEvent`; the player forwards them as `GameEvent` with the entering entity as subject).
+- **Queries:** `PhysicsRuntime::raycast` (solid layers only) is the façade's raycast backend; `game::RayHit` carries the entity and the surface name.
+- **Observability:** log category `physics.runtime`, Tracy zones `PhysicsRuntime::createBodies/step/raycast`, stats `physics.*` and `physics.runtime.{bodiesCreated,bodiesDestroyed,poseWrites,kinematicPushes,triggerEvents,raycasts}`.
+- **Test:** ctest `physics_world_scenario` (dropped crate rests at y = 0.5, collider-only crate stays, fps_game `RayProbe` hits the ground 3 m down, a trigger's enterEvent reaches the alarm handler, bit-identical second run).
 
 ### Reflection (`stok/scene/reflection.hpp`, Task 4.4, decision 027)
 

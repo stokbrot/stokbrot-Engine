@@ -1,0 +1,5 @@
+# 067 Physics in the world: Collider/RigidBody components, PhysicsRuntime in `runtime`, the player forwards events
+
+- Task 9.1: `Collider` and `RigidBody` are plain components in `scene` (reflected, in scene files; enums by name). `runtime` (now allowed to include `physics`) owns the glue: `PhysicsRuntime` makes bodies, steps them in `Stage::Physics` and writes dynamic poses into `Transform`.
+- A Collider alone is a static body (a trigger one: kinematic in layer "trigger", because sensors need a moving layer); the RigidBody says dynamic/kinematic. No collider offset (the physics world has no compound shapes yet). Entity scale sizes the shape when the body is made; bodies are not resized afterwards.
+- `runtime` cannot include the game façade, so trigger events are `PhysicsTriggerEvent` on the world's event bus and the player turns them into `GameEvent`s; the player also gives the façade its raycast backend (`RayHit` gained `surface`). `transform_snapshot` order was left alone: it only copies WorldTransform, so it does not matter where in PreSimulation it runs.

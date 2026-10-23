@@ -17,6 +17,14 @@ void registerComponents(stok::TypeRegistry &registry) {
         .field("radius", &Trigger::radius).range(0.0, 1000.0)
         .field("event", &Trigger::event).tooltip("Event emitted once")
         .field("fired", &Trigger::fired);
+    registry.registerComponent<RayProbe>("fps_game.RayProbe")
+        .field("direction", &RayProbe::direction)
+        .field("maxDistance", &RayProbe::maxDistance).range(0.0, 10000.0)
+        .field("event", &RayProbe::event).tooltip("Event emitted once with the hit entity as subject")
+        .field("done", &RayProbe::done)
+        .field("hitName", &RayProbe::hitName)
+        .field("hitDistance", &RayProbe::hitDistance)
+        .field("hitSurface", &RayProbe::hitSurface);
     registry.registerComponent<Mover>("fps_game.Mover")
         .field("velocity", &Mover::velocity).tooltip("Meters per second");
 }

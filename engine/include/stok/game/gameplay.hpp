@@ -45,6 +45,7 @@ struct RayHit {
     glm::vec3 point{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     float distance = 0.0f;
+    std::string surface; // the hit body's surface name ("default", "stone", ...), for footsteps and impacts
 };
 
 // Published on the world's EventBus by emit(), so engine code can listen too.

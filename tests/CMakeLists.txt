@@ -177,6 +177,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 9.1: Collider/RigidBody components become bodies; raycast and trigger events reach fps_game
+    add_test(NAME physics_world_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/physics_world_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(physics_world_scenario PROPERTIES LABELS fast TIMEOUT 180)
 endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)
