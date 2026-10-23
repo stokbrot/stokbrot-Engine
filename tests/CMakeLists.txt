@@ -182,6 +182,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/physics_world_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(physics_world_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 9.2: input actions drive a CharacterController, a PlayerCamera follows it (walk, jump, crouch, look, fov cvar)
+    add_test(NAME player_character_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_character_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(player_character_scenario PROPERTIES LABELS fast TIMEOUT 300)
 endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)

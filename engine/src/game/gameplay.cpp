@@ -242,6 +242,47 @@ std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::
     return g ? g->raycast(origin, direction, maxDistance) : std::nullopt;
 }
 
+namespace {
+const ActionState *actionsOf(World &world) {
+    Gameplay *g = gameplay(world);
+    return g ? g->actions() : nullptr;
+}
+} // namespace
+
+bool actionDown(World &world, std::string_view action) {
+    const ActionState *a = actionsOf(world);
+    return a && a->down(action);
+}
+
+bool actionPressed(World &world, std::string_view action) {
+    const ActionState *a = actionsOf(world);
+    return a && a->pressed(action);
+}
+
+bool actionReleased(World &world, std::string_view action) {
+    const ActionState *a = actionsOf(world);
+    return a && a->released(action);
+}
+
+float actionAxis(World &world, std::string_view action) {
+    const ActionState *a = actionsOf(world);
+    return a ? a->value(action) : 0.0f;
+}
+
+glm::vec2 actionAxis2(World &world, std::string_view action) {
+    const ActionState *a = actionsOf(world);
+    if (!a) {
+        return glm::vec2(0.0f);
+    }
+    const StickValue v = a->vec2(action);
+    return {v.x, v.y};
+}
+
+glm::vec2 lookAngles(World &world) {
+    Gameplay *g = gameplay(world);
+    return g ? g->lookAngles() : glm::vec2(0.0f);
+}
+
 void playSound(World &world, std::string_view name, const glm::vec3 &position) {
     if (Gameplay *g = gameplay(world)) {
         g->playSound(name, position);

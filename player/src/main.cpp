@@ -24,7 +24,9 @@
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
+#include "stok/platform/input_actions.hpp"
 #include "stok/runtime/physics_runtime.hpp"
+#include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/reflection.hpp"
@@ -180,6 +182,9 @@ int main(int argc, char **argv) {
     std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is physics (Task 9.1), audio is not connected here
     std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
     stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
+    std::optional<stok::PlayerRuntime> player;      // Task 9.2: character controller + camera rig driven by the input actions
+    std::optional<stok::ActionMap> actionMap;       // project://config/input.json
+    std::optional<stok::ActionState> actionState;
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -235,6 +240,13 @@ int main(int argc, char **argv) {
         }
         if (physics) {
             physics->publishStats(stats);
+        }
+        if (player) {
+            player->publishStats(stats);
+        }
+        if (actionState) {
+            stats.setCounter("input.actionUpdates", actionState->stats().updates);
+            stats.setCounter("input.actionPresses", actionState->stats().buttonPresses);
         }
         if (gameplay) {
             gameplay->publishStats(stats);
@@ -340,6 +352,7 @@ int main(int argc, char **argv) {
     stok::registerGameCVars(cvars);
     stok::registerDataCVars(cvars);
     registerFlyCameraCVars(cvars);
+    stok::registerPlayerCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -360,6 +373,8 @@ int main(int argc, char **argv) {
     // Task 9.1: the physics world is the player's; its systems come first in their stages. Without a game module nobody listens to the events.
     physics.emplace(world);
     physics->install();
+    player.emplace(world, *physics); // Task 9.2: its systems run after the physics ones
+    player->install();
     triggerForward = world.events().subscribe<stok::PhysicsTriggerEvent>([&](const stok::PhysicsTriggerEvent &event) {
         if (gameplay) {
             gameplay->emit(event.name, event.subject == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(event.subject));
@@ -493,6 +508,22 @@ int main(int argc, char **argv) {
         applyDeadzones();
         cvars.onChange("input.gamepad_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
         cvars.onChange("input.trigger_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
+    }
+    // Task 9.2: the project's input map (contexts gameplay / menu); without one the player has no actions and the fly camera stays
+    if (project && vfs.exists("project://config/input.json")) {
+        std::string actionError;
+        const std::optional<std::string> text = vfs.readText("project://config/input.json", &actionError);
+        actionMap = text ? stok::ActionMap::parse(*text, "project://config/input.json", &actionError) : std::nullopt;
+        if (actionMap) {
+            actionState.emplace(*actionMap);
+            player->setActions(&*actionState);
+            if (gameplay) {
+                gameplay->setActions(&*actionState);
+                gameplay->setLookBackend([&player] { return player ? player->lookAngles() : glm::vec2(0.0f); });
+            }
+        } else {
+            STOK_LOG_ERROR(Player, "input map: {}", actionError);
+        }
     }
     std::optional<stok::InputTrace> inputTrace;
     if (options.inputTrace) {
@@ -793,7 +824,7 @@ int main(int argc, char **argv) {
     int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
     auto lastFrameTime = Clock::now();
     const auto loopStart = lastFrameTime;
-    if (renderer && (testScene || debugModel || debugModelRef.valid() || cameraEntity != entt::null)) {
+    if (renderer && !player->hasRig() && (testScene || debugModel || debugModelRef.valid() || cameraEntity != entt::null)) { // a PlayerCamera replaces it
         flyCamera.emplace(testScene ? testScene->camera : debugCamera);
     }
     bool pointerCaptured = false; // by the fly camera while the right mouse button is held (not with --relative-mouse, which keeps it)
@@ -812,6 +843,9 @@ int main(int argc, char **argv) {
                 window->setRelativeMouseMode(pointerCaptured);
             }
         });
+    }
+    if (window && player->hasRig() && !options.relativeMouse) { // mouse look needs the pointer; the menu (Task 9.6) will give it back
+        window->setRelativeMouseMode(true);
     }
     const int64_t exitAfterReloads = std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
     gameHotReload = std::get<bool>(cvars.info("game.hot_reload")->value) && gameHost && gameHost->module();
@@ -874,6 +908,10 @@ int main(int argc, char **argv) {
                 input.apply(scripted.event);
             }
         }
+        if (actionState) { // the actions of this frame, from the input the scripted events just changed
+            actionState->update(input);
+            player->setSettings(stok::readPlayerSettings(cvars));
+        }
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
@@ -902,6 +940,7 @@ int main(int argc, char **argv) {
                 if (inputTrace) {
                     inputTrace->recordTick(edges);
                 }
+                player->setTickInput(edges);
                 world.runFixedTick(clock.tickSeconds()); // PreSimulation, Physics, PostSimulation
             }
             if (sceneRuntime) {

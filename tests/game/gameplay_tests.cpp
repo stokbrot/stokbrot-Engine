@@ -1,6 +1,8 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/game/gameplay.hpp"
 #include "stok/physics/physics_world.hpp"
+#include "stok/platform/input.hpp"
+#include "stok/platform/input_actions.hpp"
 
 #include <doctest/doctest.h>
 
@@ -178,4 +180,37 @@ TEST_CASE("Gameplay: raycast goes through the backend and finds the entity of a 
     CHECK(hit->entity == crate);
     CHECK(hit->distance == doctest::Approx(4.5f).epsilon(1e-3));
     CHECK_FALSE(game::raycast(f.world, {0, 1, 0}, {0, 0, -1}, 20.0f).has_value());
+}
+
+TEST_CASE("Gameplay: actions and look angles come from the program and read as zero without them") {
+    GameFixture f;
+    CHECK_FALSE(game::actionDown(f.world, "Jump"));
+    CHECK(game::actionAxis(f.world, "Zoom") == 0.0f);
+    CHECK(game::lookAngles(f.world) == glm::vec2(0.0f));
+
+    std::string error;
+    const auto map = stok::ActionMap::parse(R"({"version":1,"contexts":[{"name":"gameplay","actions":[
+        {"name":"Jump","type":"button","bindings":[{"key":"Space"}]},
+        {"name":"Move","type":"axis2d","bindings":[{"keys":{"up":"W","down":"S","left":"A","right":"D"}}]}]}]})", "test", &error);
+    REQUIRE_MESSAGE(map.has_value(), error);
+    stok::ActionState actions(*map);
+    f.gameplay.setActions(&actions);
+    f.gameplay.setLookBackend([] { return glm::vec2(0.5f, -0.25f); });
+
+    stok::InputState input;
+    stok::InputEvent space;
+    space.type = stok::InputEventType::KeyDown;
+    space.key = stok::Key::Space;
+    input.apply(space);
+    stok::InputEvent w = space;
+    w.key = stok::Key::W;
+    input.apply(w);
+    actions.update(input);
+    CHECK(game::actionDown(f.world, "Jump"));
+    CHECK(game::actionPressed(f.world, "Jump"));
+    CHECK_FALSE(game::actionReleased(f.world, "Jump"));
+    CHECK(game::actionAxis2(f.world, "Move") == glm::vec2(0.0f, 1.0f));
+    CHECK_FALSE(game::actionDown(f.world, "Unknown"));
+    CHECK(game::lookAngles(f.world) == glm::vec2(0.5f, -0.25f));
+    f.gameplay.setActions(nullptr);
 }

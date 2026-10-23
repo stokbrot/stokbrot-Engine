@@ -108,6 +108,33 @@ struct Collider {
     std::string exitEvent;  // ... and when it leaves
 };
 
+// Task 9.2 (decision 068). A capsule character driven by the physics world's character controller. The entity's Transform position is the FEET;
+// the player writes it back every tick (and the yaw of the camera rig into the rotation). `playerControlled`: the actions of the input map move
+// it (Move, Jump, Crouch, Run); otherwise it stands still until something else drives it (enemies, Task 9.9).
+struct CharacterController {
+    float walkSpeed = 4.0f;   // m/s
+    float runSpeed = 6.5f;
+    float crouchSpeed = 2.0f;
+    float jumpHeight = 1.0f;  // metres the feet rise
+    float radius = 0.3f;
+    float height = 1.8f;
+    float crouchHeight = 1.0f;
+    float stepHeight = 0.4f;
+    float maxSlopeDegrees = 45.0f;
+    bool playerControlled = false;
+};
+
+enum class PlayerCameraMode : uint8_t { FirstPerson, ThirdPerson };
+// Next to a CameraComponent (named PlayerCamera: stok::CameraRig is the rig maths in core): the camera follows the first CharacterController entity (or the entity named `follow`) with mouse look. The
+// player drives yaw and pitch from the Look action (cvars input.mouse_sensitivity, input.invert_y) and sets the CameraComponent's fovY from
+// the cvar camera.fov; viewModelFovY is left alone. A scene with a PlayerCamera does not get the fly camera.
+struct PlayerCamera {
+    PlayerCameraMode mode = PlayerCameraMode::FirstPerson;
+    std::string follow;         // entity name; empty = the first CharacterController
+    float armLength = 3.0f;     // third person
+    float shoulderOffset = 0.0f; // third person, metres to the right
+};
+
 // Tags. Static: never moves by itself (its Transform is not watched for changes), it still follows a moving parent.
 // TransformDirty: the local transform changed (or the entity is new); the next update recomputes this entity and its subtree.
 struct Static {};

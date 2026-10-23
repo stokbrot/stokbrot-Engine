@@ -277,6 +277,22 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("contactEvents", &Collider::contactEvents)
         .field("enterEvent", &Collider::enterEvent).tooltip("Game event when a body enters this trigger; the subject is the entering entity")
         .field("exitEvent", &Collider::exitEvent).tooltip("Game event when a body leaves this trigger");
+    registry.registerComponent<CharacterController>("CharacterController")
+        .field("walkSpeed", &CharacterController::walkSpeed).range(0.0, 100.0).step(0.1)
+        .field("runSpeed", &CharacterController::runSpeed).range(0.0, 100.0).step(0.1)
+        .field("crouchSpeed", &CharacterController::crouchSpeed).range(0.0, 100.0).step(0.1)
+        .field("jumpHeight", &CharacterController::jumpHeight).range(0.0, 20.0).step(0.1).tooltip("Metres the feet rise on a jump; 0 = cannot jump")
+        .field("radius", &CharacterController::radius).range(0.05, 5.0).step(0.05)
+        .field("height", &CharacterController::height).range(0.2, 10.0).step(0.05).tooltip("Standing, feet to top of head")
+        .field("crouchHeight", &CharacterController::crouchHeight).range(0.2, 10.0).step(0.05)
+        .field("stepHeight", &CharacterController::stepHeight).range(0.0, 2.0).step(0.05)
+        .field("maxSlopeDegrees", &CharacterController::maxSlopeDegrees).range(0.0, 89.0)
+        .field("playerControlled", &CharacterController::playerControlled).tooltip("Moved by the input actions Move, Jump, Crouch, Run");
+    registry.registerComponent<PlayerCamera>("PlayerCamera")
+        .field("mode", &PlayerCamera::mode).enumNames({"FirstPerson", "ThirdPerson"})
+        .field("follow", &PlayerCamera::follow).tooltip("Name of the entity to follow; empty = the first CharacterController")
+        .field("armLength", &PlayerCamera::armLength).range(0.1, 50.0).step(0.1).tooltip("Third person")
+        .field("shoulderOffset", &PlayerCamera::shoulderOffset).range(-5.0, 5.0).step(0.1).tooltip("Third person: metres to the right");
     registry.registerComponent<Static>("Static");
 }
 

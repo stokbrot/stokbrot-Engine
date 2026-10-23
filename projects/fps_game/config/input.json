@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "contexts": [
+    {
+      "name": "gameplay", "priority": 0, "blocking": false, "enabled": true,
+      "actions": [
+        { "name": "Move", "type": "axis2d",
+          "bindings": [ { "keys": { "up": "W", "down": "S", "left": "A", "right": "D" } } ] },
+        { "name": "Look", "type": "axis2d", "clamp": false,
+          "bindings": [ { "mouse": "delta", "scale": 0.003 } ] },
+        { "name": "Jump", "type": "button", "bindings": [ { "key": "Space" }, { "gamepad": "South" } ] },
+        { "name": "Crouch", "type": "button", "bindings": [ { "key": "LeftCtrl" } ] },
+        { "name": "Run", "type": "button", "bindings": [ { "key": "LeftShift" } ] },
+        { "name": "Fire", "type": "button", "bindings": [ { "mouse": "Left" } ] },
+        { "name": "Reload", "type": "button", "bindings": [ { "key": "R" } ] },
+        { "name": "Interact", "type": "button", "bindings": [ { "key": "E" } ] }
+      ]
+    },
+    {
+      "name": "menu", "priority": 10, "blocking": true, "enabled": false,
+      "actions": [
+        { "name": "MenuConfirm", "type": "button", "bindings": [ { "key": "Enter" } ] },
+        { "name": "MenuBack", "type": "button", "bindings": [ { "key": "Escape" } ] }
+      ]
+    }
+  ]
+}

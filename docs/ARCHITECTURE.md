@@ -642,9 +642,19 @@ test scenes still fill the render list by hand.
 
 - **Components:** `Collider` (shape box/sphere/capsule, sizes, layer, surface, `trigger`, `contactEvents`, `enterEvent`/`exitEvent`) and `RigidBody` (kind, mass, friction, restitution, damping, gravityFactor) in `stok/scene/components.hpp`. A Collider alone is static (trigger: kinematic, layer "trigger"); a RigidBody picks dynamic/kinematic.
 - **Systems:** `PhysicsRuntime` (the player makes one for every run) adds PreSimulation `physics_create` (bodies for new Colliders, destroys those of lost Colliders or dead entities) and Physics `physics_step` (kinematic poses pushed with `moveKinematic`, `step(dt)`, awake dynamic bodies written to `Transform`, trigger events published as `PhysicsTriggerEvent`; the player forwards them as `GameEvent` with the entering entity as subject).
-- **Queries:** `PhysicsRuntime::raycast` (solid layers only) is the façade's raycast backend; `game::RayHit` carries the entity and the surface name.
+- **Queries:** `PhysicsRuntime::raycast` (solid layers only) is the faÃ§ade's raycast backend; `game::RayHit` carries the entity and the surface name.
 - **Observability:** log category `physics.runtime`, Tracy zones `PhysicsRuntime::createBodies/step/raycast`, stats `physics.*` and `physics.runtime.{bodiesCreated,bodiesDestroyed,poseWrites,kinematicPushes,triggerEvents,raycasts}`.
 - **Test:** ctest `physics_world_scenario` (dropped crate rests at y = 0.5, collider-only crate stays, fps_game `RayProbe` hits the ground 3 m down, a trigger's enterEvent reaches the alarm handler, bit-identical second run).
+
+### The player (`stok/runtime/player_runtime.hpp`, Task 9.2, decision 068)
+
+- **Components:** `CharacterController` (walk/run/crouch speed, jumpHeight, capsule size, stepHeight, slope, `playerControlled`; Transform position = feet) and `PlayerCamera` (next to a `CameraComponent`: mode first/third person, `follow` name, arm length, shoulder offset). A scene with a `PlayerCamera` does not get the fly camera.
+- **Input:** the player loads `project://config/input.json` into an `ActionMap` (contexts `gameplay`, `menu`) and updates one `ActionState` per rendered frame, after the scripted/real input of the frame; the first tick after an edge gets it through `PlayerRuntime::setTickInput` (jump uses `tickPressed`). No input.json: no actions, the player stands still.
+- **Systems:** `PlayerRuntime` adds PreSimulation `player_create` (physics characters for new CharacterControllers), Physics `player_move` (Move/Run/Crouch/Jump relative to the rig's yaw, feet written back to Transform) and Presentation `player_camera` (rig update once per frame: Look action x `input.mouse_sensitivity`, `input.invert_y`, eyes 0.2 m below the capsule top; writes the camera's Transform and `fovY` from `camera.fov`, `viewModelFovY` untouched; turns the character entity to the yaw). Look sign: mouse right turns right, mouse up looks up.
+- **Cvars (saved):** `input.mouse_sensitivity` (multiplies the map's Look scale), `input.invert_y`, `camera.fov` (degrees, default 75).
+- **Facade:** `actionDown/Pressed/Released(world, name)`, `actionAxis`, `actionAxis2`, `lookAngles` (read as zero without the program's ActionState / look backend).
+- **Observability:** log category `player`, Tracy zones `PlayerRuntime::createCharacters/move/updateCamera`, stats `player.characters/.charactersCreated/.charactersDestroyed/.moveUpdates/.jumps/.cameraUpdates`, `input.actionUpdates/.actionPresses`, `camera.*` (the rig).
+- **Test:** ctest `player_character_scenario` (walk, strafe, step with and without a jump, ledge standing vs crouching, mouse look, sensitivity, invert, fov, determinism).
 
 ### Reflection (`stok/scene/reflection.hpp`, Task 4.4, decision 027)
 

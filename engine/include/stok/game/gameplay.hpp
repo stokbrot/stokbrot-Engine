@@ -2,6 +2,7 @@
 
 #include "stok/core/export.hpp"
 #include "stok/game/data_store.hpp"
+#include "stok/platform/input_actions.hpp"
 #include "stok/scene/world.hpp"
 
 #include <glm/glm.hpp>
@@ -59,6 +60,7 @@ class STOK_API Gameplay {
   public:
     using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance)>;
     using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
+    using LookBackend = std::function<glm::vec2()>; // (yaw, pitch) of the player camera, radians
 
     explicit Gameplay(World &world);
     ~Gameplay();
@@ -67,6 +69,11 @@ class STOK_API Gameplay {
 
     void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
+    void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
+    // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
+    void setActions(const ActionState *actions) { actions_ = actions; }
+    const ActionState *actions() const { return actions_; }
+    glm::vec2 lookAngles() const { return look_ ? look_() : glm::vec2(0.0f); }
 
     // Adds the "gameplay_timers" system (PreSimulation) that advances time and fires timers. Call once, before the first tick.
     bool registerSystems();
@@ -111,6 +118,8 @@ class STOK_API Gameplay {
     EventBus::Subscription subscription_;
     RaycastBackend raycast_;
     SoundBackend sound_;
+    LookBackend look_;
+    const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
     std::vector<std::string> soundLog_;
@@ -143,6 +152,15 @@ STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotati
 // World queries and sounds (need the backends the program connected; without them: no hit, no sound, counted as nothing)
 STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance);
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+
+// Input actions (Task 9.2): by name, as of the current frame (the input map's contexts decide what is active). Unknown names and a world
+// without actions read as released and zero. A press edge is seen for exactly one frame.
+STOK_API bool actionDown(World &world, std::string_view action);
+STOK_API bool actionPressed(World &world, std::string_view action);
+STOK_API bool actionReleased(World &world, std::string_view action);
+STOK_API float actionAxis(World &world, std::string_view action);       // axis1d (and the x of an axis2d)
+STOK_API glm::vec2 actionAxis2(World &world, std::string_view action);  // axis2d
+STOK_API glm::vec2 lookAngles(World &world);                            // (yaw, pitch) of the player camera, radians (yaw turns left, pitch looks up)
 
 // Events (names are free text, "door.open"); handlers get the subject of the event
 STOK_API HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler);
