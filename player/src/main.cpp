@@ -30,6 +30,7 @@
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/scene_runtime.hpp"
+#include "stok/runtime/ui_runtime.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/serialization.hpp"
@@ -183,6 +184,7 @@ int main(int argc, char **argv) {
     std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
     stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
     std::optional<stok::PlayerRuntime> player;      // Task 9.2: character controller + camera rig driven by the input actions
+    std::unique_ptr<stok::UiRuntime> ui;            // Task 9.5: RmlUi documents of project://ui; goes before the renderer
     std::unique_ptr<stok::AudioRuntime> audio;      // Task 9.3: the mixer (device only in a windowed run), sounds.json, listener, footsteps
     std::optional<stok::ActionMap> actionMap;       // project://config/input.json
     std::optional<stok::ActionState> actionState;
@@ -297,6 +299,10 @@ int main(int argc, char **argv) {
                 debugTextureRef = {};
                 assets.reset();
             }
+            if (ui) {
+                ui->publishStats(stats);
+                ui.reset();
+            }
             if (gpu) {
                 gpu->reportStats(stats); // before the device goes: the memory the run still held
                 renderer.reset();
@@ -370,6 +376,7 @@ int main(int argc, char **argv) {
     registerFlyCameraCVars(cvars);
     stok::registerPlayerCVars(cvars);
     stok::registerAudioCVars(cvars);
+    stok::registerUiCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -621,6 +628,7 @@ int main(int argc, char **argv) {
                                            .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
                                            .vfs = &vfs,
                                            .ui = std::get<bool>(cvars.info("render.ui")->value),
+                                           .uiLayer = project.has_value(),
                                            .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value)),
                                            .shadowAtlasSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_size")->value)),
                                            .shadowAtlasTile = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_tile")->value))},
@@ -628,6 +636,22 @@ int main(int argc, char **argv) {
         if (!renderer) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
+        }
+        if (project) { // Task 9.5: the game UI (documents of project://ui; none is fine)
+            ui = stok::UiRuntime::create(*renderer, vfs, &error);
+            if (!ui) {
+                STOK_LOG_ERROR(Player, "cannot start the game UI: {}", error);
+                return finish(EXIT_RUNTIME_FAILURE);
+            }
+            ui->setScale(static_cast<float>(std::get<double>(cvars.info("ui.scale")->value)));
+            cvars.onChange("ui.scale", [&ui](const stok::CVarValue &value) { ui->setScale(static_cast<float>(std::get<double>(value))); });
+            if (gameplay) {
+                stok::UiRuntime *uiRaw = ui.get();
+                gameplay->setUiBackend({.show = [uiRaw](std::string_view d) { uiRaw->show(d); },
+                                        .hide = [uiRaw](std::string_view d) { uiRaw->hide(d); },
+                                        .setText = [uiRaw](std::string_view d, std::string_view id, std::string_view t) { uiRaw->setText(d, id, t); },
+                                        .setValue = [uiRaw](std::string_view d, std::string_view id, float v) { uiRaw->setValue(d, id, v); }});
+            }
         }
         // validated by the cvar, so this cannot fail
         stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value), renderView.clearColor, nullptr);
@@ -1056,6 +1080,12 @@ int main(int argc, char **argv) {
                 if (renderer) {
                     const float *sceneAmbient = testScene && testScene->ownLighting ? testScene->ambient : ambient;
                     std::copy(sceneAmbient, sceneAmbient + 3, renderView.list.ambient);
+                }
+                if (ui) {
+                    const stok::WindowState &uiWindow = window->state();
+                    const float pointerScale = uiWindow.width > 0 ? static_cast<float>(renderer->width()) / static_cast<float>(uiWindow.width) : 1.0f;
+                    ui->update(&input, pointerScale, static_cast<double>(deltaNanoseconds) * 1e-9);
+                    renderView.uiLayer = &ui->layer();
                 }
                 if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
                     renderer->renderFrame(renderView, options.screenshot.has_value());

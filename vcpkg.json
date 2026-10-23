@@ -16,6 +16,7 @@
     "meshoptimizer",
     "nlohmann-json",
     "recastnavigation",
+    "rmlui",
     { "name": "sdl3", "features": [ "vulkan" ] },
     "spdlog",
     "stb",

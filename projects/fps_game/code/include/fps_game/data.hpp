@@ -43,4 +43,10 @@ struct AlarmSequence {
 // Describes the game's data structs to the engine ("fps_game.Tuning", "fps_game.SpawnWave", "fps_game.SpawnTable").
 void registerData(stok::TypeRegistry &registry);
 
+// What the HUD shows besides the health (Task 9.5): project://data/hud.json, "$type": "fps_game.HudText". The weapon (Task 9.8) takes the ammo over.
+struct HudText {
+    std::string objective = "Find the exit";
+    std::string ammo = "-- / --";
+};
+
 } // namespace fps_game

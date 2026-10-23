@@ -19,6 +19,7 @@
 #include "stok/render/shadow_cascades.hpp"
 #include "stok/render/test_scene.hpp"
 #include "stok/render/ui_input.hpp"
+#include "stok/render/ui_layer.hpp"
 #include "stok/render/ui_theme.hpp"
 
 #include <glm/gtc/matrix_inverse.hpp>
@@ -308,6 +309,18 @@ struct Renderer::Impl {
     UiBuffers uiBuffers[GpuDevice::FRAMES_IN_FLIGHT];
     int64_t uiDraws = 0;
     int64_t uiVertices = 0;
+    // Task 9.5: the game UI layer (RmlUi through runtime/ui_runtime), drawn by the graph pass `ui_rml` with the same pipeline, 32-bit indices
+    // and one buffer pair per frame slot. It needs the UNORM view of the target like the ImGui overlay.
+    bool uiLayerEnabled = false;
+    UiBuffers layerBuffers[GpuDevice::FRAMES_IN_FLIGHT];
+    int64_t layerDraws = 0;
+    int64_t layerVertices = 0;
+    const UiLayer *layerData = nullptr;
+    VkBuffer layerIndexBuffer = VK_NULL_HANDLE;
+    uint64_t layerVertexAddress = 0;
+    bool uiTarget() const { return uiEnabled || uiLayerEnabled; }
+    bool prepareUiLayer(const RenderView &view); // fills this slot's buffers; true when there is something to draw
+    void recordUiLayer(VkCommandBuffer commands);
     bool createUiPipeline(std::string *error);
     void updateUiTextures(ImDrawData *data);
     bool prepareUi(const RenderView &view); // builds the UI and fills this slot's buffers; true when there is something to draw
@@ -657,7 +670,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     imageDesc.height = newHeight;
     imageDesc.format = TARGET_FORMAT;
     imageDesc.usage = GpuImageUsage::TransferDst | GpuImageUsage::TransferSrc | GpuImageUsage::ColorTarget; // the tonemap pass draws it (the blit without vfs)
-    if (uiEnabled) {
+    if (uiTarget()) {
         imageDesc.mutableFormat = true; // the UI is drawn on top through a UNORM view of the sRGB image
     }
     imageDesc.tag = GpuMemoryTag::RenderTarget;
@@ -752,7 +765,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     if (!makeView(newDepthImage, DEPTH_VK_FORMAT, VK_IMAGE_ASPECT_DEPTH_BIT, "renderer.depth.view", &newDepthView) ||
         !makeView(newImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.view", &newTargetView) ||
         !makeView(newHdrImage, HDR_VK_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.hdr.view", &newHdrView) ||
-        (uiEnabled && !makeView(newImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.ui_view", &newUiView))) {
+        (uiTarget() && !makeView(newImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.ui_view", &newUiView))) {
         for (const VkImageView created : {newDepthView, newHdrView, newTargetView, newUiView}) {
             if (created != VK_NULL_HANDLE) {
                 vkDestroyImageView(gpu.device.device, created, nullptr);
@@ -1032,7 +1045,7 @@ bool Renderer::Impl::createPipelines(std::string *error) {
             return fail(error, message);
         }
     }
-    return !uiEnabled || createUiPipeline(error);
+    return !uiTarget() || createUiPipeline(error);
 }
 
 bool Renderer::Impl::createUiPipeline(std::string *error) {
@@ -1658,6 +1671,7 @@ std::unique_ptr<Renderer> Renderer::create(GpuDevice &device, const RendererConf
     impl->vfs = config.vfs;
     impl->maxAnisotropy = config.maxAnisotropy;
     impl->uiEnabled = config.ui;
+    impl->uiLayerEnabled = config.uiLayer;
     if (config.shadowMapSize < 256 || config.shadowMapSize > 8192 || config.shadowMapSize > gpu.device.physical_device.properties.limits.maxImageDimension2D) {
         fail(error, std::format("cannot create the shadow maps: a size of {} is outside 256..8192 (or past this GPU's limit)", config.shadowMapSize));
         return nullptr;
@@ -1671,8 +1685,8 @@ std::unique_ptr<Renderer> Renderer::create(GpuDevice &device, const RendererConf
     }
     impl->atlasSize = config.shadowAtlasSize;
     impl->atlasTile = config.shadowAtlasTile;
-    if (config.ui && config.vfs == nullptr) {
-        fail(error, "RendererConfig::ui needs RendererConfig::vfs (the UI shader is loaded from engine://)");
+    if ((config.ui || config.uiLayer) && config.vfs == nullptr) {
+        fail(error, "RendererConfig::ui and RendererConfig::uiLayer need RendererConfig::vfs (the UI shader is loaded from engine://)");
         return nullptr;
     }
     if (!impl->createTarget(config.width, config.height, error)) {
@@ -1881,7 +1895,117 @@ void Renderer::Impl::recordUi(VkCommandBuffer commands) {
     vkCmdEndRendering(commands);
 }
 
+bool Renderer::Impl::prepareUiLayer(const RenderView &view) {
+    STOK_PROFILE_ZONE("ui_rml prepare");
+    layerData = nullptr;
+    layerVertices = 0;
+    const UiLayer *layer = view.uiLayer;
+    if (layer == nullptr || layer->vertices.empty() || layer->indices.empty() || layer->batches.empty()) {
+        return false;
+    }
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    UiBuffers &buffers = layerBuffers[gpu.currentSlot];
+    auto ensure = [&](GpuBufferHandle &buffer, uint64_t &capacity, uint64_t needed, GpuBufferUsage usage, const char *what) {
+        if (needed <= capacity) {
+            return;
+        }
+        if (!buffer.isNull()) {
+            device->retireBuffer(buffer); // an earlier frame in flight may still read the old one
+        }
+        GpuBufferDesc desc;
+        desc.size = std::max<uint64_t>(needed * 2, 64 * 1024);
+        desc.usage = usage;
+        desc.location = GpuMemoryLocation::Upload;
+        desc.tag = GpuMemoryTag::Geometry;
+        desc.name = std::format("ui_rml.{}.{}", what, gpu.currentSlot);
+        std::string error;
+        buffer = device->createBuffer(desc, &error);
+        STOK_VERIFY(!buffer.isNull(), "cannot create the UI layer {} buffer: {}", what, error);
+        capacity = desc.size;
+    };
+    const uint64_t vertexBytes = layer->vertices.size() * sizeof(UiLayerVertex);
+    const uint64_t indexBytes = layer->indices.size() * sizeof(uint32_t);
+    ensure(buffers.vertices, buffers.vertexCapacity, vertexBytes, GpuBufferUsage::DeviceAddress, "vertices");
+    ensure(buffers.indices, buffers.indexCapacity, indexBytes, GpuBufferUsage::Index, "indices");
+    std::memcpy(device->mappedData(buffers.vertices), layer->vertices.data(), vertexBytes);
+    std::memcpy(device->mappedData(buffers.indices), layer->indices.data(), indexBytes);
+    {
+        std::lock_guard lock(gpu.resourceMutex);
+        vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffers.vertices)->allocation, 0, VK_WHOLE_SIZE);
+        vmaFlushAllocation(gpu.allocator, gpu.buffers.get(buffers.indices)->allocation, 0, VK_WHOLE_SIZE);
+        layerIndexBuffer = gpu.buffers.get(buffers.indices)->buffer;
+    }
+    layerVertexAddress = device->bufferAddress(buffers.vertices);
+    layerVertices = static_cast<int64_t>(layer->vertices.size());
+    layerData = layer;
+    return true;
+}
+
+void Renderer::Impl::recordUiLayer(VkCommandBuffer commands) {
+    const UiLayer &layer = *layerData;
+    VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    color.imageView = uiView;
+    color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    rendering.renderArea = {{0, 0}, {width, height}};
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &color;
+    vkCmdBeginRendering(commands, &rendering);
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, uiPipeline);
+    const VkDescriptorSet sets[] = {textureSet, samplerSets[static_cast<int>(SamplerKind::LinearNoMips)]};
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, quadLayout, 0, 2, sets, 0, nullptr);
+    vkCmdBindIndexBuffer(commands, layerIndexBuffer, 0, VK_INDEX_TYPE_UINT32);
+    const VkViewport viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    vkCmdSetViewport(commands, 0, 1, &viewport);
+
+    UiPushConstants constants{};
+    constants.scale[0] = 2.0f / static_cast<float>(width);
+    constants.scale[1] = 2.0f / static_cast<float>(height);
+    constants.translate[0] = -1.0f;
+    constants.translate[1] = -1.0f;
+    constants.vertices = layerVertexAddress;
+    const uint64_t whiteId = owner->uiTextureId(fallbackWhite);
+    const int32_t w = static_cast<int32_t>(width);
+    const int32_t h = static_cast<int32_t>(height);
+    for (const UiLayerBatch &batch : layer.batches) {
+        if (batch.indexCount == 0 || static_cast<uint64_t>(batch.firstIndex) + batch.indexCount > layer.indices.size()) {
+            continue;
+        }
+        VkRect2D scissor{{0, 0}, {width, height}};
+        if (batch.scissor) {
+            const int32_t x0 = std::clamp(batch.scissorX, 0, w);
+            const int32_t y0 = std::clamp(batch.scissorY, 0, h);
+            const int32_t x1 = std::clamp(batch.scissorX + batch.scissorWidth, 0, w);
+            const int32_t y1 = std::clamp(batch.scissorY + batch.scissorHeight, 0, h);
+            if (x1 <= x0 || y1 <= y0) {
+                continue;
+            }
+            scissor = {{x0, y0}, {static_cast<uint32_t>(x1 - x0), static_cast<uint32_t>(y1 - y0)}};
+        }
+        vkCmdSetScissor(commands, 0, 1, &scissor);
+        uint64_t id = batch.texture.isNull() ? 0 : owner->uiTextureId(batch.texture);
+        if (id == 0) {
+            id = whiteId; // untextured, or a texture that is gone: white
+        }
+        constants.textureIndex = static_cast<uint32_t>((id & 0xFFFFFFFFull) - 1);
+        constants.srgbTexture = static_cast<uint32_t>(id >> 32) & 1u;
+        vkCmdPushConstants(commands, quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+        vkCmdDrawIndexed(commands, batch.indexCount, 1, batch.firstIndex, 0, 0);
+        ++drawCalls;
+        ++layerDraws;
+    }
+    vkCmdEndRendering(commands);
+}
+
 void Renderer::Impl::destroyUi() {
+    for (UiBuffers &buffers : layerBuffers) {
+        device->destroyBuffer(buffers.vertices);
+        device->destroyBuffer(buffers.indices);
+        buffers = {};
+    }
     if (imgui == nullptr) {
         return;
     }
@@ -1941,6 +2065,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     const Impl::FrameData &meshFrame = impl_->frameData[gpu.currentSlot];
     const bool capturing = captureForReadback;
     const bool hasUi = impl_->imgui != nullptr;
+    const bool hasLayer = impl_->uiLayerEnabled;
 
     // Task 5.4b: this frame as a render graph. The passes below only say what they touch; the planner works out every barrier and layout
     // change (decision 029). The long-lived images carry their state from frame to frame.
@@ -2068,6 +2193,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(tonemapPass, bloomRes, RgAccess::SampledRead);    // bound, but only sampled when the chain made it (a never-written
         graph.use(tonemapPass, exposureRes, RgAccess::SampledRead); // image is just moved to the read layout)
         graph.use(tonemapPass, targetRes, RgAccess::ColorTarget, true);
+    }
+    const RgPass layerPass = hasLayer ? graph.addPass("ui_rml", true) : 0;
+    if (hasLayer) {
+        graph.use(layerPass, targetRes, RgAccess::ColorTarget); // the game UI draws over the picture, under the ImGui overlay
     }
     const RgPass uiPass = hasUi ? graph.addPass("ui", true) : 0;
     if (hasUi) {
@@ -2495,6 +2624,20 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         ++impl_->postFrames;
     };
 
+    const auto recordUiLayerPass = [&] {
+        // the barrier into the colour layout is recorded either way because the planner assumed the pass ran
+        impl_->layerVertices = 0;
+        const bool draw = !view.offscreen && impl_->prepareUiLayer(view);
+        if (draw) {
+            device.beginPass("ui_rml");
+        }
+        emit();
+        if (draw) {
+            impl_->recordUiLayer(commands);
+            device.endPass();
+        }
+    };
+
     const auto recordUiPass = [&] {
         // built here, after the scene is recorded, so the overlay shows this frame's counters; the barrier into the colour layout is recorded
         // either way because the planner assumed the pass ran
@@ -2566,6 +2709,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPost();
         } else if (hasPost && id == tonemapPass) {
             recordTonemap();
+        } else if (hasLayer && id == layerPass) {
+            recordUiLayerPass();
         } else if (hasUi && id == uiPass) {
             recordUiPass();
         } else if ((capturing || presenting) && id == copyPass) {
@@ -3553,6 +3698,8 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.ui", impl_->imgui != nullptr ? 1 : 0);
     stats.setCounter("render.uiDraws", impl_->uiDraws);
     stats.setCounter("render.uiVertices", impl_->uiVertices);
+    stats.setCounter("render.uiLayerDraws", impl_->layerDraws);
+    stats.setCounter("render.uiLayerVertices", impl_->layerVertices);
     stats.setCounter("render.materials", static_cast<int64_t>(impl_->materials.size()));
     int64_t materialBytes = 0;
     int64_t drawBytes = 0;

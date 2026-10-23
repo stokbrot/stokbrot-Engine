@@ -27,6 +27,9 @@ STOK_API bool writePng(const std::filesystem::path &path, const ImageRgba8 &imag
 // Reads any PNG as RGBA (a PNG without alpha gets 255). nullopt and a message on failure.
 STOK_API std::optional<ImageRgba8> readPng(const std::filesystem::path &path, std::string *error);
 
+// The same from PNG bytes already in memory (a file read through the Vfs, Task 9.5).
+STOK_API std::optional<ImageRgba8> decodePng(const std::vector<uint8_t> &bytes, std::string *error);
+
 struct ImageCompareOptions {
     int channelTolerance = 0;          // a pixel differs if any channel is off by more than this (0..255)
     double maxDifferentFraction = 0.0; // the images match if at most this fraction of pixels differ (0..1)

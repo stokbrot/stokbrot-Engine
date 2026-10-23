@@ -17,6 +17,7 @@ void registerTypes(stok::TypeRegistry &types) {
 
 void registerSystems(stok::SystemRegistrar &systems) {
     fps_game::registerLevelSystems(systems);
+    fps_game::registerHudSystems(systems);
     // Hit points stay between 0 and max, whoever changed them (the inspector, a scene file, other systems).
     systems.add(stok::Stage::PostSimulation, "clamp_health", [](stok::World &world, const stok::StageContext &) {
         for (const stok::Entity entity : world.registry().view<fps_game::Health>()) {

@@ -61,6 +61,13 @@ class STOK_API Gameplay {
     using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance)>;
     using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
     using LookBackend = std::function<glm::vec2()>; // (yaw, pitch) of the player camera, radians
+    // The game UI (Task 9.5): documents by name (project://ui/<name>.rml), elements by id.
+    struct UiBackend {
+        std::function<void(std::string_view document)> show;
+        std::function<void(std::string_view document)> hide;
+        std::function<void(std::string_view document, std::string_view element, std::string_view text)> setText;
+        std::function<void(std::string_view document, std::string_view element, float fraction)> setValue;
+    };
 
     explicit Gameplay(World &world);
     ~Gameplay();
@@ -70,6 +77,7 @@ class STOK_API Gameplay {
     void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
+    void setUiBackend(UiBackend backend) { ui_ = std::move(backend); }
     // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
     void setActions(const ActionState *actions) { actions_ = actions; }
     const ActionState *actions() const { return actions_; }
@@ -89,6 +97,10 @@ class STOK_API Gameplay {
     void emit(const std::string &name, EntityId subject);
 
     void playSound(std::string_view name, const glm::vec3 &position);
+    void uiShow(std::string_view document);
+    void uiHide(std::string_view document);
+    void uiSetText(std::string_view document, std::string_view element, std::string_view text);
+    void uiSetValue(std::string_view document, std::string_view element, float fraction);
     std::optional<RayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const;
 
     double time() const { return time_; } // simulation seconds
@@ -119,6 +131,8 @@ class STOK_API Gameplay {
     RaycastBackend raycast_;
     SoundBackend sound_;
     LookBackend look_;
+    UiBackend ui_;
+    int64_t uiCalls_ = 0;
     const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
@@ -156,6 +170,14 @@ STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotati
 // World queries and sounds (need the backends the program connected; without them: no hit, no sound, counted as nothing)
 STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance);
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+
+// The game UI (Task 9.5, decision 071): a document is project://ui/<name>.rml, an element is found by its id. uiSetText replaces the element's
+// text, uiSetValue (0..1) sets its width to that share of its parent (health bars). Values are remembered, so they may be set before the
+// document is shown and survive a hot reload. Without a UI backend (headless without renderer) the calls only count.
+STOK_API void uiShow(World &world, std::string_view document);
+STOK_API void uiHide(World &world, std::string_view document);
+STOK_API void uiSetText(World &world, std::string_view document, std::string_view element, std::string_view text);
+STOK_API void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction);
 
 // Input actions (Task 9.2): by name, as of the current frame (the input map's contexts decide what is active). Unknown names and a world
 // without actions read as released and zero. A press edge is seen for exactly one frame.

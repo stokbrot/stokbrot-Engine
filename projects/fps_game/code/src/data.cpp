@@ -19,6 +19,9 @@ void registerData(stok::TypeRegistry &registry) {
         .field("sound", &AlarmStep::sound)
         .field("event", &AlarmStep::event)
         .field("target", &AlarmStep::target);
+    stok::registerStruct<HudText>(registry, "fps_game.HudText")
+        .field("objective", &HudText::objective)
+        .field("ammo", &HudText::ammo);
     stok::registerStruct<AlarmSequence>(registry, "fps_game.AlarmSequence")
         .structList("steps", &AlarmSequence::steps, "fps_game.AlarmStep");
 }

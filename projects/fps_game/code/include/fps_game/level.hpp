@@ -8,4 +8,7 @@ namespace fps_game {
 // project://data/alarm.json, "door.open" opens the subject door, doors slide, movers walk.
 void registerLevelSystems(stok::SystemRegistrar &systems);
 
+// The HUD (Task 9.5): shows project://ui/hud.rml and keeps its health bar, ammo and objective in step with the game state.
+void registerHudSystems(stok::SystemRegistrar &systems);
+
 } // namespace fps_game

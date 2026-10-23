@@ -1,0 +1,5 @@
+{
+  "$type": "fps_game.HudText",
+  "objective": "Find the exit",
+  "ammo": "-- / --"
+}

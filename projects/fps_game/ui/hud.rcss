@@ -1,0 +1,57 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 28dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+}
+#crosshair {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 4dp;
+    height: 4dp;
+    margin-left: -2dp;
+    margin-top: -2dp;
+    background-color: #ffffff;
+}
+#health_panel {
+    position: absolute;
+    left: 32dp;
+    bottom: 32dp;
+    width: 300dp;
+    height: 44dp;
+    background-color: #000000a0;
+    padding: 6dp;
+}
+#health_bar {
+    width: 100%;
+    height: 12dp;
+    background-color: #3a1010;
+}
+#health_fill {
+    width: 100%;
+    height: 12dp;
+    background-color: #d83a3a;
+}
+#health_text {
+    margin-top: 2dp;
+}
+#ammo {
+    position: absolute;
+    right: 32dp;
+    bottom: 32dp;
+    font-size: 40dp;
+    text-align: right;
+}
+#objective {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 24dp;
+    text-align: center;
+    color: #ffd24a;
+}

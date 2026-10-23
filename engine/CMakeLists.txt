@@ -11,6 +11,7 @@ find_path(STB_INCLUDE_DIR stb_image.h REQUIRED) # header-only; PNG read/write in
 find_package(EnTT CONFIG REQUIRED)            # the entity registry, public: systems iterate its views (Task 4.1, decision 026)
 find_package(xxHash CONFIG REQUIRED)          # asset content hashes (src/asset, Task 3.1)
 find_package(RecastNavigation CONFIG REQUIRED) # navmesh build and queries (src/nav, Task 7.10, decision 057); private
+find_package(RmlUi CONFIG REQUIRED)          # the game UI: documents, layout, text (src/runtime/ui_runtime.cpp, Task 9.5, decision 071); private
 find_package(Jolt CONFIG REQUIRED)            # the physics world (src/physics, Task 7.3, decision 048); private: no public header includes Jolt
 
 if(STOK_SHARED_ENGINE)
@@ -94,6 +95,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/player_runtime.cpp
     src/runtime/animation_runtime.cpp
     src/runtime/audio_runtime.cpp
+    src/runtime/ui_runtime.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp
@@ -114,7 +116,7 @@ set_source_files_properties(src/audio/stb_vorbis_impl.cpp PROPERTIES COMPILE_OPT
 # volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
     volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator xxHash::xxhash Jolt::Jolt
-    RecastNavigation::Recast RecastNavigation::Detour)
+    RecastNavigation::Recast RecastNavigation::Detour RmlUi::Core)
 
 # GLM is PUBLIC on purpose: stok/render/camera.hpp hands out glm::mat4 (CONVENTIONS: GLM math types are part of the API).
 target_link_libraries(stok_engine PUBLIC glm::glm)

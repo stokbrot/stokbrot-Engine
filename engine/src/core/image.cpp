@@ -60,6 +60,24 @@ bool writePng(const fs::path &path, const ImageRgba8 &image, std::string *error)
     return true;
 }
 
+std::optional<ImageRgba8> decodePng(const std::vector<uint8_t> &bytes, std::string *error) {
+    STOK_PROFILE_ZONE("decodePng");
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    uint8_t *decoded = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 4);
+    if (decoded == nullptr) {
+        fail(error, std::format("not a readable PNG ({})", stbi_failure_reason()));
+        return std::nullopt;
+    }
+    ImageRgba8 image;
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(height);
+    image.pixels.assign(decoded, decoded + static_cast<size_t>(width) * height * 4);
+    stbi_image_free(decoded);
+    return image;
+}
+
 std::optional<ImageRgba8> readPng(const fs::path &path, std::string *error) {
     STOK_PROFILE_ZONE("readPng");
     std::ifstream file(path, std::ios::binary);
@@ -68,19 +86,11 @@ std::optional<ImageRgba8> readPng(const fs::path &path, std::string *error) {
         return std::nullopt;
     }
     const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    uint8_t *decoded = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, &channels, 4);
-    if (decoded == nullptr) {
-        fail(error, std::format("'{}' is not a readable PNG ({})", path.string(), stbi_failure_reason()));
-        return std::nullopt;
+    std::string reason;
+    std::optional<ImageRgba8> image = decodePng(bytes, &reason);
+    if (!image) {
+        fail(error, std::format("'{}': {}", path.string(), reason));
     }
-    ImageRgba8 image;
-    image.width = static_cast<uint32_t>(width);
-    image.height = static_cast<uint32_t>(height);
-    image.pixels.assign(decoded, decoded + static_cast<size_t>(width) * height * 4);
-    stbi_image_free(decoded);
     return image;
 }
 

@@ -1,0 +1,41 @@
+#include "fps_game/level.hpp"
+
+#include "fps_game/components.hpp"
+#include "fps_game/data.hpp"
+
+#include "stok/game/gameplay.hpp"
+
+#include <cstdint>
+#include <cstdio>
+
+// The HUD (Task 9.5): engine surface used is the gameplay façade only (uiShow/uiSetText/uiSetValue, find, data).
+
+namespace fps_game {
+
+void registerHudSystems(stok::SystemRegistrar &systems) {
+    systems.add(stok::Stage::PostSimulation, "hud", [](stok::World &world, const stok::StageContext &) {
+        namespace game = stok::game;
+        static uint32_t seen = UINT32_MAX;
+        if (game::callbacksStale(world, seen)) { // once per module load; a hidden document (a menu, Task 9.6) stays hidden
+            game::uiShow(world, "hud");
+        }
+        float fraction = 1.0f;
+        float current = 100.0f;
+        const game::EntityId player = game::find(world, "player");
+        if (game::alive(world, player)) {
+            if (const Health *health = world.registry().try_get<Health>(static_cast<stok::Entity>(player))) {
+                current = health->current;
+                fraction = health->max > 0.0f ? health->current / health->max : 0.0f;
+            }
+        }
+        char text[32];
+        std::snprintf(text, sizeof text, "%d", static_cast<int>(current + 0.5f));
+        game::uiSetValue(world, "hud", "health_fill", fraction);
+        game::uiSetText(world, "hud", "health_text", text);
+        const HudText *hud = game::data<HudText>(world, "hud");
+        game::uiSetText(world, "hud", "ammo", hud ? hud->ammo : "-- / --");
+        game::uiSetText(world, "hud", "objective", hud ? hud->objective : "");
+    });
+}
+
+} // namespace fps_game

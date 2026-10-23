@@ -89,6 +89,7 @@ add_executable(stok_tests
     runtime/runtime_tests.cpp
     runtime/animation_runtime_tests.cpp
     runtime/audio_runtime_tests.cpp
+    runtime/ui_runtime_tests.cpp
     scene/reflection_tests.cpp
     scene/serialization_tests.cpp
     scene/transform_tests.cpp
@@ -294,6 +295,13 @@ add_test(NAME golden_enemy_pose
             ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/external ${CMAKE_CURRENT_SOURCE_DIR}/golden
             ${CMAKE_BINARY_DIR}/cc0_work)
 set_tests_properties(golden_enemy_pose PROPERTIES LABELS fast TIMEOUT 600 SKIP_RETURN_CODE 77)
+
+# Task 9.5: the fps_game HUD (RmlUi through the ui_rml pass) at 320x180 with known values; a changed data value changes the pixels
+add_test(NAME golden_hud
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/hud_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/hud_work)
+set_tests_properties(golden_hud PROPERTIES LABELS fast TIMEOUT 120)
 
 # Task 7.9: the audio demo renders offline deterministically and pans; the device path runs against SDL's dummy audio driver
 add_test(NAME audio_demo

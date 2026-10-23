@@ -148,6 +148,34 @@ void Gameplay::playSound(std::string_view name, const glm::vec3 &position) {
     }
 }
 
+void Gameplay::uiShow(std::string_view document) {
+    ++uiCalls_;
+    if (ui_.show) {
+        ui_.show(document);
+    }
+}
+
+void Gameplay::uiHide(std::string_view document) {
+    ++uiCalls_;
+    if (ui_.hide) {
+        ui_.hide(document);
+    }
+}
+
+void Gameplay::uiSetText(std::string_view document, std::string_view element, std::string_view text) {
+    ++uiCalls_;
+    if (ui_.setText) {
+        ui_.setText(document, element, text);
+    }
+}
+
+void Gameplay::uiSetValue(std::string_view document, std::string_view element, float fraction) {
+    ++uiCalls_;
+    if (ui_.setValue) {
+        ui_.setValue(document, element, fraction);
+    }
+}
+
 std::optional<RayHit> Gameplay::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const {
     ++raycasts_;
     return raycast_ ? raycast_(origin, direction, maxDistance) : std::nullopt;
@@ -160,6 +188,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.events_emitted", eventsEmitted_);
     out.setCounter("game.sounds", sounds_);
     out.setCounter("game.raycasts", raycasts_);
+    out.setCounter("game.ui_calls", uiCalls_);
     std::string log;
     for (const std::string &entry : soundLog_) {
         log += (log.empty() ? "" : ",") + entry;
@@ -311,6 +340,30 @@ glm::vec2 lookAngles(World &world) {
 void playSound(World &world, std::string_view name, const glm::vec3 &position) {
     if (Gameplay *g = gameplay(world)) {
         g->playSound(name, position);
+    }
+}
+
+void uiShow(World &world, std::string_view document) {
+    if (Gameplay *g = gameplay(world)) {
+        g->uiShow(document);
+    }
+}
+
+void uiHide(World &world, std::string_view document) {
+    if (Gameplay *g = gameplay(world)) {
+        g->uiHide(document);
+    }
+}
+
+void uiSetText(World &world, std::string_view document, std::string_view element, std::string_view text) {
+    if (Gameplay *g = gameplay(world)) {
+        g->uiSetText(document, element, text);
+    }
+}
+
+void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction) {
+    if (Gameplay *g = gameplay(world)) {
+        g->uiSetValue(document, element, fraction);
     }
 }
 

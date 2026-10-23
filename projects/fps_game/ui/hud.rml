@@ -1,0 +1,15 @@
+<rml>
+<head>
+    <title>HUD</title>
+    <link type="text/rcss" href="hud.rcss"/>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="objective">Find the exit</div>
+    <div id="health_panel">
+        <div id="health_bar"><div id="health_fill"></div></div>
+        <div id="health_text">100</div>
+    </div>
+    <div id="ammo">-- / --</div>
+</body>
+</rml>

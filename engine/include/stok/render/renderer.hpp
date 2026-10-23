@@ -30,6 +30,7 @@ class CVarRegistry;
 class FrameStats;
 class InputState;
 class Vfs;
+struct UiLayer;
 
 struct RendererConfig {
     uint32_t width = 1280; // size of the offscreen target in pixels
@@ -42,6 +43,8 @@ struct RendererConfig {
     // Task 2.12b: creates a Dear ImGui context (themed, stok/render/ui_theme.hpp) and draws RenderView::ui on top of every frame,
     // after the blit, in the 8-bit target. Needs vfs. The ImGui context is the current one while RenderView::ui runs.
     bool ui = false;
+    // Task 9.5: the game UI layer (stok/render/ui_layer.hpp): RenderView::uiLayer is drawn in the pass `ui_rml` after the tonemapper. Needs vfs.
+    bool uiLayer = false;
     // Task 5.5: texels per side of one cascade of the sun's shadow map (a 4-layer D32 array, 64 MiB at 2048); 256..8192.
     uint32_t shadowMapSize = 2048;
     // Task 5.6: the atlas of spot and point light shadows, a D32 image of shadowAtlasSize^2 texels cut into square tiles of shadowAtlasTile texels
@@ -340,6 +343,8 @@ struct RenderView {
     // Task 6.1: device input for the overlay (stok/render/ui_input.hpp), fed to ImGui just before NewFrame. nullptr = the overlay gets none, as
     // before. The pointer is scaled by the target size over `uiWindowWidth` (the window's width in the units InputState reports; 0 = 1:1).
     const InputState *uiInput = nullptr;
+    // Task 9.5: the game UI (RmlUi) as triangles in target pixels; must stay valid until renderFrame returns. nullptr or empty = no `ui_rml` work.
+    const UiLayer *uiLayer = nullptr;
     uint32_t uiWindowWidth = 0;
     float deltaSeconds = 1.0f / 60.0f; // ImGui's frame time (animations)
 };
