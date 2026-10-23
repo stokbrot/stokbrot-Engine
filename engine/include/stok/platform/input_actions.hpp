@@ -3,6 +3,7 @@
 #include "stok/core/export.hpp"
 #include "stok/platform/input.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -96,10 +97,24 @@ class STOK_API ActionMap {
     // Context indices from the highest priority down (the order they are evaluated in).
     const std::vector<int> &evaluationOrder() const { return order_; }
 
+    // ---- Task 9.6: rebinding (button actions). The "primary" binding of an action is its first keyboard or mouse-button binding;
+    // gamepad bindings are never touched.
+    // Replaces the primary binding (adds one in front when there is none). `binding` must be Kind::Key or Kind::MouseButton.
+    bool rebindButton(std::string_view action, const ActionBinding &binding, std::string *error);
+    void resetBindings(); // every action back to the file's own bindings
+    // "Space", "Mouse Left"; "" for an unknown action or one without a primary binding
+    std::string primaryBindingName(std::string_view action) const;
+    // The user's changes only: {"version":1,"bindings":{"Jump":{"key":"E"},"Fire":{"mouse":"Right"}}}; empty "bindings" when none.
+    std::string overridesJson() const;
+    // Applies such a file on top of the current bindings. All or nothing: an unknown action, a non-button action or an unknown key
+    // is an error that names `source` and nothing changes.
+    bool applyOverrides(std::string_view json, std::string_view source, std::string *error);
+
   private:
     std::vector<ActionDef> actions_;
     std::vector<ContextDef> contexts_;
     std::vector<int> order_;
+    std::vector<std::vector<ActionBinding>> defaults_; // the bindings as the file had them, for overridesJson()/resetBindings()
 };
 
 struct ActionStats {

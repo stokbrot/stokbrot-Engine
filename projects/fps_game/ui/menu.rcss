@@ -1,0 +1,153 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 26dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+    background-color: #0a0f18e0;
+}
+.title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 90dp;
+    font-size: 84dp;
+    text-align: center;
+    color: #ffd24a;
+}
+.subtitle {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 190dp;
+    text-align: center;
+    color: #9fb4cc;
+}
+.column {
+    position: absolute;
+    left: 50%;
+    top: 270dp;
+    width: 360dp;
+    margin-left: -180dp;
+}
+.button {
+    width: 360dp;
+    height: 52dp;
+    margin-bottom: 14dp;
+    line-height: 52dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.button:hover {
+    background-color: #3f6aa0;
+}
+.button.disabled {
+    color: #6c7a8c;
+    background-color: #1a2432;
+}
+
+/* settings */
+.heading {
+    position: absolute;
+    top: 30dp;
+    font-size: 38dp;
+    color: #ffd24a;
+}
+.row {
+    position: absolute;
+    height: 40dp;
+}
+.label {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 230dp;
+    height: 40dp;
+    line-height: 40dp;
+}
+.small {
+    position: absolute;
+    top: 0;
+    width: 44dp;
+    height: 40dp;
+    line-height: 40dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.small:hover {
+    background-color: #3f6aa0;
+}
+.minus {
+    left: 236dp;
+}
+.plus {
+    left: 468dp;
+}
+.value {
+    position: absolute;
+    left: 286dp;
+    top: 0;
+    width: 176dp;
+    height: 40dp;
+    line-height: 40dp;
+    text-align: center;
+    color: #ffd24a;
+}
+.choice {
+    position: absolute;
+    left: 236dp;
+    top: 0;
+    width: 276dp;
+    height: 40dp;
+    line-height: 40dp;
+    text-align: center;
+    background-color: #25354a;
+    color: #ffd24a;
+}
+.choice:hover {
+    background-color: #3f6aa0;
+}
+.bind {
+    position: absolute;
+    left: 190dp;
+    top: 0;
+    width: 220dp;
+    height: 40dp;
+    line-height: 40dp;
+    text-align: center;
+    background-color: #25354a;
+    color: #ffd24a;
+}
+.bind:hover {
+    background-color: #3f6aa0;
+}
+.back {
+    position: absolute;
+    left: 50%;
+    top: 640dp;
+    width: 360dp;
+    margin-left: -180dp;
+    height: 52dp;
+    line-height: 52dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.back:hover {
+    background-color: #3f6aa0;
+}
+.reset {
+    position: absolute;
+    left: 700dp;
+    top: 420dp;
+    width: 410dp;
+    height: 40dp;
+    line-height: 40dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.reset:hover {
+    background-color: #3f6aa0;
+}

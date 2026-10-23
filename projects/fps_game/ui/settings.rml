@@ -1,0 +1,88 @@
+<rml>
+<head>
+    <title>Settings</title>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body>
+    <div class="heading" style="left: 90dp;">Settings</div>
+    <div class="heading" style="left: 700dp;">Key bindings</div>
+    <div class="row" style="left: 90dp; top: 100dp;">
+        <div class="label">Mouse sensitivity</div>
+        <div class="small minus" data-event="dec:input.mouse_sensitivity">-</div>
+        <div class="value" id="v_input_mouse_sensitivity"></div>
+        <div class="small plus" data-event="inc:input.mouse_sensitivity">+</div>
+    </div>
+    <div class="row" style="left: 90dp; top: 144dp;">
+        <div class="label">Invert Y</div>
+        <div class="choice" id="v_input_invert_y" data-event="cycle:input.invert_y"></div>
+    </div>
+    <div class="row" style="left: 90dp; top: 188dp;">
+        <div class="label">Field of view</div>
+        <div class="small minus" data-event="dec:camera.fov">-</div>
+        <div class="value" id="v_camera_fov"></div>
+        <div class="small plus" data-event="inc:camera.fov">+</div>
+    </div>
+    <div class="row" style="left: 90dp; top: 232dp;">
+        <div class="label">Display mode</div>
+        <div class="choice" id="v_window_display_mode" data-event="cycle:window.display_mode"></div>
+    </div>
+    <div class="row" style="left: 90dp; top: 276dp;">
+        <div class="label">Resolution</div>
+        <div class="choice" id="v_window_resolution" data-event="cycle:window.resolution"></div>
+    </div>
+    <div class="row" style="left: 90dp; top: 320dp;">
+        <div class="label">V-Sync</div>
+        <div class="choice" id="v_gpu_present_mode" data-event="cycle:gpu.present_mode"></div>
+    </div>
+    <div class="row" style="left: 90dp; top: 364dp;">
+        <div class="label">Master volume</div>
+        <div class="small minus" data-event="dec:audio.volume.master">-</div>
+        <div class="value" id="v_audio_volume_master"></div>
+        <div class="small plus" data-event="inc:audio.volume.master">+</div>
+    </div>
+    <div class="row" style="left: 90dp; top: 408dp;">
+        <div class="label">Music volume</div>
+        <div class="small minus" data-event="dec:audio.volume.music">-</div>
+        <div class="value" id="v_audio_volume_music"></div>
+        <div class="small plus" data-event="inc:audio.volume.music">+</div>
+    </div>
+    <div class="row" style="left: 90dp; top: 452dp;">
+        <div class="label">Effects volume</div>
+        <div class="small minus" data-event="dec:audio.volume.sfx">-</div>
+        <div class="value" id="v_audio_volume_sfx"></div>
+        <div class="small plus" data-event="inc:audio.volume.sfx">+</div>
+    </div>
+    <div class="row" style="left: 90dp; top: 496dp;">
+        <div class="label">Interface volume</div>
+        <div class="small minus" data-event="dec:audio.volume.ui">-</div>
+        <div class="value" id="v_audio_volume_ui"></div>
+        <div class="small plus" data-event="inc:audio.volume.ui">+</div>
+    </div>
+    <div class="row" style="left: 700dp; top: 100dp;">
+        <div class="label" style="width: 180dp;">Jump</div>
+        <div class="bind" id="b_Jump" data-event="rebind:Jump"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 144dp;">
+        <div class="label" style="width: 180dp;">Crouch</div>
+        <div class="bind" id="b_Crouch" data-event="rebind:Crouch"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 188dp;">
+        <div class="label" style="width: 180dp;">Run</div>
+        <div class="bind" id="b_Run" data-event="rebind:Run"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 232dp;">
+        <div class="label" style="width: 180dp;">Fire</div>
+        <div class="bind" id="b_Fire" data-event="rebind:Fire"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 276dp;">
+        <div class="label" style="width: 180dp;">Reload</div>
+        <div class="bind" id="b_Reload" data-event="rebind:Reload"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 320dp;">
+        <div class="label" style="width: 180dp;">Interact</div>
+        <div class="bind" id="b_Interact" data-event="rebind:Interact"></div>
+    </div>
+    <div class="reset" data-event="reset_bindings">Reset key bindings</div>
+    <div class="back" id="back" data-event="back">Back</div>
+</body>
+</rml>

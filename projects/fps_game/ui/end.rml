@@ -1,0 +1,14 @@
+<rml>
+<head>
+    <title>End screen</title>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body>
+    <div class="title" id="end_title">MISSION COMPLETE</div>
+    <div class="subtitle" id="end_text">Thanks for playing</div>
+    <div class="column">
+        <div class="button" id="restart" data-event="restart">Play again</div>
+        <div class="button" id="quit" data-event="quit">Quit</div>
+    </div>
+</body>
+</rml>

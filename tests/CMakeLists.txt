@@ -180,6 +180,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 9.6: a scripted mouse clicks through the menus, changes sensitivity and a binding, quits; a second run reads them back
+    add_test(NAME menu_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/menu_scenario.py
+                $<TARGET_FILE:stok_player> ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_BINARY_DIR}/menu_work)
+    set_tests_properties(menu_scenario PROPERTIES LABELS fast TIMEOUT 180)
     # Task 9.4: an Animator component plays a skinned model, its clip events reach the game module
     add_test(NAME anim_events_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/anim_events_scenario.py
@@ -302,6 +307,13 @@ add_test(NAME golden_hud
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
             ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/hud_work)
 set_tests_properties(golden_hud PROPERTIES LABELS fast TIMEOUT 120)
+
+# Task 9.6: the fps_game main menu and settings menu at 640x360
+add_test(NAME golden_menu
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/menu_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/menu_golden_work)
+set_tests_properties(golden_menu PROPERTIES LABELS fast TIMEOUT 120)
 
 # Task 7.9: the audio demo renders offline deterministically and pans; the device path runs against SDL's dummy audio driver
 add_test(NAME audio_demo

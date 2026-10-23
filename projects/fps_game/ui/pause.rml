@@ -1,0 +1,14 @@
+<rml>
+<head>
+    <title>Pause menu</title>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body>
+    <div class="title">PAUSED</div>
+    <div class="column">
+        <div class="button" id="resume" data-event="resume">Resume</div>
+        <div class="button" id="settings" data-event="settings">Settings</div>
+        <div class="button" id="quit" data-event="quit">Quit</div>
+    </div>
+</body>
+</rml>

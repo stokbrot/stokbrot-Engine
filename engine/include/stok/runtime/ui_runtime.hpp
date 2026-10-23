@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // Game UI with RmlUi (Task 9.5, decision 071): HTML/CSS-like documents in project://ui, drawn by the renderer's `ui_rml` pass.
 //
@@ -49,6 +50,7 @@ struct UiRuntimeStats {
     int64_t failures = 0;     // documents or images that did not load
     int64_t valuesSet = 0;    // setText/setValue calls that reached an element or were remembered
     int64_t missingElements = 0; // a remembered value whose element id does not exist in the document
+    int64_t events = 0;       // clicks on data-event elements
 };
 
 class STOK_API UiRuntime {
@@ -71,13 +73,16 @@ class STOK_API UiRuntime {
     void update(const InputState *input, float pointerScale, double dt);
 
     const UiLayer &layer() const;
+    // Task 9.6: a click on an element with a `data-event="name"` attribute (or inside one) queues "name". The game drains the queue once per
+    // frame (the façade's uiEvents); a menu button is `<button data-event="start">Start</button>`.
+    std::vector<std::string> takeEvents();
     // Id of the element under the pointer ("" when none or it has no id); for tests and menus.
     std::string hoveredElementId() const;
     // The text (inner RML stripped to the plain text RmlUi keeps) of an element, "" when the document or element is missing.
     std::string textOf(std::string_view document, std::string_view elementId) const;
 
     UiRuntimeStats stats() const;
-    // ui.documents, ui.shown, ui.draws, ui.vertices, ui.textures, ui.reloads, ui.failures, ui.valuesSet, ui.missingElements.
+    // ui.documents, ui.shown, ui.draws, ui.vertices, ui.textures, ui.reloads, ui.failures, ui.valuesSet, ui.missingElements, ui.events.
     void publishStats(FrameStats &out) const;
 
   private:

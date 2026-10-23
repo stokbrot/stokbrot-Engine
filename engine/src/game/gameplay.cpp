@@ -189,6 +189,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.sounds", sounds_);
     out.setCounter("game.raycasts", raycasts_);
     out.setCounter("game.ui_calls", uiCalls_);
+    out.setCounter("game.system_calls", systemCalls_);
     std::string log;
     for (const std::string &entry : soundLog_) {
         log += (log.empty() ? "" : ",") + entry;
@@ -364,6 +365,88 @@ void uiSetText(World &world, std::string_view document, std::string_view element
 void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction) {
     if (Gameplay *g = gameplay(world)) {
         g->uiSetValue(document, element, fraction);
+    }
+}
+
+std::vector<std::string> uiEvents(World &world) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return {};
+    }
+    g->countSystemCall();
+    return g->system().uiEvents ? g->system().uiEvents() : std::vector<std::string>();
+}
+
+std::string setting(World &world, std::string_view name) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return {};
+    }
+    g->countSystemCall();
+    return g->system().setting ? g->system().setting(name) : std::string();
+}
+
+bool setSetting(World &world, std::string_view name, std::string_view value) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return false;
+    }
+    g->countSystemCall();
+    return g->system().setSetting && g->system().setSetting(name, value);
+}
+
+void saveSettings(World &world) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countSystemCall();
+        if (g->system().saveSettings) {
+            g->system().saveSettings();
+        }
+    }
+}
+
+void setMenuOpen(World &world, bool open, bool pause) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countSystemCall();
+        if (g->system().setMenuOpen) {
+            g->system().setMenuOpen(open, pause);
+        }
+    }
+}
+
+void quitGame(World &world) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countSystemCall();
+        if (g->system().quit) {
+            g->system().quit();
+        }
+    }
+}
+
+void beginRebind(World &world, std::string_view action) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countSystemCall();
+        if (g->system().beginRebind) {
+            g->system().beginRebind(action);
+        }
+    }
+}
+
+bool rebinding(World &world) {
+    Gameplay *g = gameplay(world);
+    return g != nullptr && g->system().rebinding && g->system().rebinding();
+}
+
+std::string bindingName(World &world, std::string_view action) {
+    Gameplay *g = gameplay(world);
+    return g != nullptr && g->system().bindingName ? g->system().bindingName(action) : std::string();
+}
+
+void resetBindings(World &world) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countSystemCall();
+        if (g->system().resetBindings) {
+            g->system().resetBindings();
+        }
     }
 }
 

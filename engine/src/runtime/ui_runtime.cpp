@@ -16,6 +16,8 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 STOK_DEFINE_LOG_CATEGORY(Ui, "ui")
 
@@ -166,6 +168,22 @@ struct UiRuntime::Impl final : public Rml::SystemInterface, public Rml::RenderIn
     };
     std::map<std::string, std::map<std::string, Value>, std::less<>> values; // document -> element id -> value
     std::unordered_set<std::string> warnedMissing;
+    // a click on an element (or inside one) with a data-event attribute queues that attribute's text (Task 9.6)
+    struct ClickListener : Rml::EventListener {
+        std::vector<std::string> *queue = nullptr;
+        int64_t *count = nullptr;
+        void ProcessEvent(Rml::Event &event) override {
+            for (Rml::Element *element = event.GetTargetElement(); element != nullptr; element = element->GetParentNode()) {
+                if (element->HasAttribute("data-event")) {
+                    queue->push_back(element->GetAttribute<Rml::String>("data-event", ""));
+                    ++*count;
+                    return;
+                }
+            }
+        }
+    };
+    std::vector<std::string> events;
+    ClickListener clickListener;
     std::map<fs::path, fs::file_time_type> watched;
     int sinceReloadCheck = 0;
 
@@ -385,6 +403,7 @@ struct UiRuntime::Impl final : public Rml::SystemInterface, public Rml::RenderIn
             context->UnloadDocument(slot.document);
         }
         slot.document = fresh;
+    fresh->AddEventListener("click", &clickListener);
         applyValues(name, fresh);
         if (wasShown) {
             fresh->Show();
@@ -459,6 +478,8 @@ std::unique_ptr<UiRuntime> UiRuntime::create(Renderer &renderer, Vfs &vfs, std::
         return fail("Rml::CreateContext failed");
     }
     impl.context->SetDensityIndependentPixelRatio(static_cast<float>(impl.contextHeight) / 720.0f);
+    impl.clickListener.queue = &impl.events;
+    impl.clickListener.count = &impl.stats.events;
     std::string listError;
     if (const auto fonts = vfs.listDirectory(std::string(UI_FOLDER) + "/fonts", &listError)) {
         for (const VfsEntry &entry : *fonts) {
@@ -618,6 +639,8 @@ void UiRuntime::update(const InputState *input, float pointerScale, double dt) {
     impl.stats.vertices = static_cast<int64_t>(impl.layer.vertices.size());
 }
 
+std::vector<std::string> UiRuntime::takeEvents() { return std::exchange(impl_->events, {}); }
+
 const UiLayer &UiRuntime::layer() const { return impl_->layer; }
 
 std::string UiRuntime::hoveredElementId() const {
@@ -654,6 +677,7 @@ void UiRuntime::publishStats(FrameStats &out) const {
     out.setCounter("ui.failures", s.failures);
     out.setCounter("ui.valuesSet", s.valuesSet);
     out.setCounter("ui.missingElements", s.missingElements);
+    out.setCounter("ui.events", s.events);
 }
 
 } // namespace stok

@@ -262,3 +262,35 @@ TEST_CASE("Window: a headless window cannot be created while SDL already runs an
     SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
     CHECK_FALSE(videoIsRunning());
 }
+
+TEST_CASE("Window: display mode names round trip and an unknown name is refused") {
+    for (const stok::DisplayMode mode : {stok::DisplayMode::Windowed, stok::DisplayMode::Borderless, stok::DisplayMode::Fullscreen}) {
+        stok::DisplayMode back = stok::DisplayMode::Windowed;
+        CHECK(stok::displayModeFromName(stok::displayModeName(mode), &back));
+        CHECK(back == mode);
+    }
+    stok::DisplayMode untouched = stok::DisplayMode::Borderless;
+    CHECK_FALSE(stok::displayModeFromName("maximized", &untouched));
+    CHECK(untouched == stok::DisplayMode::Borderless);
+}
+
+TEST_CASE("Window: setSize resizes a windowed window and the new size is reported") {
+    auto window = makeWindow();
+    CHECK(window->displayMode() == stok::DisplayMode::Windowed);
+    CHECK(window->setSize(900, 500));
+    Window::pollEvents();
+    CHECK(window->state().width == 900);
+    CHECK(window->state().height == 500);
+    CHECK(window->setSize(0, 500)); // a size below 1 is clamped to 1
+    Window::pollEvents();
+    CHECK(window->state().width == 1);
+    CHECK(window->state().height == 500);
+}
+
+TEST_CASE("Window: the display mode can be changed and changed back") {
+    auto window = makeWindow();
+    window->setDisplayMode(stok::DisplayMode::Borderless);
+    CHECK(window->displayMode() == stok::DisplayMode::Borderless);
+    window->setDisplayMode(stok::DisplayMode::Windowed);
+    CHECK(window->displayMode() == stok::DisplayMode::Windowed);
+}

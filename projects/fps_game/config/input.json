@@ -13,7 +13,8 @@
         { "name": "Run", "type": "button", "bindings": [ { "key": "LeftShift" } ] },
         { "name": "Fire", "type": "button", "bindings": [ { "mouse": "Left" } ] },
         { "name": "Reload", "type": "button", "bindings": [ { "key": "R" } ] },
-        { "name": "Interact", "type": "button", "bindings": [ { "key": "E" } ] }
+        { "name": "Interact", "type": "button", "bindings": [ { "key": "E" } ] },
+        { "name": "Pause", "type": "button", "bindings": [ { "key": "Escape" } ] }
       ]
     },
     {

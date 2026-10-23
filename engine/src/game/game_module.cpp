@@ -567,6 +567,7 @@ void registerGameCVars(CVarRegistry &registry) {
         return;
     }
     registry.add<bool>("game.hot_reload", false, "Watch the game module file and reload it while the program runs, keeping component values (Task 8.3; read when the program starts)");
+    registry.add<bool>("game.start_menu", false, "Open the main menu when the game starts instead of playing at once (Task 9.6)");
     registry.add<int64_t>("game.exit_after_reloads", 0, "Test aid: the player exits once this many module reloads happened, successful or not; 0 = never",
                           CVAR_NONE, [](const CVarValue &value) -> std::string {
                               return std::get<int64_t>(value) >= 0 ? std::string() : "must not be negative";

@@ -44,7 +44,7 @@ void writeText(const fs::path &path, const std::string &text) {
 const char *const PANEL_RML = R"(<rml><head><link type="text/rcss" href="panel.rcss"/></head><body>
 <div id="bar"><div id="fill"></div></div>
 <div id="label">hello</div>
-<div id="button"></div>
+<div id="button" data-event="press"><div id="inner"></div></div>
 </body></rml>)";
 
 // a 100 x 20 bar at the top left with a fill inside, a text element, and a 50 x 20 button at y = 60; no font is needed
@@ -199,4 +199,33 @@ TEST_CASE("UiRuntime: only one exists at a time") {
     std::string error;
     CHECK(UiRuntime::create(*f.renderer, f.vfs, &error) == nullptr);
     CHECK_FALSE(error.empty());
+}
+
+TEST_CASE("UiRuntime: a click on an element with data-event is reported once, also from a child") {
+    Fixture f;
+    REQUIRE(f.ui->show("panel"));
+    InputState input;
+    input.apply({.type = InputEventType::MouseMove, .hasPosition = true, .x = 10.0f, .y = 70.0f});
+    f.ui->update(&input, 1.0f, 0.016);
+    input.endFrame();
+    CHECK(f.ui->takeEvents().empty()); // hovering is no click
+    input.apply({.type = InputEventType::MouseButtonDown, .mouseButton = MouseButton::Left});
+    f.ui->update(&input, 1.0f, 0.016);
+    input.endFrame();
+    input.apply({.type = InputEventType::MouseButtonUp, .mouseButton = MouseButton::Left});
+    f.ui->update(&input, 1.0f, 0.016);
+    input.endFrame();
+    const std::vector<std::string> events = f.ui->takeEvents();
+    REQUIRE(events.size() == 1);
+    CHECK(events[0] == "press");
+    CHECK(f.ui->takeEvents().empty()); // taken
+    CHECK(f.ui->stats().events == 1);
+    // a click on the plain body is no event
+    input.apply({.type = InputEventType::MouseMove, .hasPosition = true, .x = 190.0f, .y = 90.0f});
+    input.apply({.type = InputEventType::MouseButtonDown, .mouseButton = MouseButton::Left});
+    f.ui->update(&input, 1.0f, 0.016);
+    input.endFrame();
+    input.apply({.type = InputEventType::MouseButtonUp, .mouseButton = MouseButton::Left});
+    f.ui->update(&input, 1.0f, 0.016);
+    CHECK(f.ui->takeEvents().empty());
 }

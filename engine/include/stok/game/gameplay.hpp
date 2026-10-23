@@ -69,6 +69,20 @@ class STOK_API Gameplay {
         std::function<void(std::string_view document, std::string_view element, float fraction)> setValue;
     };
 
+    // Menus and settings (Task 9.6): what the program offers a menu. Every function may be empty (headless without a window: the calls only count).
+    struct SystemBackend {
+        std::function<std::vector<std::string>()> uiEvents;            // clicks on data-event elements since the last call
+        std::function<std::string(std::string_view name)> setting;     // a cvar's value as text, "" if there is none
+        std::function<bool(std::string_view name, std::string_view value)> setSetting; // false: unknown cvar or refused value
+        std::function<void()> saveSettings;                            // user://user.cfg and user://input.json
+        std::function<void(bool open, bool pause)> setMenuOpen;        // menu input context on/off, pointer free, simulation paused
+        std::function<void()> quit;
+        std::function<void(std::string_view action)> beginRebind;      // the next key or mouse button binds to `action` (Escape cancels)
+        std::function<bool()> rebinding;
+        std::function<std::string(std::string_view action)> bindingName;
+        std::function<void()> resetBindings;
+    };
+
     explicit Gameplay(World &world);
     ~Gameplay();
     Gameplay(const Gameplay &) = delete;
@@ -78,6 +92,9 @@ class STOK_API Gameplay {
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
     void setUiBackend(UiBackend backend) { ui_ = std::move(backend); }
+    void setSystemBackend(SystemBackend backend) { system_ = std::move(backend); }
+    const SystemBackend &system() const { return system_; }
+    void countSystemCall() { ++systemCalls_; }
     // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
     void setActions(const ActionState *actions) { actions_ = actions; }
     const ActionState *actions() const { return actions_; }
@@ -132,7 +149,9 @@ class STOK_API Gameplay {
     SoundBackend sound_;
     LookBackend look_;
     UiBackend ui_;
+    SystemBackend system_;
     int64_t uiCalls_ = 0;
+    int64_t systemCalls_ = 0;
     const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
@@ -178,6 +197,23 @@ STOK_API void uiShow(World &world, std::string_view document);
 STOK_API void uiHide(World &world, std::string_view document);
 STOK_API void uiSetText(World &world, std::string_view document, std::string_view element, std::string_view text);
 STOK_API void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction);
+
+// Menus and settings (Task 9.6, decision 072). uiEvents drains the clicks on elements with a data-event="name" attribute. A setting is a cvar by
+// name, as text ("0.003", "true", "borderless"); setSetting is false for an unknown cvar or a value its validator refuses. saveSettings writes the
+// saved cvars to user://user.cfg and the key bindings to user://input.json. setMenuOpen(true, pause) switches to the menu input context (gameplay
+// actions read as released), frees the pointer and, with pause, stops the fixed ticks (Presentation systems keep running, so a menu belongs there).
+// beginRebind(action): the next key or mouse button the player presses becomes the primary binding of that button action; Escape cancels.
+// Without a backend the functions do nothing and read as empty.
+STOK_API std::vector<std::string> uiEvents(World &world);
+STOK_API std::string setting(World &world, std::string_view name);
+STOK_API bool setSetting(World &world, std::string_view name, std::string_view value);
+STOK_API void saveSettings(World &world);
+STOK_API void setMenuOpen(World &world, bool open, bool pause = true);
+STOK_API void quitGame(World &world);
+STOK_API void beginRebind(World &world, std::string_view action);
+STOK_API bool rebinding(World &world);
+STOK_API std::string bindingName(World &world, std::string_view action); // "Space", "Mouse Left"
+STOK_API void resetBindings(World &world);
 
 // Input actions (Task 9.2): by name, as of the current frame (the input map's contexts decide what is active). Unknown names and a world
 // without actions read as released and zero. A press edge is seen for exactly one frame.

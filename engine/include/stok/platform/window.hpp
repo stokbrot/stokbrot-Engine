@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 
 // An OS window on SDL3. SDL itself stays out of this header (only the handle type is forward declared).
 //
@@ -35,6 +36,17 @@ struct WindowConfig {
     bool hidden = false;   // created without being shown (tests that need a real surface but must not pop up a window)
     bool textInput = false; // Task 6.1: deliver typed characters (InputState::textInput), for text fields; a game that only reads keys leaves it off
 };
+
+// Task 9.6: Windowed = a normal window of setSize(); Borderless = fullscreen at the desktop resolution (no mode switch); Fullscreen = exclusive,
+// the display mode nearest to setSize() (width, height). The names are those of the cvar window.display_mode.
+enum class DisplayMode : uint8_t { Windowed, Borderless, Fullscreen };
+STOK_API const char *displayModeName(DisplayMode mode); // "windowed", "borderless", "fullscreen"
+STOK_API bool displayModeFromName(std::string_view name, DisplayMode *out);
+
+class CVarRegistry;
+// window.display_mode ("windowed"/"borderless"/"fullscreen"), window.width, window.height (all saved): what the player creates its window
+// with and applies while it runs. Once; a second call does nothing.
+STOK_API void registerWindowCVars(CVarRegistry &registry);
 
 struct WindowState {
     int width = 0;  // window units
@@ -70,6 +82,12 @@ class STOK_API Window {
     const WindowState &state() const { return state_; }
     void requestClose() { state_.closeRequested = true; }
     void setTitle(const std::string &title);
+    // The size of the window (in windowed mode) or the resolution asked of an exclusive mode; false if the driver refuses (the dummy driver
+    // of a headless window accepts and reports the new size). The next pollEvents() reports the change in state().resized.
+    bool setSize(int width, int height);
+    // Switches the display mode; false if the driver refuses (the previous mode stays).
+    bool setDisplayMode(DisplayMode mode);
+    DisplayMode displayMode() const { return displayMode_; }
     const std::string &videoDriver() const { return videoDriver_; } // "windows", "dummy", ...
     uint32_t id() const { return id_; }
     SDL_Window *sdlWindow() const { return window_; } // the GPU device creates its Vulkan surface from this (Task 2.5)
@@ -83,6 +101,8 @@ class STOK_API Window {
     uint32_t id_ = 0;
     WindowState state_;
     std::string videoDriver_;
+    DisplayMode displayMode_ = DisplayMode::Windowed;
+    int requestedWidth_ = 0, requestedHeight_ = 0; // the last setSize(), for the exclusive mode
     bool gamepadSubsystem_ = false; // this window holds a reference to SDL's gamepad subsystem
 };
 

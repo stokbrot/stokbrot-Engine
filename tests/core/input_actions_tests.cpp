@@ -286,3 +286,60 @@ TEST_CASE("Actions: load names the file when it is missing") {
     CHECK_FALSE(ActionMap::load("does/not/exist.json", &error).has_value());
     CHECK(contains(error, "exist.json"));
 }
+
+TEST_CASE("Actions: rebinding replaces the primary binding, keeps the gamepad one and a press follows the new key") {
+    ActionMap map = loadConfig();
+    CHECK(map.primaryBindingName("Jump") == "Space");
+    std::string error;
+    ActionBinding g;
+    g.kind = ActionBinding::Kind::Key;
+    g.key = Key::G;
+    REQUIRE_MESSAGE(map.rebindButton("Jump", g, &error), error);
+    CHECK(map.primaryBindingName("Jump") == "G");
+    const ActionDef &jump = map.actions()[map.find("Jump")];
+    REQUIRE(jump.bindings.size() == 2);
+    CHECK(jump.bindings[1].kind == ActionBinding::Kind::GamepadButton);
+    CHECK_FALSE(map.rebindButton("Move", g, &error)); // not a button
+    CHECK_FALSE(map.rebindButton("Nope", g, &error));
+    ActionBinding wrong;
+    wrong.kind = ActionBinding::Kind::Wheel;
+    CHECK_FALSE(map.rebindButton("Jump", wrong, &error)); // only a key or a mouse button
+    CHECK(map.primaryBindingName("Jump") == "G");
+
+    ActionState state(map);
+    InputState input;
+    input.apply({.type = InputEventType::KeyDown, .key = Key::Space});
+    state.update(input);
+    CHECK_FALSE(state.pressed(map.find("Jump"))); // the old key does nothing now
+    input.endFrame();
+    input.apply({.type = InputEventType::KeyDown, .key = Key::G});
+    state.update(input);
+    CHECK(state.pressed(map.find("Jump")));
+
+    map.resetBindings();
+    CHECK(map.primaryBindingName("Jump") == "Space");
+    CHECK(map.overridesJson().find("Jump") == std::string::npos);
+}
+
+TEST_CASE("Actions: the overrides file holds only the changes and applying it is all or nothing") {
+    ActionMap map = loadConfig();
+    std::string error;
+    ActionBinding mouse;
+    mouse.kind = ActionBinding::Kind::MouseButton;
+    mouse.mouseButton = MouseButton::Right;
+    REQUIRE(map.rebindButton("Fire", mouse, &error));
+    const std::string json = map.overridesJson();
+    CHECK(contains(json, "Fire"));
+    CHECK_FALSE(contains(json, "Jump"));
+
+    ActionMap other = loadConfig();
+    REQUIRE_MESSAGE(other.applyOverrides(json, "user://input.json", &error), error);
+    CHECK(other.primaryBindingName("Fire") == "Mouse Right");
+
+    ActionMap strict = loadConfig();
+    CHECK_FALSE(strict.applyOverrides(R"({"version":1,"bindings":{"Jump":{"key":"G"},"Nope":{"key":"H"}}})", "user://input.json", &error));
+    CHECK(contains(error, "user://input.json"));
+    CHECK(strict.primaryBindingName("Jump") == "Space"); // the valid half was not applied either
+    CHECK_FALSE(strict.applyOverrides("{not json", "user://input.json", &error));
+    CHECK_FALSE(strict.applyOverrides(R"({"version":1,"bindings":{"Jump":{"key":"NoSuchKey"}}})", "user://input.json", &error));
+}

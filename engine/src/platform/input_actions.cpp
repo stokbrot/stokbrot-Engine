@@ -326,10 +326,147 @@ std::optional<ActionMap> ActionMap::parse(std::string_view text, std::string_vie
         }
         std::stable_sort(map.order_.begin(), map.order_.end(),
                          [&](int a, int b) { return map.contexts_[static_cast<size_t>(a)].priority > map.contexts_[static_cast<size_t>(b)].priority; });
+        for (const ActionDef &def : map.actions_) {
+            map.defaults_.push_back(def.bindings);
+        }
         return map;
     } catch (const ParseError &e) {
         return fail(e.message);
     }
+}
+
+namespace {
+
+bool isPrimaryKind(const ActionBinding &b) { return b.kind == ActionBinding::Kind::Key || b.kind == ActionBinding::Kind::MouseButton; }
+
+const ActionBinding *primaryOf(const std::vector<ActionBinding> &bindings) {
+    for (const ActionBinding &b : bindings) {
+        if (isPrimaryKind(b)) {
+            return &b;
+        }
+    }
+    return nullptr;
+}
+
+bool samePrimary(const ActionBinding *a, const ActionBinding *b) {
+    if (a == nullptr || b == nullptr) {
+        return a == b;
+    }
+    return a->kind == b->kind && (a->kind == ActionBinding::Kind::Key ? a->key == b->key : a->mouseButton == b->mouseButton);
+}
+
+} // namespace
+
+bool ActionMap::rebindButton(std::string_view action, const ActionBinding &binding, std::string *error) {
+    const ActionId id = find(action);
+    const auto fail = [&](const std::string &message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return false;
+    };
+    if (id == NO_ACTION) {
+        return fail("unknown action \"" + std::string(action) + "\"");
+    }
+    ActionDef &def = actions_[static_cast<size_t>(id)];
+    if (def.type != ActionType::Button) {
+        return fail("action \"" + def.name + "\" is not a button and cannot be rebound");
+    }
+    if (!isPrimaryKind(binding)) {
+        return fail("only a key or a mouse button can be bound");
+    }
+    ActionBinding clean;
+    clean.kind = binding.kind;
+    clean.key = binding.key;
+    clean.mouseButton = binding.mouseButton;
+    for (ActionBinding &b : def.bindings) {
+        if (isPrimaryKind(b)) {
+            b = clean;
+            return true;
+        }
+    }
+    def.bindings.insert(def.bindings.begin(), clean);
+    return true;
+}
+
+void ActionMap::resetBindings() {
+    for (size_t i = 0; i < actions_.size() && i < defaults_.size(); ++i) {
+        actions_[i].bindings = defaults_[i];
+    }
+}
+
+std::string ActionMap::primaryBindingName(std::string_view action) const {
+    const ActionId id = find(action);
+    if (id == NO_ACTION) {
+        return {};
+    }
+    const ActionBinding *b = primaryOf(actions_[static_cast<size_t>(id)].bindings);
+    if (b == nullptr) {
+        return {};
+    }
+    return b->kind == ActionBinding::Kind::Key ? std::string(keyName(b->key)) : "Mouse " + std::string(mouseButtonName(b->mouseButton));
+}
+
+std::string ActionMap::overridesJson() const {
+    json bindings = json::object();
+    for (size_t i = 0; i < actions_.size() && i < defaults_.size(); ++i) {
+        if (actions_[i].type != ActionType::Button) {
+            continue;
+        }
+        const ActionBinding *now = primaryOf(actions_[i].bindings);
+        if (now == nullptr || samePrimary(now, primaryOf(defaults_[i]))) {
+            continue;
+        }
+        bindings[actions_[i].name] = now->kind == ActionBinding::Kind::Key ? json{{"key", keyName(now->key)}} : json{{"mouse", mouseButtonName(now->mouseButton)}};
+    }
+    return json{{"version", 1}, {"bindings", bindings}}.dump(2) + "\n";
+}
+
+bool ActionMap::applyOverrides(std::string_view text, std::string_view sourceName, std::string *error) {
+    STOK_PROFILE_ZONE("ActionMap::applyOverrides");
+    const std::string source(sourceName);
+    const auto fail = [&](const std::string &message) {
+        if (error != nullptr) {
+            *error = source + ": " + message;
+        }
+        return false;
+    };
+    const json root = json::parse(text.begin(), text.end(), nullptr, false);
+    if (root.is_discarded() || !root.is_object()) {
+        return fail("not valid JSON");
+    }
+    if (root.value("version", 1) != 1) {
+        return fail("unsupported version");
+    }
+    if (!root.contains("bindings") || !root.at("bindings").is_object()) {
+        return fail("\"bindings\" must be an object");
+    }
+    std::vector<std::pair<std::string, ActionBinding>> parsed;
+    for (const auto &[name, node] : root.at("bindings").items()) {
+        ActionBinding b;
+        if (node.is_object() && node.contains("key") && node.at("key").is_string()) {
+            b.kind = ActionBinding::Kind::Key;
+            if (!parseKey(node.at("key").get<std::string>(), b.key)) {
+                return fail("action \"" + name + "\": unknown key \"" + node.at("key").get<std::string>() + "\"");
+            }
+        } else if (node.is_object() && node.contains("mouse") && node.at("mouse").is_string()) {
+            b.kind = ActionBinding::Kind::MouseButton;
+            if (!parseMouseButton(node.at("mouse").get<std::string>(), b.mouseButton)) {
+                return fail("action \"" + name + "\": unknown mouse button \"" + node.at("mouse").get<std::string>() + "\"");
+            }
+        } else {
+            return fail("action \"" + name + "\": needs {\"key\": ...} or {\"mouse\": ...}");
+        }
+        const ActionId id = find(name);
+        if (id == NO_ACTION || actions_[static_cast<size_t>(id)].type != ActionType::Button) {
+            return fail("\"" + name + "\" is not a button action of this project");
+        }
+        parsed.emplace_back(name, b);
+    }
+    for (const auto &[name, b] : parsed) {
+        rebindButton(name, b, nullptr);
+    }
+    return true;
 }
 
 std::optional<ActionMap> ActionMap::load(const std::filesystem::path &path, std::string *error) {

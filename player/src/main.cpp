@@ -50,6 +50,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -105,6 +106,20 @@ fs::path defaultUserDirectory(const std::string &name) {
         folder.pop_back();
     }
     return base / "Stokbrot" / (folder.empty() ? "player" : folder);
+}
+
+// a cvar's value as the text setFromString() reads back
+std::string cvarText(const stok::CVarValue &value) {
+    if (const bool *b = std::get_if<bool>(&value)) {
+        return *b ? "true" : "false";
+    }
+    if (const int64_t *i = std::get_if<int64_t>(&value)) {
+        return std::to_string(*i);
+    }
+    if (const double *d = std::get_if<double>(&value)) {
+        return std::format("{}", *d);
+    }
+    return std::get<std::string>(value);
 }
 
 stok::FrameStats::RunValue toRunValue(const stok::CVarValue &value) {
@@ -188,6 +203,15 @@ int main(int argc, char **argv) {
     std::unique_ptr<stok::AudioRuntime> audio;      // Task 9.3: the mixer (device only in a windowed run), sounds.json, listener, footsteps
     std::optional<stok::ActionMap> actionMap;       // project://config/input.json
     std::optional<stok::ActionState> actionState;
+    struct MenuState { // Task 9.6: what the façade's menu functions change
+        bool open = false;
+        bool paused = false;
+        bool quit = false;
+        std::string rebindAction;           // non-empty while the settings menu waits for a key
+        bool rebindEndedThisFrame = false;
+        int64_t saves = 0;
+        int64_t rebinds = 0;
+    } menu;
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
     stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
     stok::TextureRef debugTextureRef;           // render.debug_texture
@@ -258,6 +282,8 @@ int main(int argc, char **argv) {
             audio->publishStats(stats);
         }
         if (actionState) {
+            stats.setCounter("input.rebinds", menu.rebinds);
+            stats.setCounter("menu.saves", menu.saves);
             stats.setCounter("input.actionUpdates", actionState->stats().updates);
             stats.setCounter("input.actionPresses", actionState->stats().buttonPresses);
         }
@@ -377,6 +403,7 @@ int main(int argc, char **argv) {
     stok::registerPlayerCVars(cvars);
     stok::registerAudioCVars(cvars);
     stok::registerUiCVars(cvars);
+    stok::registerWindowCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -539,6 +566,13 @@ int main(int argc, char **argv) {
         const std::optional<std::string> text = vfs.readText("project://config/input.json", &actionError);
         actionMap = text ? stok::ActionMap::parse(*text, "project://config/input.json", &actionError) : std::nullopt;
         if (actionMap) {
+            if (vfs.exists("user://input.json")) { // Task 9.6: the player's own key bindings
+                std::string overrideError;
+                const std::optional<std::string> overrideText = vfs.readText("user://input.json", &overrideError);
+                if (!overrideText || !actionMap->applyOverrides(*overrideText, "user://input.json", &overrideError)) {
+                    STOK_LOG_WARN(Player, "key bindings of the user are ignored: {}", overrideError);
+                }
+            }
             actionState.emplace(*actionMap);
             player->setActions(&*actionState);
             if (gameplay) {
@@ -584,8 +618,8 @@ int main(int argc, char **argv) {
     {
         std::string error;
         window = stok::Window::create({.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
-                                       .width = 1280,
-                                       .height = 720,
+                                       .width = static_cast<int>(intCVar("window.width")),
+                                       .height = static_cast<int>(intCVar("window.height")),
                                        .resizable = true,
                                        .headless = options.headless,
                                        .vulkan = presenting},
@@ -595,6 +629,71 @@ int main(int argc, char **argv) {
             return finish(EXIT_RUNTIME_FAILURE);
         }
         stats.setRunValue("videoDriver", window->videoDriver());
+    }
+    { // Task 9.6: the display mode and the size follow their cvars, also while the game runs
+        stok::DisplayMode mode = stok::DisplayMode::Windowed;
+        stok::displayModeFromName(std::get<std::string>(cvars.info("window.display_mode")->value), &mode); // validated
+        if (mode != stok::DisplayMode::Windowed) {
+            window->setDisplayMode(mode);
+        }
+        cvars.onChange("window.display_mode", [&window](const stok::CVarValue &value) {
+            stok::DisplayMode changed = stok::DisplayMode::Windowed;
+            if (stok::displayModeFromName(std::get<std::string>(value), &changed)) {
+                window->setDisplayMode(changed);
+            }
+        });
+        const auto applySize = [&window, &cvars] {
+            window->setSize(static_cast<int>(std::get<int64_t>(cvars.info("window.width")->value)),
+                            static_cast<int>(std::get<int64_t>(cvars.info("window.height")->value)));
+        };
+        cvars.onChange("window.width", [applySize](const stok::CVarValue &) { applySize(); });
+        cvars.onChange("window.height", [applySize](const stok::CVarValue &) { applySize(); });
+    }
+    // Task 9.6: what a menu may ask of the program (façade SystemBackend)
+    if (gameplay) {
+        gameplay->setSystemBackend(
+            {.uiEvents = [&ui] { return ui ? ui->takeEvents() : std::vector<std::string>(); },
+             .setting = [&cvars](std::string_view name) -> std::string {
+                 const std::optional<stok::CVarInfo> info = cvars.info(name);
+                 return info ? cvarText(info->value) : std::string();
+             },
+             .setSetting = [&cvars](std::string_view name, std::string_view value) {
+                 std::string error;
+                 if (!cvars.exists(name) || !cvars.setFromString(name, value, stok::CVarLayer::User, &error)) {
+                     STOK_LOG_WARN(Player, "setting {} = {} refused: {}", name, value, error);
+                     return false;
+                 }
+                 return true;
+             },
+             .saveSettings = [&] {
+                 std::string error;
+                 if (!vfs.writeFile("user://user.cfg", cvars.saveText(), &error)) {
+                     STOK_LOG_WARN(Player, "cannot save user://user.cfg: {}", error);
+                 }
+                 if (actionMap && !vfs.writeFile("user://input.json", actionMap->overridesJson(), &error)) {
+                     STOK_LOG_WARN(Player, "cannot save user://input.json: {}", error);
+                 }
+                 ++menu.saves;
+             },
+             .setMenuOpen = [&](bool open, bool pause) {
+                 menu.open = open;
+                 menu.paused = open && pause;
+                 if (actionState) {
+                     actionState->setContextEnabled("menu", open);
+                 }
+                 if (window && !options.relativeMouse && player->hasRig()) {
+                     window->setRelativeMouseMode(!open); // mouse look needs the pointer, a menu gives it back
+                 }
+             },
+             .quit = [&] { menu.quit = true; },
+             .beginRebind = [&](std::string_view action) { menu.rebindAction = std::string(action); },
+             .rebinding = [&] { return !menu.rebindAction.empty() || menu.rebindEndedThisFrame; },
+             .bindingName = [&](std::string_view action) { return actionMap ? actionMap->primaryBindingName(action) : std::string(); },
+             .resetBindings = [&] {
+                 if (actionMap) {
+                     actionMap->resetBindings();
+                 }
+             }});
     }
     if (options.relativeMouse) {
         const bool on = window->setRelativeMouseMode(true);
@@ -952,7 +1051,7 @@ int main(int argc, char **argv) {
         const stok::AssetManagerStats assetStats = assets->stats();
         return assetStats.reloadedTotal + assetStats.reloadFailedTotal >= exitAfterReloads || (watcher && watcher->stats().cookFailures >= exitAfterReloads);
     };
-    while (!g_interrupted && (!options.frames || renderedFrames < *options.frames) && !reloadsDone()) {
+    while (!g_interrupted && !menu.quit && (!options.frames || renderedFrames < *options.frames) && !reloadsDone()) {
         // A scripted run ignores the real devices (the script is the only input), a normal run feeds them in.
         stok::Window::pollEvents(script ? nullptr : &input);
         const stok::WindowState &windowState = window->state();
@@ -982,12 +1081,40 @@ int main(int argc, char **argv) {
                 input.apply(scripted.event);
             }
         }
+        menu.rebindEndedThisFrame = false;
+        if (actionMap && !menu.rebindAction.empty()) { // the next key or mouse button of the settings menu's "press a key"; Escape cancels
+            std::optional<stok::ActionBinding> picked;
+            bool cancel = input.pressed(stok::Key::Escape);
+            for (int i = 0; i < stok::KEY_COUNT && !cancel && !picked; ++i) {
+                if (input.pressed(static_cast<stok::Key>(i))) {
+                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::Key, .key = static_cast<stok::Key>(i)};
+                }
+            }
+            for (const stok::MouseButton button : {stok::MouseButton::Left, stok::MouseButton::Right, stok::MouseButton::Middle}) {
+                if (!cancel && !picked && input.pressed(button)) {
+                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::MouseButton, .mouseButton = button};
+                }
+            }
+            if (picked || cancel) {
+                std::string rebindError;
+                if (picked && actionMap->rebindButton(menu.rebindAction, *picked, &rebindError)) {
+                    ++menu.rebinds;
+                } else if (picked) {
+                    STOK_LOG_WARN(Player, "cannot rebind: {}", rebindError);
+                }
+                menu.rebindAction.clear();
+                menu.rebindEndedThisFrame = true;
+            }
+        }
         if (actionState) { // the actions of this frame, from the input the scripted events just changed
             actionState->update(input);
             player->setSettings(stok::readPlayerSettings(cvars));
         }
         audio->setVolumes(stok::readAudioVolumes(cvars));
-        const stok::FrameStep step = clock.advance(deltaNanoseconds);
+        stok::FrameStep step = clock.advance(deltaNanoseconds);
+        if (menu.paused) {
+            step.ticks = 0; // a menu is open: the simulation waits, Presentation systems (the menu itself) still run
+        }
         if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
             if (gameplay) {

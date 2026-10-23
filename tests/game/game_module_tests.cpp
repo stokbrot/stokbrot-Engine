@@ -103,7 +103,7 @@ TEST_CASE("GameModule: the fps_game module registers its component and its syste
 
     stok::World world;
     CHECK(module->registerSystems(world, &error));
-    REQUIRE(module->systemCount() == 7); // level_handlers, movers, triggers, doors, ray_probes, hud, clamp_health
+    REQUIRE(module->systemCount() == 8); // level_handlers, movers, triggers, doors, ray_probes, hud, menu, clamp_health
     CHECK(module->systems().back().first == stok::Stage::PostSimulation);
     CHECK(module->systems().back().second == "fps_game.clamp_health");
 

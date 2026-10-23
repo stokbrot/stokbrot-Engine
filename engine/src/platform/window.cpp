@@ -1,6 +1,7 @@
 #include "stok/platform/window.hpp"
 
 #include "sdl_input.hpp"
+#include "stok/core/cvar.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/platform/input.hpp"
@@ -122,6 +123,95 @@ bool Window::setRelativeMouseMode(bool enabled) {
 bool Window::relativeMouseMode() const { return SDL_GetWindowRelativeMouseMode(window_); }
 
 void Window::setTitle(const std::string &title) { SDL_SetWindowTitle(window_, title.c_str()); }
+
+const char *displayModeName(DisplayMode mode) {
+    switch (mode) {
+    case DisplayMode::Windowed: return "windowed";
+    case DisplayMode::Borderless: return "borderless";
+    case DisplayMode::Fullscreen: return "fullscreen";
+    }
+    return "windowed";
+}
+
+bool displayModeFromName(std::string_view name, DisplayMode *out) {
+    for (const DisplayMode mode : {DisplayMode::Windowed, DisplayMode::Borderless, DisplayMode::Fullscreen}) {
+        if (name == displayModeName(mode)) {
+            if (out != nullptr) {
+                *out = mode;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+void registerWindowCVars(CVarRegistry &registry) {
+    if (registry.exists("window.display_mode")) {
+        return;
+    }
+    registry.add<std::string>("window.display_mode", "windowed", "Window mode: windowed, borderless (desktop resolution) or fullscreen (exclusive, nearest to window.width x window.height) (Task 9.6)",
+                              CVAR_SAVED, [](const CVarValue &value) -> std::string {
+                                  return displayModeFromName(std::get<std::string>(value), nullptr) ? std::string() : "must be windowed, borderless or fullscreen";
+                              });
+    const auto range = [](const CVarValue &value) -> std::string {
+        const int64_t v = std::get<int64_t>(value);
+        return (v >= 320 && v <= 16384) ? std::string() : "must be between 320 and 16384";
+    };
+    registry.add<int64_t>("window.width", 1280, "Width of the window in pixels (windowed) or the resolution asked of the exclusive mode (Task 9.6)", CVAR_SAVED, range);
+    registry.add<int64_t>("window.height", 720, "Height of the window in pixels (windowed) or the resolution asked of the exclusive mode (Task 9.6)", CVAR_SAVED, range);
+}
+
+bool Window::setSize(int width, int height) {
+    STOK_PROFILE_ZONE("Window::setSize");
+    width = std::max(width, 1);
+    height = std::max(height, 1);
+    requestedWidth_ = width;
+    requestedHeight_ = height;
+    if (displayMode_ == DisplayMode::Borderless) {
+        return true; // the desktop resolution rules; the size applies when the window is windowed again
+    }
+    if (displayMode_ == DisplayMode::Fullscreen) {
+        return setDisplayMode(DisplayMode::Fullscreen); // picks the mode for the new size
+    }
+    if (!SDL_SetWindowSize(window_, width, height)) {
+        STOK_LOG_WARN(Platform, "cannot set the window size to {}x{}: {}", width, height, SDL_GetError());
+        return false;
+    }
+    SDL_SyncWindow(window_);
+    refreshSize();
+    state_.resized = true;
+    return true;
+}
+
+bool Window::setDisplayMode(DisplayMode mode) {
+    STOK_PROFILE_ZONE("Window::setDisplayMode");
+    bool ok = true;
+    if (mode == DisplayMode::Windowed) {
+        ok = SDL_SetWindowFullscreen(window_, false);
+    } else if (mode == DisplayMode::Borderless) {
+        ok = SDL_SetWindowFullscreenMode(window_, nullptr) && SDL_SetWindowFullscreen(window_, true); // nullptr = the desktop mode
+    } else {
+        const SDL_DisplayID display = SDL_GetDisplayForWindow(window_);
+        SDL_DisplayMode best{};
+        const int width = requestedWidth_ > 0 ? requestedWidth_ : state_.width;
+        const int height = requestedHeight_ > 0 ? requestedHeight_ : state_.height;
+        ok = SDL_GetClosestFullscreenDisplayMode(display, width, height, 0.0f, true, &best) && SDL_SetWindowFullscreenMode(window_, &best) &&
+             SDL_SetWindowFullscreen(window_, true);
+    }
+    if (!ok) {
+        STOK_LOG_WARN(Platform, "cannot switch to display mode {}: {}", displayModeName(mode), SDL_GetError());
+        return false;
+    }
+    SDL_SyncWindow(window_);
+    displayMode_ = mode;
+    if (mode == DisplayMode::Windowed && requestedWidth_ > 0) {
+        SDL_SetWindowSize(window_, requestedWidth_, requestedHeight_);
+        SDL_SyncWindow(window_);
+    }
+    refreshSize();
+    state_.resized = true;
+    return true;
+}
 
 void Window::refreshSize() {
     SDL_GetWindowSize(window_, &state_.width, &state_.height);
