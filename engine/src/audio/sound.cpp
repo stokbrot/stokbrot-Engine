@@ -5,6 +5,9 @@
 #include <cstring>
 #include <format>
 
+// stb_vorbis (public domain, vcpkg port stb) is compiled in stb_vorbis_impl.cpp without warnings.
+extern "C" int stb_vorbis_decode_memory(const unsigned char *mem, int len, int *channels, int *sample_rate, short **output);
+
 namespace stok {
 
 namespace {
@@ -156,6 +159,30 @@ SoundData makeToneSound(float frequency, float seconds, uint32_t sampleRate, flo
     for (size_t i = 0; i < frames; ++i) {
         sound.samples[i] = amplitude * static_cast<float>(std::sin(TWO_PI * frequency * static_cast<double>(i) / sampleRate));
     }
+    return sound;
+}
+
+std::optional<SoundData> decodeOgg(std::span<const uint8_t> bytes, std::string *error) {
+    int channels = 0;
+    int rate = 0;
+    short *pcm = nullptr;
+    const int frames = stb_vorbis_decode_memory(bytes.data(), static_cast<int>(bytes.size()), &channels, &rate, &pcm);
+    if (frames <= 0 || pcm == nullptr) {
+        if (error) {
+            *error = "not a decodable Ogg Vorbis file";
+        }
+        return std::nullopt;
+    }
+    SoundData sound;
+    sound.sampleRate = static_cast<uint32_t>(rate);
+    sound.channels = static_cast<uint32_t>(std::min(channels, 2));
+    sound.samples.resize(static_cast<size_t>(frames) * sound.channels);
+    for (int i = 0; i < frames; ++i) {
+        for (uint32_t c = 0; c < sound.channels; ++c) { // more than two channels: the first two are kept
+            sound.samples[static_cast<size_t>(i) * sound.channels + c] = pcm[static_cast<size_t>(i) * static_cast<size_t>(channels) + c] / 32768.0f;
+        }
+    }
+    free(pcm);
     return sound;
 }
 

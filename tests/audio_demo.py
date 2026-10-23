@@ -63,8 +63,8 @@ with tempfile.TemporaryDirectory() as tmpdir:
           (r.returncode, r.stderr[-300:], c.get("audio.framesRendered")))
     r, _ = run(tmp, "bad", "--audio-demo", "0")
     check("a bad --audio-demo is a usage error (exit 2)", r.returncode == 2, r.returncode)
-    r, _ = run(tmp, "bad2", "--audio-dump", str(tmp / "x.wav"))
-    check("--audio-dump without --audio-demo is a usage error (exit 2)", r.returncode == 2, r.returncode)
+    r, _ = run(tmp, "run", "--headless", "--frames", "30", "--audio-dump", str(tmp / "x.wav"))
+    check("--audio-dump works for any run, not only the demo (Task 9.3): a 30 frame run writes a file", r.returncode == 0 and (tmp / "x.wav").exists(), r.returncode)
 
 if failures:
     print(f"{len(failures)} check(s) failed")

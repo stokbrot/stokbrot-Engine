@@ -21,6 +21,8 @@ struct SoundData {
 
 // RIFF/WAVE with PCM 8, 16, 24 or 32 bit or IEEE float 32 bit, 1 or 2 channels. A damaged or unsupported file gives nullopt and the reason.
 STOK_API std::optional<SoundData> decodeWav(std::span<const uint8_t> bytes, std::string *error);
+// Ogg Vorbis (stb_vorbis), whole file into memory; 3 or more channels keep the first two (Task 9.3).
+STOK_API std::optional<SoundData> decodeOgg(std::span<const uint8_t> bytes, std::string *error);
 // 32-bit float WAV (lossless; what the audio demo dump writes).
 STOK_API std::vector<uint8_t> encodeWavFloat(const SoundData &sound);
 // A mono sine of `frequency` Hz at `amplitude`, for tests and demos.

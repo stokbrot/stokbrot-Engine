@@ -27,7 +27,7 @@ ALLOWED = {
     "render": {"core", "platform", "gpu", "render"},  # the renderer never sees scene/ECS
     "asset": {"core", "platform", "gpu", "render", "asset"},  # decision 023; only editor/player/cooker use it
     "scene": {"core", "scene"},  # the ECS world, components, reflection, scene files; never the GPU (decision 026)
-    "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "anim", "physics", "runtime"},  # glue: extraction, asset resolution (decision 026), model animation (054), physics bodies (067)
+    "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "anim", "physics", "audio", "runtime"},  # glue: extraction, asset resolution (decision 026), model animation (054), physics bodies (067)
     "physics": {"core", "physics"},
     "audio": {"core", "audio"},
     "nav": {"core", "nav"},

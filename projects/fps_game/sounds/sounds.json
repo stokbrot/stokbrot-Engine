@@ -1,0 +1,19 @@
+{
+  "sounds": {
+    "blaster": "project://sounds/blaster.ogg",
+    "blaster_repeater": "project://sounds/blaster_repeater.ogg",
+    "enemy_attack": "project://sounds/enemy_attack.ogg",
+    "enemy_destroy": "project://sounds/enemy_destroy.ogg",
+    "enemy_hurt": "project://sounds/enemy_hurt.ogg",
+    "jump": "project://sounds/jump_a.ogg",
+    "land": "project://sounds/land.ogg",
+    "weapon_change": "project://sounds/weapon_change.ogg"
+  },
+  "events": [
+    { "name": "alarm_siren", "sounds": ["enemy_attack"], "bus": "sfx", "volume": 0.8, "spatial": true, "maxDistance": 60, "priority": 5 },
+    { "name": "door_motor", "sounds": ["weapon_change"], "bus": "sfx", "volume": 0.7, "spatial": true, "maxDistance": 40 },
+    { "name": "footstep.default", "sounds": ["land"], "bus": "sfx", "volume": 0.5, "volumeVariation": 0.15, "pitchVariation": 1.5,
+      "spatial": true, "minDistance": 1, "maxDistance": 25, "maxInstances": 3 }
+  ],
+  "footsteps": { "stride": 2.2, "runStride": 3.0 }
+}

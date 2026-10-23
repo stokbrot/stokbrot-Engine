@@ -25,7 +25,7 @@ class STOK_API AudioOutput {
     uint64_t framesDelivered() const; // since open (for stats)
 
   private:
-    AudioOutput() = default;
+    AudioOutput(); // defined where Impl is complete (the exported class would instantiate it everywhere else)
     struct Impl;
     std::unique_ptr<Impl> impl_;
     uint32_t sampleRate_ = 0;

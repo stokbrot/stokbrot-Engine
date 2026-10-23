@@ -25,6 +25,7 @@
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/platform/input_actions.hpp"
+#include "stok/runtime/audio_runtime.hpp"
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/scene_runtime.hpp"
@@ -142,10 +143,6 @@ int main(int argc, char **argv) {
     if (options.audioDemo) { // Task 7.9: an audio-only run
         return runAudioDemo(options);
     }
-    if (options.audioDump) {
-        std::fprintf(stderr, "stok_player: --audio-dump needs --audio-demo\n");
-        return EXIT_USAGE;
-    }
 
     stok::FrameStats stats;
     stats.setRunValue("headless", options.headless);
@@ -183,6 +180,7 @@ int main(int argc, char **argv) {
     std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
     stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
     std::optional<stok::PlayerRuntime> player;      // Task 9.2: character controller + camera rig driven by the input actions
+    std::unique_ptr<stok::AudioRuntime> audio;      // Task 9.3: the mixer (device only in a windowed run), sounds.json, listener, footsteps
     std::optional<stok::ActionMap> actionMap;       // project://config/input.json
     std::optional<stok::ActionState> actionState;
     bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
@@ -243,6 +241,16 @@ int main(int argc, char **argv) {
         }
         if (player) {
             player->publishStats(stats);
+        }
+        if (audio) {
+            if (options.audioDump) {
+                std::string dumpError;
+                if (!audio->writeDump(options.audioDump->string(), &dumpError)) {
+                    STOK_LOG_ERROR(Player, "{}", dumpError);
+                    exitCode = EXIT_RUNTIME_FAILURE;
+                }
+            }
+            audio->publishStats(stats);
         }
         if (actionState) {
             stats.setCounter("input.actionUpdates", actionState->stats().updates);
@@ -353,6 +361,7 @@ int main(int argc, char **argv) {
     stok::registerDataCVars(cvars);
     registerFlyCameraCVars(cvars);
     stok::registerPlayerCVars(cvars);
+    stok::registerAudioCVars(cvars);
     {
         std::string error;
         if (options.logLevel &&
@@ -523,6 +532,30 @@ int main(int argc, char **argv) {
             }
         } else {
             STOK_LOG_ERROR(Player, "input map: {}", actionError);
+        }
+    }
+    // Task 9.3: audio. The mixer always exists; the device only when a window is shown and no dump was asked for, else it renders offline.
+    {
+        std::string audioError;
+        audio = stok::AudioRuntime::create(world, vfs, options.seed, &audioError);
+        if (!audio) {
+            STOK_LOG_ERROR(Player, "audio: {}", audioError);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        if (project && !audio->loadSounds("project://sounds/sounds.json", &audioError)) {
+            STOK_LOG_ERROR(Player, "audio: {}", audioError);
+            return finish(EXIT_INPUT_FILE);
+        }
+        audio->install();
+        audio->keepDump(options.audioDump.has_value());
+        if (!options.headless && !options.audioDump && !audio->openDevice(&audioError)) {
+            STOK_LOG_WARN(Player, "no audio device, the run is silent: {}", audioError);
+        }
+        stok::AudioRuntime *audioRaw = audio.get();
+        player->setFootsteps([audioRaw](const std::string &surface, const glm::vec3 &feet, bool) { audioRaw->footstep(surface, feet); },
+                             audio->footstepStride(false), audio->footstepStride(true));
+        if (gameplay) {
+            gameplay->setSoundBackend([audioRaw](std::string_view name, const glm::vec3 &position) { audioRaw->play(name, position); });
         }
     }
     std::optional<stok::InputTrace> inputTrace;
@@ -912,6 +945,7 @@ int main(int argc, char **argv) {
             actionState->update(input);
             player->setSettings(stok::readPlayerSettings(cvars));
         }
+        audio->setVolumes(stok::readAudioVolumes(cvars));
         const stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
@@ -947,6 +981,9 @@ int main(int argc, char **argv) {
                 sceneRuntime->setAspect(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
             }
             world.runFrame(static_cast<double>(deltaNanoseconds) * 1e-9, step.alpha); // Presentation (fly camera), Extraction (render list)
+            if (!audio->hasDevice()) {
+                audio->renderOffline(static_cast<double>(deltaNanoseconds) * 1e-9); // headless or dumping: the stream follows the frame clock
+            }
             if (assets) {
                 if (watcher) {
                     watcher->poll(*assets);

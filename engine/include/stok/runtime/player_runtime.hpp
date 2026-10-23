@@ -11,6 +11,8 @@
 
 #include <glm/glm.hpp>
 
+#include <functional>
+#include <string>
 #include <unordered_map>
 
 // The player: input actions drive a CharacterController, a CameraRig follows it (Task 9.2, decision 068).
@@ -51,6 +53,7 @@ struct PlayerRuntimeStats {
     int64_t moveUpdates = 0; // character updates driven by actions
     int64_t jumps = 0;       // jump requests handed to the character
     int64_t cameraUpdates = 0;
+    int64_t footsteps = 0;
 };
 
 class STOK_API PlayerRuntime {
@@ -65,6 +68,14 @@ class STOK_API PlayerRuntime {
     void setActions(const ActionState *actions) { actions_ = actions; } // must outlive the runtime or be reset to null first
     void setTickInput(const TickInput &tick) { tick_ = tick; }
     void setSettings(const PlayerSettings &settings) { settings_ = settings; }
+    // Footsteps (Task 9.3): after every `stride` (or `runStride` while Run is held) metres walked on the ground, the callback gets the surface
+    // name of the ground under the feet, the feet position and whether the player runs. Not called in the air or without a callback.
+    using FootstepCallback = std::function<void(const std::string &surface, const glm::vec3 &feet, bool running)>;
+    void setFootsteps(FootstepCallback callback, float stride, float runStride) {
+        footstep_ = std::move(callback);
+        stride_ = stride;
+        runStride_ = runStride;
+    }
 
     // True if the world has a PlayerCamera (the player does not need the fly camera then).
     bool hasRig() const;
@@ -94,6 +105,10 @@ class STOK_API PlayerRuntime {
     const ActionState *actions_ = nullptr;
     TickInput tick_;
     PlayerSettings settings_;
+    FootstepCallback footstep_;
+    float stride_ = 2.2f;
+    float runStride_ = 3.0f;
+    float stepDistance_ = 0.0f; // walked since the last step
     bool installed_ = false;
     PlayerRuntimeStats stats_;
 };

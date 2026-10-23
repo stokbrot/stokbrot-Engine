@@ -87,6 +87,7 @@ add_executable(stok_tests
     render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
+    runtime/audio_runtime_tests.cpp
     scene/reflection_tests.cpp
     scene/serialization_tests.cpp
     scene/transform_tests.cpp
@@ -187,6 +188,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_character_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(player_character_scenario PROPERTIES LABELS fast TIMEOUT 300)
+    # Task 9.3: sound table, footsteps, module sounds and bus volumes through the offline --audio-dump of a normal run
+    add_test(NAME audio_runtime_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/audio_runtime_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(audio_runtime_scenario PROPERTIES LABELS fast TIMEOUT 300)
 endif()
 
 # end-to-end: `stok_cooker scan` on a temporary copy of the sandbox project (JSON report, exit codes, --fix)

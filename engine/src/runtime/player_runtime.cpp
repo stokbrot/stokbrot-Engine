@@ -161,10 +161,12 @@ void PlayerRuntime::move(double dt) {
             continue;
         }
         PhysicsCharacterInput input;
+        bool running = false;
         if (controller.playerControlled && haveActions) {
             const StickValue wish = actions_->vec2("Move");
             const bool crouch = actions_->down("Crouch");
-            const float speed = crouch ? controller.crouchSpeed : (actions_->down("Run") ? controller.runSpeed : controller.walkSpeed);
+            running = !crouch && actions_->down("Run");
+            const float speed = crouch ? controller.crouchSpeed : (running ? controller.runSpeed : controller.walkSpeed);
             const float yaw = rigBound_ ? rig_.yaw() : yawOf(transform->rotation);
             const glm::vec3 forward(-std::sin(yaw), 0.0f, -std::cos(yaw));
             const glm::vec3 right(std::cos(yaw), 0.0f, -std::sin(yaw));
@@ -176,6 +178,19 @@ void PlayerRuntime::move(double dt) {
         }
         physics->updateCharacter(it->second, input, static_cast<float>(dt));
         if (const auto state = physics->characterState(it->second)) {
+            if (footstep_ && controller.playerControlled && state->grounded() && !state->crouched) {
+                const glm::vec3 moved = state->position - transform->position;
+                stepDistance_ += std::sqrt(moved.x * moved.x + moved.z * moved.z);
+                const bool stepNow = stepDistance_ >= (running ? runStride_ : stride_);
+                if (stepNow) {
+                    stepDistance_ = 0.0f;
+                    ++stats_.footsteps;
+                }
+                const std::string surface = stepNow ? physics->surfaceName(state->groundSurface) : std::string();
+                if (stepNow) {
+                    footstep_(surface, state->position, running);
+                }
+            }
             transform->position = state->position;
         }
     }
@@ -252,6 +267,7 @@ void PlayerRuntime::publishStats(FrameStats &out) const {
     out.setCounter("player.moveUpdates", stats_.moveUpdates);
     out.setCounter("player.jumps", stats_.jumps);
     out.setCounter("player.cameraUpdates", stats_.cameraUpdates);
+    out.setCounter("player.footsteps", stats_.footsteps);
     rig_.reportStats(out);
 }
 

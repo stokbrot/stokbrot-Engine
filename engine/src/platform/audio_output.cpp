@@ -60,6 +60,8 @@ std::unique_ptr<AudioOutput> AudioOutput::open(uint32_t sampleRate, FillCallback
     return output;
 }
 
+AudioOutput::AudioOutput() = default;
+
 AudioOutput::~AudioOutput() {
     if (impl_ != nullptr) {
         SDL_DestroyAudioStream(impl_->stream); // closes the device; the callback is not running afterwards

@@ -41,6 +41,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/nav/nav_crowd.cpp
     src/nav/nav_mesh.cpp
     src/audio/sound.cpp
+    src/audio/stb_vorbis_impl.cpp
     src/anim/clip.cpp
     src/anim/skeleton.cpp
     src/core/camera_rig.cpp
@@ -91,6 +92,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/model_animation.cpp
     src/runtime/physics_runtime.cpp
     src/runtime/player_runtime.cpp
+    src/runtime/audio_runtime.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp
@@ -105,6 +107,7 @@ target_include_directories(stok_engine
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_include_directories(stok_engine PRIVATE ${STB_INCLUDE_DIR})
+set_source_files_properties(src/audio/stb_vorbis_impl.cpp PROPERTIES COMPILE_OPTIONS "/W0;/WX-") # third-party code, no warnings (Task 9.3)
 
 # JSON, the logging backend and Vulkan are implementation details: no public header includes them.
 # volk loads Vulkan at run time (no link against vulkan-1.lib); vk-bootstrap brings Vulkan::Headers.
