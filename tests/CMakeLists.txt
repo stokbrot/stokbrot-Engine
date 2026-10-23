@@ -256,6 +256,14 @@ add_test(NAME golden_sponza
             ${CMAKE_BINARY_DIR}/sponza_work ${STOK_SPONZA_SKIP})
 set_tests_properties(golden_sponza PROPERTIES LABELS "slow" TIMEOUT 1200 SKIP_RETURN_CODE 77)
 
+# Task 9.0: the Phase 9 CC0 art (fetched like Sponza) cooks, and a wall, the rigged enemy and the blaster load headless; SKIPPED without
+# the data. The work folder in the build tree keeps the cook (about 30 s the first time).
+add_test(NAME cc0_assets
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/cc0_assets.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox
+            ${CMAKE_SOURCE_DIR}/test_assets/external ${CMAKE_BINARY_DIR}/cc0_work)
+set_tests_properties(cc0_assets PROPERTIES LABELS fast TIMEOUT 600 SKIP_RETURN_CODE 77)
+
 # Task 7.9: the audio demo renders offline deterministically and pans; the device path runs against SDL's dummy audio driver
 add_test(NAME audio_demo
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/audio_demo.py $<TARGET_FILE:stok_player>)

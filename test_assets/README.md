@@ -9,3 +9,4 @@ licence to track: the files are released under CC0 1.0 (public domain).
 
 Large third-party scenes (Sponza, Task 3.8) are never committed; `python tools/fetch_test_assets.py` downloads them into the git-ignored
 `test_assets/external/` (pinned commit, SHA-256 per file in `tools/test_assets_manifest.json`; licence in THIRD_PARTY_NOTICES.md).
+The same script fetches the Phase 9 CC0 game art (Task 9.0): `cc0_dungeon`, `cc0_skeletons`, `cc0_fps_kit`.

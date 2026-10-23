@@ -9,6 +9,9 @@
 What is fetched is listed in tools/test_assets_manifest.json: the repository, one pinned commit (never a branch name, so the bytes never
 change) and, for every file, its SHA-256. A file whose hash differs is deleted and reported: a changed or truncated download is never used.
 The HDRI is Poly Haven "Venice Sunset" 1k (CC0).
+Phase 9 game art (Task 9.0, decision 066), each pinned to a commit of its own repository: cc0_dungeon (KayKit Dungeon Remastered, CC0),
+cc0_skeletons (KayKit Character Pack Skeletons: the rigged enemy, CC0), cc0_fps_kit (Kenney Starter Kit FPS: blaster, sounds, sprites, CC0;
+font Lilita One, SIL OFL 1.1). Licences are downloaded with the files and listed in THIRD_PARTY_NOTICES.md.
 Sponza is the Khronos glTF-Sample-Assets copy of the Crytek Sponza scene by Frank Meinl (CC BY 3.0, see THIRD_PARTY_NOTICES.md).
 """
 import hashlib
@@ -49,11 +52,13 @@ def main():
     problems = 0
     for scene in manifest["scenes"]:
         folder = EXTERNAL / scene["folder"]
-        base = f"https://raw.githubusercontent.com/{manifest['repository']}/{manifest['commit']}/{scene['path']}"
+        # a scene may name its own repository and commit (Task 9.0: CC0 packs); otherwise the manifest's
+        repository, commit = scene.get("repository", manifest["repository"]), scene.get("commit", manifest["commit"])
+        base = "/".join(p for p in (f"https://raw.githubusercontent.com/{repository}/{commit}", scene["path"]) if p)
         for name, expected in sorted(scene["files"].items()):
             target = folder / name
             if update:
-                if not target.exists():
+                if not target.exists() or not expected:
                     download(f"{base}/{name}", target)
                 scene["files"][name] = sha256(target)
                 continue

@@ -89,6 +89,85 @@
         "NormalTangentTest_Normal.png": "9cebea6c513ddfb1f5f5c761c08bca1468d2283a3cd9772bba3a57e484862ead",
         "NormalTangentTest_OcclusionRoughnessMetallic.png": "3fff511720bea1fd8590ddb7b62090700e812e39ca71dd3200493093ad704399"
       }
+    },
+    {
+      "folder": "cc0_dungeon",
+      "repository": "KayKit-Game-Assets/KayKit-Dungeon-Remastered-1.0",
+      "commit": "b0ca9bd96a8072ab36a3a5464f00ed1e06a16d07",
+      "path": "addons/kaykit_dungeon_remastered",
+      "license": "CC0 (Kay Lousberg, KayKit Dungeon Remastered 1.0)",
+      "files": {
+        "Assets/gltf/wall.gltf.glb": "f2f343a7bdf2d45947e3f354494e16095a923485e05637e3804e3b81ce11d921",
+        "Assets/gltf/wall_corner.gltf.glb": "3c8cbcbf3abf78c9dc49f440b152340ef681fee9cccf9ca6ed27b6670a34eb81",
+        "Assets/gltf/wall_doorway.glb": "2be5369a2d1d1d8795150b2156d8343b3e37620d78de256cb03276c54ea70c97",
+        "Assets/gltf/wall_half.gltf.glb": "9e65c438f55d96cbcd554489bf2dec236feb575a8192c709d3bf6886599339a8",
+        "Assets/gltf/wall_arched.gltf.glb": "916a7d81b8d6ebddb069440a0f9ecb14c9c2a1e5cd7769acf2218d630bd56cb8",
+        "Assets/gltf/wall_endcap.gltf.glb": "e9d0fee6895f402d4777f7aa92455b56b5bd506877a654a8027a67a185010e23",
+        "Assets/gltf/wall_pillar.gltf.glb": "f85030386f9f183bbc03a0817a1967a40758f24828295ed2a1c88d4c004eb5eb",
+        "Assets/gltf/wall_window_open.gltf.glb": "7cb4804e55bd90a4c61198b6b9c557ccb87c485b13dfad4b184c9b6d8632438f",
+        "Assets/gltf/wall_broken.gltf.glb": "ee7598ef2b88aaeb7b61e46d5f1da1a059de3860b080b38b7a507ca2f461302c",
+        "Assets/gltf/floor_tile_large.gltf.glb": "5b6bbbc683f6729d094732056f157a928435de97ec3cf94c341c7465907fe17b",
+        "Assets/gltf/floor_tile_small.gltf.glb": "645f02c82d1fa15e3e1daa7892b70c8a9d44f44d0e520d76ae6afd08633c5b34",
+        "Assets/gltf/floor_dirt_large.gltf.glb": "48cc8018237fbdca3f7fccef95c93ef32e877d8fc59f481b9369fed71fec895b",
+        "Assets/gltf/floor_tile_big_grate.gltf.glb": "6c393b10cb00ad69177f58d1b30af05f3c7f350bc331508529ef6323ff9efae3",
+        "Assets/gltf/stairs.gltf.glb": "5ba16e5d919aaa8958435c4b73c1f8a94c98febeacf716faa1359f24e6b27d70",
+        "Assets/gltf/pillar.gltf.glb": "e31da496461921475384c62ce761cd23924892bd6f32aeea68bd913545caee33",
+        "Assets/gltf/column.gltf.glb": "761adf0fcc1a86ab1c42740b7a8ad340d73982f94257e7892b2c7998f98c304e",
+        "Assets/gltf/barrel_large.gltf.glb": "9fae6a79056241baf253fe9272dc7a7ddb174e1caf153eb5013c58a596722148",
+        "Assets/gltf/box_large.gltf.glb": "6dacda267f04769f8ebbb7e991885785054923ea3d5eb19e833768a911d5b661",
+        "Assets/gltf/box_stacked.gltf.glb": "c9035de1145d1cee058941abc4bc9ea7b039c98e94c56712cb5e9626a3d18017",
+        "Assets/gltf/crates_stacked.gltf.glb": "43182b077ead9b033804300ef453b7402bdc979f00cfce2d7f0c91dcf6bb5d3c",
+        "Assets/gltf/torch_mounted.gltf.glb": "a617c159e02932db48ca81ec46f1f100acc8904fb6ece43e919d2f93c13950e9",
+        "Assets/gltf/torch_lit.gltf.glb": "45fcfeb3b129722019d42aef0acae8f6c5f8f6dbdf5d3346ceea1f084b69b396",
+        "Assets/gltf/table_long.gltf.glb": "83996a7a544a257630510b61eadebb8842e4313ca3c774b35774cad9b6f949c8",
+        "Assets/gltf/banner_red.gltf.glb": "c69c6eaffc834d6dcc7d19f8fd87145af4323265755588bf5bde85d71e0e3ff3",
+        "Assets/gltf/chest.glb": "f72fd2201cd42ad399928a0b7bcc34d5b0e6d0624aeaf824fef81852109955f8",
+        "Assets/gltf/barrier.gltf.glb": "2c6a1b89de1c87778c7ae9afc17fa9eabc4aa4148f3b8748f062b5c8ec7f6c00",
+        "Assets/gltf/rubble_large.gltf.glb": "0292da1b5788a5a52b616d5d27d3270c676a5fbf9e921b6dd3dc30364d355b54",
+        "Assets/gltf/keg.gltf.glb": "cc620e27439ab8dbbf93b1c4bd94d1d634798757c0314b2c9f12bb445afd0f51",
+        "Assets/LICENSE.txt": "c5f17abf619731f57f6bbff450f6484214605c13aa96bb75bbcfc70930941ff7"
+      }
+    },
+    {
+      "folder": "cc0_skeletons",
+      "repository": "KayKit-Game-Assets/KayKit-Character-Pack-Skeletons-1.0",
+      "commit": "15b62b9bad122f72926c10fb14d622c73819fa54",
+      "path": "addons/kaykit_character_pack_skeletons",
+      "license": "CC0 (Kay Lousberg, KayKit Character Pack Skeletons 1.0)",
+      "files": {
+        "Characters/gltf/Skeleton_Minion.glb": "6ffc003f895bed0b074791e0e490846210a2e2f8fc7da300aba53cc185f95968",
+        "Assets/gltf/Skeleton_Crossbow.gltf": "8b7b8adbc33d2b9921637735d3f319b86a98b8bab9dbbce022541cc732e415ce",
+        "Assets/gltf/Skeleton_Crossbow.bin": "dfe637f4d112fcfa515a6f8c921034bb017c68896751cceb8119675c157fa1f8",
+        "Assets/gltf/skeleton_texture.png": "15741a25c53e04fa9bf3beac3bc0de442359404b1ff9be863b892cb551ad3657",
+        "LICENSE.txt": "5d822abca4e08c5a91d329e5372b3dc605cba8d994f752cb0f7dfdb7a0a79954"
+      }
+    },
+    {
+      "folder": "cc0_fps_kit",
+      "repository": "KenneyNL/Starter-Kit-FPS",
+      "commit": "185fd2326d74a5cf858cffc616f87cf9696f9cc0",
+      "path": "",
+      "license": "models, sprites, sounds CC0 (Kenney, Starter Kit FPS README); font Lilita One SIL OFL 1.1 (fonts/license.txt)",
+      "files": {
+        "README.md": "69d77c39c3c05692b6a0ddbc626615d403421ab3c7b884b0a5ad4ae90368c02a",
+        "models/blaster.glb": "9c2110d94c1bd7e01bfe6827a3d87e14962a1f721d8b300c67bdd36f492140a1",
+        "models/blaster-repeater.glb": "e76220e5ad3877d879e70fe21bd5bc76a5988b8682aa5f7976739e71caf70e05",
+        "models/Textures/colormap.png": "a20683dde0ed575bf6242d68934743ccf954b28f1fc3af9ad781c94b08188f8e",
+        "fonts/lilita_one_regular.ttf": "4444c23631884f411aa7f2fee35061b1756a9927940c62d2a5572acf470b3ffa",
+        "fonts/license.txt": "31d45880a38de46bc81835329c0c7d964609751e65add92769ea0095ad92c05b",
+        "sprites/crosshair.png": "ff56263fad0c1b54bcbe9ac84b2fe0432b336ccb069701d525a34f73ccae7e3d",
+        "sprites/hit.png": "bac5f33cd4fc16a3e29d9e91ab28e5d2f742c32ffe484a62e789e6b350fdffc0",
+        "sprites/burst.png": "7f9ff158ca312b8366f3fa07e487f47a9830e9d67f8a6e45932d1361c59af9a0",
+        "sounds/blaster.ogg": "9ddb14d878e6af60941f7e7f7c97563c16b1c6cb1471658bb5211fcde1897783",
+        "sounds/blaster_repeater.ogg": "cba57117005b2ebe355dc67c2c72f92ba390a24a89ef28facf23814779d0cb0d",
+        "sounds/enemy_attack.ogg": "fdbd0e559acd5c01122f47cac2fda1ed24460a2bc130aeec91734ab67acb0411",
+        "sounds/enemy_destroy.ogg": "3205e84c18ab40eabdb70fa8a779489b666f1e452e3815b3c2b3b71fb418d006",
+        "sounds/enemy_hurt.ogg": "59e4ed89a582a03e96086ce031ae30b46630d371fc02d2c566059bd4e0d1dab8",
+        "sounds/jump_a.ogg": "8aba76c0bedcbb0eed297d1617500b48fefc674272b168b3f06418a2ab0a940b",
+        "sounds/land.ogg": "145a1c17125dc4d344ac135bc5073e35ea12e19700ca30ee6e1e477010b4dca0",
+        "sounds/walking.ogg": "51d44e4ce2e06607f7be1bb7fe60d7630c78fdbcd608e7c65d5a8910cc88680c",
+        "sounds/weapon_change.ogg": "0b39e0f0d733cae3c44a838d67ab8c8510cf3b245016e398a7eb9ab13cda1449"
+      }
     }
   ],
   "downloads": [
