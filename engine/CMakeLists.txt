@@ -96,6 +96,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/animation_runtime.cpp
     src/runtime/audio_runtime.cpp
     src/runtime/ui_runtime.cpp
+    src/runtime/save_game.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp

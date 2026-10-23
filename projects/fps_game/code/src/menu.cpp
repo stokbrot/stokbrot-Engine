@@ -159,6 +159,16 @@ void cycle(stok::World &world, const std::string &cvar) {
     }
 }
 
+// Task 9.7: Continue loads the last checkpoint; a missing or refused save leaves the menu open
+void continueGame(stok::World &world) {
+    if (!game::loadGame(world, "checkpoint")) {
+        game::uiSetText(world, "main_menu", "continue", "No usable save");
+        return;
+    }
+    open(world, Screen::None);
+    game::emit(world, "game.continue");
+}
+
 void handle(stok::World &world, const std::string &event) {
     const size_t colon = event.find(':');
     const std::string verb = event.substr(0, colon);
@@ -167,7 +177,7 @@ void handle(stok::World &world, const std::string &event) {
         open(world, Screen::None);
         game::emit(world, "game.start");
     } else if (verb == "continue") {
-        game::emit(world, "game.continue"); // the save system (Task 9.7) answers
+        continueGame(world);
     } else if (verb == "resume") {
         open(world, Screen::None);
     } else if (verb == "restart") {
@@ -210,8 +220,11 @@ void registerMenuSystems(stok::SystemRegistrar &systems) {
             }
             game::setMenuOpen(world, false, false);
             game::onEvent(world, "game.end", [&world](game::EntityId) { open(world, Screen::End); });
-            if (game::setting(world, "game.start_menu") == "true") {
+            if (const std::string slot = game::setting(world, "game.load_slot"); !slot.empty()) {
+                game::loadGame(world, slot); // a refused file is logged by the player; the game starts fresh
+            } else if (game::setting(world, "game.start_menu") == "true") {
                 open(world, Screen::Main);
+                game::uiSetText(world, "main_menu", "continue", game::hasSave(world, "checkpoint") ? "Continue" : "No save yet");
             }
         }
         for (const std::string &event : game::uiEvents(world)) {

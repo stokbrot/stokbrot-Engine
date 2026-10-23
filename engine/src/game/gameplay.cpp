@@ -450,6 +450,50 @@ void resetBindings(World &world) {
     }
 }
 
+bool saveGame(World &world, std::string_view slot) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return false;
+    }
+    g->countSystemCall();
+    return g->system().saveGame && g->system().saveGame(slot, g->progress());
+}
+
+bool loadGame(World &world, std::string_view slot) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return false;
+    }
+    g->countSystemCall();
+    std::map<std::string, std::string> loaded;
+    if (!g->system().loadGame || !g->system().loadGame(slot, &loaded)) {
+        return false;
+    }
+    g->progress() = std::move(loaded);
+    g->emit("game.loaded", NO_ENTITY);
+    return true;
+}
+
+bool hasSave(World &world, std::string_view slot) {
+    Gameplay *g = gameplay(world);
+    return g != nullptr && g->system().hasSave && g->system().hasSave(slot);
+}
+
+void setProgress(World &world, std::string_view key, std::string_view value) {
+    if (Gameplay *g = gameplay(world)) {
+        g->progress()[std::string(key)] = std::string(value);
+    }
+}
+
+std::string progress(World &world, std::string_view key) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return {};
+    }
+    const auto found = g->progress().find(std::string(key));
+    return found == g->progress().end() ? std::string() : found->second;
+}
+
 HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler) {
     Gameplay *g = gameplay(world);
     return g ? g->addHandler(name, std::move(handler)) : 0;

@@ -164,6 +164,8 @@ struct SkinPose {
 // Tags. Static: never moves by itself (its Transform is not watched for changes), it still follows a moving parent.
 // TransformDirty: the local transform changed (or the entity is new); the next update recomputes this entity and its subtree.
 struct Static {};
+// Saved: the entity (and, through it, its subtree) is part of save games (runtime/save_game.hpp, Task 9.7).
+struct Saved {};
 struct TransformDirty {};
 
 } // namespace stok

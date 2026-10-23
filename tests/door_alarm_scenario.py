@@ -91,8 +91,8 @@ with tempfile.TemporaryDirectory(prefix="stok_alarm_") as tmp:
     check("the door's transform followed (y = 3)", abs(door.get("Transform", {}).get("position", [0, 0, 0])[1] - 3.0) < 1e-3, door)
     check("the trigger fired once", components(saved, "trigger").get("fps_game.Trigger", {}).get("fired") is True, components(saved, "trigger"))
     c = stats.get("counters", {})
-    check("stats: 'alarm.start' and 'door.open' emitted, 4 timers fired, 3 sounds, 4 handlers (alarm, door, footstep, menu end screen)",
-          c.get("game.events_emitted") == 2 and c.get("game.timers_fired") == 4 and c.get("game.sounds") == 3 and c.get("game.handlers") == 4, c)
+    check("stats: 'alarm.start' and 'door.open' emitted, 4 timers fired, 3 sounds, 5 handlers (alarm, door, checkpoint, footstep, menu end screen)",
+          c.get("game.events_emitted") == 2 and c.get("game.timers_fired") == 4 and c.get("game.sounds") == 3 and c.get("game.handlers") == 5, c)
 
     # 2. the same game, another data file: the alarm rings once and nothing opens the door
     quiet = {"$type": "fps_game.AlarmSequence", "steps": [{"at": 0.5, "sound": "quiet_beep", "target": "alarm_panel"}]}

@@ -52,6 +52,11 @@ void registerLevelSystems(stok::SystemRegistrar &systems) {
         if (game::callbacksStale(world, seen)) {
             game::onEvent(world, "alarm.start", [&world](game::EntityId subject) { startAlarm(world, subject); });
             game::onEvent(world, "door.open", [&world](game::EntityId subject) { openDoor(world, subject); });
+            // Task 9.7: a checkpoint trigger saves the game (entities with Saved + the progress counter)
+            game::onEvent(world, "checkpoint", [&world](game::EntityId) {
+                game::setProgress(world, "checkpoints", std::to_string(std::atoi(game::progress(world, "checkpoints").c_str()) + 1));
+                game::saveGame(world, "checkpoint");
+            });
             // Task 9.4: an animation event named "footstep" (a controller file lists it) plays the step sound where its entity is
             game::onEvent(world, "footstep", [&world](game::EntityId subject) { game::playSound(world, "footstep.default", game::position(world, subject)); });
         }

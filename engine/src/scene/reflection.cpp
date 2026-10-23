@@ -298,6 +298,7 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("clip", &AnimatorComponent::clip).tooltip("Clip to loop without a controller; empty = the model's first clip")
         .field("speed", &AnimatorComponent::speed).range(0.0, 10.0).step(0.05);
     registry.registerComponent<Static>("Static");
+    registry.registerComponent<Saved>("Saved");
 }
 
 } // namespace stok

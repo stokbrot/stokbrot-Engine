@@ -246,7 +246,7 @@ class STOK_API TypeRegistry {
     std::vector<std::string> errors_;
 };
 
-// The components of the scene module (Name, IdComponent, Transform, MeshRenderer, CameraComponent, LightComponent, Static).
+// The components of the scene module (Name, IdComponent, Transform, MeshRenderer, CameraComponent, LightComponent, Static, Saved).
 STOK_API void registerBuiltinComponents(TypeRegistry &registry);
 
 template <class T>

@@ -29,6 +29,7 @@
 #include "stok/runtime/audio_runtime.hpp"
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
+#include "stok/runtime/save_game.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/runtime/ui_runtime.hpp"
 #include "stok/scene/components.hpp"
@@ -191,6 +192,7 @@ int main(int argc, char **argv) {
     std::optional<stok::AnimationRuntime> animation; // Task 9.4: Animator components -> skin matrices; after the scene runtime, so it goes first
     stok::EventBus::Subscription animEventForward;           // AnimationEventFired -> the module's events
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
+    std::optional<stok::SaveGame> saveGames;        // Task 9.7: user://saves; made on first use (needs the registry), only references
     std::optional<stok::GameModuleHost> gameHost;   // the project's game module (Tasks 8.2, 8.3); empty without one or when it was refused
     bool gameHotReload = false;                     // game.hot_reload
     std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
@@ -264,6 +266,9 @@ int main(int argc, char **argv) {
         }
         if (dataFiles) {
             dataFiles->publishStats(stats);
+        }
+        if (saveGames) {
+            saveGames->publishStats(stats);
         }
         if (physics) {
             physics->publishStats(stats);
@@ -649,6 +654,13 @@ int main(int argc, char **argv) {
         cvars.onChange("window.width", [applySize](const stok::CVarValue &) { applySize(); });
         cvars.onChange("window.height", [applySize](const stok::CVarValue &) { applySize(); });
     }
+    // Task 9.7: the save game service needs the component registry, which exists once a scene or a module was loaded
+    auto saves = [&]() -> stok::SaveGame * {
+        if (!saveGames && typeRegistry) {
+            saveGames.emplace(world, *typeRegistry, vfs);
+        }
+        return saveGames ? &*saveGames : nullptr;
+    };
     // Task 9.6: what a menu may ask of the program (façade SystemBackend)
     if (gameplay) {
         gameplay->setSystemBackend(
@@ -693,7 +705,32 @@ int main(int argc, char **argv) {
                  if (actionMap) {
                      actionMap->resetBindings();
                  }
-             }});
+             },
+             .saveGame = [&](std::string_view slot, const std::map<std::string, std::string> &progress) {
+                 if (!saves()) {
+                     return false;
+                 }
+                 std::string error;
+                 const bool ok = saveGames->save(slot, {.level = project ? project->name() : std::string(), .progress = progress}, &error);
+                 if (!ok) {
+                     STOK_LOG_WARN(Player, "cannot save slot {}: {}", slot, error);
+                 }
+                 return ok;
+             },
+             .loadGame = [&](std::string_view slot, std::map<std::string, std::string> *progress) {
+                 if (!saves()) {
+                     return false;
+                 }
+                 std::string error;
+                 stok::SaveData data;
+                 if (!saveGames->load(slot, &data, &error)) {
+                     STOK_LOG_WARN(Player, "cannot load slot {}: {}", slot, error);
+                     return false;
+                 }
+                 *progress = std::move(data.progress);
+                 return true;
+             },
+             .hasSave = [&](std::string_view slot) { return saves() && saveGames->exists(slot); }});
     }
     if (options.relativeMouse) {
         const bool on = window->setRelativeMouseMode(true);

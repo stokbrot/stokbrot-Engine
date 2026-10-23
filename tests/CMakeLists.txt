@@ -90,6 +90,7 @@ add_executable(stok_tests
     runtime/animation_runtime_tests.cpp
     runtime/audio_runtime_tests.cpp
     runtime/ui_runtime_tests.cpp
+    runtime/save_game_tests.cpp
     scene/reflection_tests.cpp
     scene/serialization_tests.cpp
     scene/transform_tests.cpp
@@ -180,6 +181,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Task 9.7: a checkpoint saves, a new process loads it; version 0 migrates; corrupt and newer files are refused
+    add_test(NAME save_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/save_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(save_scenario PROPERTIES LABELS fast TIMEOUT 240)
     # Task 9.6: a scripted mouse clicks through the menus, changes sensitivity and a binding, quits; a second run reads them back
     add_test(NAME menu_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/menu_scenario.py

@@ -81,6 +81,10 @@ class STOK_API Gameplay {
         std::function<bool()> rebinding;
         std::function<std::string(std::string_view action)> bindingName;
         std::function<void()> resetBindings;
+        // Save games (Task 9.7): the program writes the Saved entities plus `progress`; a load replaces them and fills `progress`.
+        std::function<bool(std::string_view slot, const std::map<std::string, std::string> &progress)> saveGame;
+        std::function<bool(std::string_view slot, std::map<std::string, std::string> *progress)> loadGame;
+        std::function<bool(std::string_view slot)> hasSave;
     };
 
     explicit Gameplay(World &world);
@@ -95,6 +99,8 @@ class STOK_API Gameplay {
     void setSystemBackend(SystemBackend backend) { system_ = std::move(backend); }
     const SystemBackend &system() const { return system_; }
     void countSystemCall() { ++systemCalls_; }
+    // The game's own saved state (Task 9.7): key/value text that goes into every save and comes back with a load.
+    std::map<std::string, std::string> &progress() { return progress_; }
     // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
     void setActions(const ActionState *actions) { actions_ = actions; }
     const ActionState *actions() const { return actions_; }
@@ -152,6 +158,7 @@ class STOK_API Gameplay {
     SystemBackend system_;
     int64_t uiCalls_ = 0;
     int64_t systemCalls_ = 0;
+    std::map<std::string, std::string> progress_;
     const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
@@ -214,6 +221,15 @@ STOK_API void beginRebind(World &world, std::string_view action);
 STOK_API bool rebinding(World &world);
 STOK_API std::string bindingName(World &world, std::string_view action); // "Space", "Mouse Left"
 STOK_API void resetBindings(World &world);
+
+// Save games (Task 9.7, decision 073). saveGame writes user://saves/<slot>.save: the entities that carry the Saved tag with their components
+// plus the progress values. loadGame replaces those entities and the progress (all or nothing: false and nothing changes for a missing, corrupt
+// or too new file) and emits "game.loaded" on success. Progress is the game's own key/value text, kept for the whole run.
+STOK_API bool saveGame(World &world, std::string_view slot);
+STOK_API bool loadGame(World &world, std::string_view slot);
+STOK_API bool hasSave(World &world, std::string_view slot);
+STOK_API void setProgress(World &world, std::string_view key, std::string_view value);
+STOK_API std::string progress(World &world, std::string_view key); // "" if never set
 
 // Input actions (Task 9.2): by name, as of the current frame (the input map's contexts decide what is active). Unknown names and a world
 // without actions read as released and zero. A press edge is seen for exactly one frame.
