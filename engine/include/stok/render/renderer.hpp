@@ -355,6 +355,10 @@ struct RenderView {
     // drawn in a first pre-pass, a depth pyramid is built from it, and everything else inside the frustum is tested against the pyramid before a
     // second pre-pass draws what survives (stats render.occlusion.*). Off: the frustum test alone. The image is identical.
     bool occlusion = true;
+    // Task 10.6 (render.meshlets): the indirect draws of the pre-pass and the lit pass go through task and mesh shaders (VK_EXT_mesh_shader) that
+    // test every meshlet of a visible instance (frustum and normal cone) before it is drawn. Off, or without the extension (GpuDeviceInfo::meshShaders),
+    // or without the depth pre-pass: the indexed indirect draws. The image is identical.
+    bool meshlets = false; // off: measured slower than the indexed draws on the benchmark scenes (decision 086)
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;

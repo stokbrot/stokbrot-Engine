@@ -80,19 +80,37 @@ VkShaderModule GpuDevice::Impl::createShaderModule(const void *spirv, size_t byt
 
 VkPipeline GpuDevice::Impl::createGraphicsPipeline(const GpuGraphicsPipelineDesc &desc, std::string &error) {
     STOK_PROFILE_ZONE("create graphics pipeline");
-    if (desc.layout == VK_NULL_HANDLE || desc.vertex == VK_NULL_HANDLE || desc.fragment == VK_NULL_HANDLE) {
-        error = std::format("pipeline '{}' needs a layout, a vertex shader and a fragment shader", desc.name);
+    const bool meshPipeline = desc.mesh != VK_NULL_HANDLE;
+    if (desc.layout == VK_NULL_HANDLE || (desc.vertex == VK_NULL_HANDLE && !meshPipeline) || desc.fragment == VK_NULL_HANDLE) {
+        error = std::format("pipeline '{}' needs a layout, a vertex (or mesh) shader and a fragment shader", desc.name);
         return VK_NULL_HANDLE;
     }
 
-    VkPipelineShaderStageCreateInfo stages[2]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+    VkPipelineShaderStageCreateInfo stages[3]{{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
                                               {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = desc.vertex;
-    stages[0].pName = desc.vertexEntry;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = desc.fragment;
-    stages[1].pName = desc.fragmentEntry;
+    uint32_t stageCount = 0;
+    if (meshPipeline) {
+        if (desc.task != VK_NULL_HANDLE) {
+            stages[stageCount].stage = VK_SHADER_STAGE_TASK_BIT_EXT;
+            stages[stageCount].module = desc.task;
+            stages[stageCount].pName = desc.taskEntry;
+            ++stageCount;
+        }
+        stages[stageCount].stage = VK_SHADER_STAGE_MESH_BIT_EXT;
+        stages[stageCount].module = desc.mesh;
+        stages[stageCount].pName = desc.meshEntry;
+        ++stageCount;
+    } else {
+        stages[stageCount].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[stageCount].module = desc.vertex;
+        stages[stageCount].pName = desc.vertexEntry;
+        ++stageCount;
+    }
+    stages[stageCount].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[stageCount].module = desc.fragment;
+    stages[stageCount].pName = desc.fragmentEntry;
+    ++stageCount;
 
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO}; // vertex pulling (2.7)
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -146,19 +164,19 @@ VkPipeline GpuDevice::Impl::createGraphicsPipeline(const GpuGraphicsPipelineDesc
     rendering.depthAttachmentFormat = desc.depthFormat;
 
     VkPipelineCreationFeedback feedback{};
-    VkPipelineCreationFeedback stageFeedback[2]{};
+    VkPipelineCreationFeedback stageFeedback[3]{};
     VkPipelineCreationFeedbackCreateInfo feedbackInfo{VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO};
     feedbackInfo.pPipelineCreationFeedback = &feedback;
-    feedbackInfo.pipelineStageCreationFeedbackCount = 2;
+    feedbackInfo.pipelineStageCreationFeedbackCount = stageCount;
     feedbackInfo.pPipelineStageCreationFeedbacks = stageFeedback;
     rendering.pNext = &feedbackInfo;
 
     VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     pipelineInfo.pNext = &rendering;
-    pipelineInfo.stageCount = 2;
+    pipelineInfo.stageCount = stageCount;
     pipelineInfo.pStages = stages;
-    pipelineInfo.pVertexInputState = &vertexInput;
-    pipelineInfo.pInputAssemblyState = &inputAssembly;
+    pipelineInfo.pVertexInputState = meshPipeline ? nullptr : &vertexInput; // a mesh pipeline has neither
+    pipelineInfo.pInputAssemblyState = meshPipeline ? nullptr : &inputAssembly;
     pipelineInfo.pViewportState = &viewport;
     pipelineInfo.pRasterizationState = &raster;
     pipelineInfo.pMultisampleState = &multisample;

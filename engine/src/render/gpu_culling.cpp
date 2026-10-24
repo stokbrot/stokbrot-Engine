@@ -32,7 +32,7 @@ struct CullPush {
     uint32_t pyramidWidth;
     uint32_t pyramidHeight;
     uint32_t pyramidLevels;
-    uint32_t pad0;
+    uint32_t meshMode;
 };
 static_assert(sizeof(CullPush) == 96);
 
@@ -173,6 +173,7 @@ void GpuCulling::begin(uint32_t slot, uint32_t count) {
     SlotBuffers &buffers = slotBuffers_[slot];
     lastVisible_ = 0;
     lastOccluded_ = 0;
+    lastMeshlets_[0] = lastMeshlets_[1] = lastMeshlets_[2] = 0;
     if (buffers.countsPending) { // the frame that used this slot is finished (the renderer waited for its fence)
         GpuDevice::Impl &gpu = gpuInternal(*device_);
         {
@@ -184,6 +185,9 @@ void GpuCulling::begin(uint32_t slot, uint32_t count) {
             lastVisible_ += counts[i] + counts[i + MAX_BUCKETS];
         }
         lastOccluded_ = counts[LISTS * MAX_BUCKETS];
+        for (uint32_t i = 0; i < 3; ++i) {
+            lastMeshlets_[i] = counts[LISTS * MAX_BUCKETS + 1 + i];
+        }
         buffers.countsPending = false;
     }
     table_.assign(count, CullSource{});
@@ -194,7 +198,7 @@ void GpuCulling::begin(uint32_t slot, uint32_t count) {
     bucketCount_ = 0;
 }
 
-void GpuCulling::finish(const uint32_t *bucketCapacity, uint32_t bucketCount, bool captureFlags, bool occlusion) {
+void GpuCulling::finish(const uint32_t *bucketCapacity, uint32_t bucketCount, bool captureFlags, bool occlusion, bool meshlets) {
     STOK_PROFILE_ZONE("gpu culling upload");
     STOK_ASSERT(bucketCount <= MAX_BUCKETS, "{} culling buckets, the limit is {}", bucketCount, MAX_BUCKETS);
     SlotBuffers &buffers = slotBuffers_[slot_];
@@ -202,6 +206,7 @@ void GpuCulling::finish(const uint32_t *bucketCapacity, uint32_t bucketCount, bo
     bucketCount_ = bucketCount;
     captureFlags_ = captureFlags;
     occlusion_ = occlusion;
+    meshMode_ = meshlets;
     uint32_t total = 0;
     for (uint32_t i = 0; i < bucketCount; ++i) {
         bases_[i] = total;
@@ -358,6 +363,7 @@ void GpuCulling::record(VkCommandBuffer commands, uint64_t drawAddress, uint64_t
     push.pyramidWidth = pyramidWidth_;
     push.pyramidHeight = pyramidHeight_;
     push.pyramidLevels = pyramidLevels_;
+    push.meshMode = meshMode_ ? 1u : 0u;
     vkCmdPushConstants(commands, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(commands, (push.count + GROUP_SIZE - 1) / GROUP_SIZE, 1, 1);
 
@@ -379,6 +385,25 @@ void GpuCulling::record(VkCommandBuffer commands, uint64_t drawAddress, uint64_t
     }
     barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
     buffers.countsPending = true;
+}
+
+void GpuCulling::recordMeshletStatsCopy(VkCommandBuffer commands) {
+    SlotBuffers &buffers = slotBuffers_[slot_];
+    const auto barrier2 = [&](VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
+        VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        memory.srcStageMask = srcStage;
+        memory.srcAccessMask = srcAccess;
+        memory.dstStageMask = dstStage;
+        memory.dstAccessMask = dstAccess;
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.memoryBarrierCount = 1;
+        dependency.pMemoryBarriers = &memory;
+        vkCmdPipelineBarrier2(commands, &dependency);
+    };
+    barrier2(VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+    const VkBufferCopy words{(LISTS * MAX_BUCKETS + 1) * sizeof(uint32_t), (LISTS * MAX_BUCKETS + 1) * sizeof(uint32_t), 3 * sizeof(uint32_t)};
+    vkCmdCopyBuffer(commands, buffers.countersVk, buffers.countsHostVk, 1, &words);
+    barrier2(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 }
 
 bool GpuCulling::readFlags(uint32_t slot, std::vector<uint8_t> *out) const {

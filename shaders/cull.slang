@@ -27,7 +27,7 @@ struct CullPush {
     uint pyramidWidth;
     uint pyramidHeight;
     uint pyramidLevels;
-    uint pad0;
+    uint meshMode;         // Task 10.6: 1 = append mesh task commands (groupCountX, 1, 1, slot, 0) instead of indexed ones
 };
 [[vk::push_constant]] CullPush pc;
 
@@ -114,6 +114,14 @@ void append(uint bucket, CullSource *source, uint slot) {
     uint index = 0;
     InterlockedAdd(pc.counters[list], 1u, index);
     uint *command = pc.commands + (pc.bucketBase[list] + index) * 5;
+    if (pc.meshMode != 0) {
+        command[0] = (source->meshletCount + 31u) / 32u; // one task group tests 32 meshlets
+        command[1] = 1;
+        command[2] = 1;
+        command[3] = slot;
+        command[4] = 0;
+        return;
+    }
     command[0] = source->indexCount;
     command[1] = 1;
     command[2] = source->firstIndex;

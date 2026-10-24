@@ -34,6 +34,7 @@ struct GpuDeviceConfig {
     Window *window = nullptr;
     std::vector<std::string> requiredExtensions; // device extensions on top of the engine's own
     std::string simulateMissingFeature; // tests: treat this required feature as unsupported (cvar gpu.simulate_missing_feature)
+    bool noMeshShaders = false;         // Task 10.6: do not enable VK_EXT_mesh_shader even when the GPU has it (tests of the fallback)
 };
 
 struct GpuDeviceInfo {
@@ -43,6 +44,7 @@ struct GpuDeviceInfo {
     std::string driver;     // "NVIDIA 610.88"
     bool validation = false; // the validation layer is really active
     bool syncValidation = false; // ... with synchronization validation
+    bool meshShaders = false;    // Task 10.6: VK_EXT_mesh_shader (task and mesh stages) is enabled on the device
 };
 
 enum class GpuPresentMode { Fifo, FifoRelaxed, Mailbox, Immediate }; // vsync, vsync unless late, triple buffer, no sync

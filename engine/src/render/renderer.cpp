@@ -8,6 +8,7 @@
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
 #include "render/hiz.hpp"
+#include "render/meshlets.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
@@ -50,6 +51,9 @@ struct MeshEntry {
     uint64_t vertexAddress = 0;
     uint32_t indexCount = 0;
     uint32_t vertexCount = 0;
+    uint64_t meshletId = 0;                // Task 10.6: names the mesh in the MeshletStore
+    std::vector<uint32_t> cpuIndices;      // Task 10.6: kept (with the positions) when the device has mesh shaders, to build the meshlets of a range later
+    std::vector<float> cpuPositions;       //   three floats per vertex
     GpuBufferHandle skin;      // Task 7.8c: the skin stream (null for a static mesh)
     uint64_t skinAddress = 0;
     uint32_t skinJoints = 0;   // the palette size a draw of this mesh needs (highest joint index + 1)
@@ -224,6 +228,8 @@ struct Renderer::Impl {
     // Task 5.3: the depth pre-pass ([double sided]; vertex stage of pbr.spv, fragment stage of depth.spv, depth write, no colour) and the lit
     // opaque pipelines for the pass after it (depth test EQUAL, no depth write).
     VkPipeline depthPipelines[2] = {};
+    VkPipeline meshletDepthPipelines[2] = {}; // Task 10.6: the same two passes through the task and mesh stages (meshlet.slang)
+    VkPipeline meshletEqualPipelines[2] = {};
     VkPipeline litEqualPipelines[2] = {};
     bool prepassThisFrame = false;   // the last prepared frame draws opaque meshes twice (pre-pass, then lit)
     bool countingThisFrame = false;  // the lit shader counts its fragments into this slot's overdraw buffer
@@ -397,6 +403,7 @@ struct Renderer::Impl {
     int64_t atlasDropped = 0;                      // lights that asked and did not fit
     int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
+    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 33)
     // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
     // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
     Environment environment;
@@ -414,6 +421,12 @@ struct Renderer::Impl {
     };
     std::vector<IndirectBucket> buckets;
     bool gpuCullThisFrame = false;
+    MeshletStore meshlets;           // Task 10.6
+    uint64_t nextMeshletId = 1;
+    VkShaderStageFlags pushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT; // + task and mesh with VK_EXT_mesh_shader
+    bool meshletsThisFrame = false;  // the indirect draws go through the task and mesh stages
+    bool meshletsOk = true;          // every culled draw of the frame has meshlets
+    bool meshletPipelinesFailed = false;
     bool occlusionThisFrame = false; // the culling runs in two phases around a second depth pre-pass
     bool captureVisibleThisFrame = false;
     std::vector<uint8_t> cpuVisible; // captured frames: 1 per position in RenderList::draws that the CPU path recorded
@@ -455,6 +468,8 @@ constexpr uint32_t PUSH_CONSTANT_BYTES = 128;
 // mesh's vertices, of the scene record and the lights (both in the scene buffer), and which draw of the draw buffer this is.
 constexpr uint32_t MESH_VIEW_FLAG_NORMALS = 1u << 0;
 constexpr uint32_t MESH_VIEW_FLAG_COUNT_OVERDRAW = 1u << 1; // Task 5.3
+constexpr uint32_t MESH_VIEW_FLAG_CONE = 1u << 9;           // Task 10.6: the task stage may cull meshlets by their normal cone (single-sided draws)
+constexpr uint32_t MESH_VIEW_FLAG_COUNT_MESHLETS = 1u << 10;
 constexpr uint32_t MESH_VIEW_FLAG_INDIRECT = 1u << 8;       // Task 10.3b: the draw comes from an indirect list (firstInstance = the instance slot)
 struct MeshPushConstants {
     uint64_t drawAddress;
@@ -466,8 +481,13 @@ struct MeshPushConstants {
     uint64_t sourceAddress;   // Task 10.3b: the CullSource table, read when viewFlags has MESH_VIEW_FLAG_INDIRECT (0 otherwise)
     uint32_t drawIndex;
     uint32_t viewFlags; // MESH_VIEW_FLAG_*
+    uint64_t meshletAddress;      // Task 10.6: MeshletTables, the task and mesh stages
+    uint64_t meshCommandAddress;  //   the indirect list (mesh task commands) of the draw: word 3 of command commandBase + DrawIndex is the instance slot
+    uint64_t meshletStatsAddress; //   three counters, only with MESH_VIEW_FLAG_COUNT_MESHLETS
+    uint32_t commandBase;
+    uint32_t pad;
 };
-static_assert(sizeof(MeshPushConstants) == 64);
+static_assert(sizeof(MeshPushConstants) == 96);
 static_assert(sizeof(MeshPushConstants) <= PUSH_CONSTANT_BYTES);
 
 // out = a * b, all column-major 4x4
@@ -1090,6 +1110,65 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     return !uiTarget() || createUiPipeline(error);
 }
 
+// Task 10.6: the pre-pass and the lit EQUAL pipelines with the task and mesh stages of meshlet_task.slang and meshlet_mesh.slang in place of the
+// vertex stage; the fragment stages are the ones of the indexed path. Created on first use because render.meshlets is off by default.
+bool Renderer::Impl::createMeshletPipelines(std::string *error) {
+    STOK_PROFILE_ZONE("create meshlet pipelines");
+    GpuDevice::Impl &gpu = gpuInternal(*device);
+    std::string message;
+    std::string readError;
+    VkShaderModule modules[4] = {}; // task, mesh, lit fragment, depth fragment
+    const char *const files[4] = {"meshlet_task.spv", "meshlet_mesh.spv", "pbr.spv", "depth.spv"};
+    bool ok = true;
+    for (int i = 0; i < 4 && ok; ++i) {
+        const std::string path = std::format("engine://shaders/{}", files[i]);
+        const std::optional<std::vector<uint8_t>> spirv = vfs->readFile(path, &readError);
+        if (!spirv) {
+            message = std::format("cannot load shader {}: {}", path, readError);
+            ok = false;
+        } else {
+            modules[i] = gpu.createShaderModule(spirv->data(), spirv->size(), files[i], message);
+            ok = modules[i] != VK_NULL_HANDLE;
+        }
+    }
+    GpuGraphicsPipelineDesc desc;
+    desc.layout = quadLayout;
+    desc.task = modules[0];
+    desc.mesh = modules[1];
+    desc.fragment = modules[2];
+    desc.fragmentEntry = "fsMainEqual";
+    desc.colorFormats = {HDR_VK_FORMAT};
+    desc.depthFormat = DEPTH_VK_FORMAT;
+    desc.depthTest = true;
+    desc.depthWrite = false;
+    desc.depthCompare = VK_COMPARE_OP_EQUAL;
+    desc.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    GpuGraphicsPipelineDesc depthDesc = desc;
+    depthDesc.fragment = modules[3];
+    depthDesc.fragmentEntry = "fsMain";
+    depthDesc.colorFormats = {};
+    depthDesc.depthWrite = true;
+    depthDesc.depthCompare = VK_COMPARE_OP_GREATER;
+    for (int doubleSided = 0; doubleSided < 2 && ok; ++doubleSided) {
+        desc.name = std::format("pipeline.meshlet_pbr_equal{}", doubleSided ? "_double_sided" : "");
+        desc.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+        meshletEqualPipelines[doubleSided] = gpu.createGraphicsPipeline(desc, message);
+        depthDesc.name = std::format("pipeline.meshlet_depth_prepass{}", doubleSided ? "_double_sided" : "");
+        depthDesc.cullMode = desc.cullMode;
+        meshletDepthPipelines[doubleSided] = gpu.createGraphicsPipeline(depthDesc, message);
+        ok = meshletEqualPipelines[doubleSided] != VK_NULL_HANDLE && meshletDepthPipelines[doubleSided] != VK_NULL_HANDLE;
+    }
+    for (const VkShaderModule module : modules) {
+        if (module != VK_NULL_HANDLE) {
+            vkDestroyShaderModule(gpu.device.device, module, nullptr);
+        }
+    }
+    if (!ok) {
+        return fail(error, message);
+    }
+    return true;
+}
+
 bool Renderer::Impl::createUiPipeline(std::string *error) {
     GpuDevice::Impl &gpu = gpuInternal(*device);
     const std::string path = "engine://shaders/ui.spv";
@@ -1298,7 +1377,10 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
         return false;
     }
     const VkDescriptorSetLayout setLayouts[] = {textureSetLayout, samplerSetLayout, shadowSetLayout};
-    const VkPushConstantRange pushRange{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_CONSTANT_BYTES};
+    if (device->info().meshShaders) {
+        pushStages |= VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+    }
+    const VkPushConstantRange pushRange{pushStages, 0, PUSH_CONSTANT_BYTES};
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.setLayoutCount = 3;
     layoutInfo.pSetLayouts = setLayouts;
@@ -1428,6 +1510,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!culling.create(*device, *vfs, error)) {
         return false;
     }
+    meshlets.create(*device);
     if (!hiz.create(*device, *vfs, error) || !hiz.resize(width, height, depthView, error)) {
         return false;
     }
@@ -1525,6 +1608,7 @@ void Renderer::Impl::destroyPipelines() {
     environment.destroy();
     post.destroy();
     skinning.destroy();
+    meshlets.destroy();
     hiz.destroy();
     culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
@@ -1623,7 +1707,7 @@ void Renderer::Impl::destroyPipelines() {
             }
         }
     }
-    for (VkPipeline *group : {depthPipelines, litEqualPipelines}) {
+    for (VkPipeline *group : {depthPipelines, litEqualPipelines, meshletDepthPipelines, meshletEqualPipelines}) {
         for (int doubleSided = 0; doubleSided < 2; ++doubleSided) {
             if (group[doubleSided] != VK_NULL_HANDLE) {
                 vkDestroyPipeline(gpu.device.device, group[doubleSided], nullptr);
@@ -1936,7 +2020,7 @@ void Renderer::Impl::recordUi(VkCommandBuffer commands) {
             constants.vertices = vertexAddress + static_cast<uint64_t>(vertexOffset + cmd.VtxOffset) * sizeof(ImDrawVert);
             constants.textureIndex = static_cast<uint32_t>((cmd.GetTexID() & 0xFFFFFFFFull) - 1);
             constants.srgbTexture = static_cast<uint32_t>(cmd.GetTexID() >> 32) & 1u;
-            vkCmdPushConstants(commands, quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+            vkCmdPushConstants(commands, quadLayout, pushStages, 0, sizeof(constants), &constants);
             vkCmdDrawIndexed(commands, cmd.ElemCount, 1, indexOffset + cmd.IdxOffset, 0, 0);
             ++drawCalls;
             ++uiDraws;
@@ -2044,7 +2128,7 @@ void Renderer::Impl::recordUiLayer(VkCommandBuffer commands) {
         }
         constants.textureIndex = static_cast<uint32_t>((id & 0xFFFFFFFFull) - 1);
         constants.srgbTexture = static_cast<uint32_t>(id >> 32) & 1u;
-        vkCmdPushConstants(commands, quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+        vkCmdPushConstants(commands, quadLayout, pushStages, 0, sizeof(constants), &constants);
         vkCmdDrawIndexed(commands, batch.indexCount, 1, batch.firstIndex, 0, 0);
         ++drawCalls;
         ++layerDraws;
@@ -2337,8 +2421,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         for (uint32_t bucketIndex = 0; bucketIndex < impl_->buckets.size(); ++bucketIndex) {
             const Impl::IndirectBucket &bucket = impl_->buckets[bucketIndex];
             const int doubleSided = bucket.doubleSided ? 1 : 0;
-            const VkPipeline pipeline = depthOnly ? impl_->depthPipelines[doubleSided]
-                                                  : (impl_->prepassThisFrame ? impl_->litEqualPipelines[doubleSided] : impl_->litPipelines[0][doubleSided]);
+            const bool meshShading = impl_->meshletsThisFrame;
+            const VkPipeline pipeline = meshShading ? (depthOnly ? impl_->meshletDepthPipelines[doubleSided] : impl_->meshletEqualPipelines[doubleSided])
+                                        : depthOnly ? impl_->depthPipelines[doubleSided]
+                                                    : (impl_->prepassThisFrame ? impl_->litEqualPipelines[doubleSided] : impl_->litPipelines[0][doubleSided]);
             vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             vkCmdSetViewport(commands, 0, 1, &viewport);
             vkCmdSetScissor(commands, 0, 1, &scissor);
@@ -2352,7 +2438,21 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             }
             constants.sourceAddress = impl_->culling.sourceAddress();
             constants.viewFlags = viewFlags | MESH_VIEW_FLAG_INDIRECT;
-            vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+            if (meshShading) {
+                constants.viewFlags |= (bucket.doubleSided ? 0u : MESH_VIEW_FLAG_CONE) | (depthOnly ? 0u : MESH_VIEW_FLAG_COUNT_MESHLETS);
+                constants.meshletAddress = impl_->meshlets.address();
+                constants.meshCommandAddress = impl_->culling.commandAddress();
+                constants.meshletStatsAddress = impl_->culling.meshletStatsAddress();
+                constants.commandBase = static_cast<uint32_t>(impl_->culling.commandOffset(bucketIndex, list) / GpuCulling::COMMAND_BYTES);
+            }
+            vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
+            if (meshShading) {
+                vkCmdDrawMeshTasksIndirectCountEXT(commands, impl_->culling.commandBuffer(), impl_->culling.commandOffset(bucketIndex, list),
+                                                   impl_->culling.counterBuffer(), GpuCulling::counterOffset(bucketIndex, list), bucket.capacity,
+                                                   GpuCulling::COMMAND_BYTES);
+                ++impl_->drawCalls;
+                continue;
+            }
             vkCmdBindIndexBuffer(commands, bucket.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
             vkCmdDrawIndexedIndirectCount(commands, impl_->culling.commandBuffer(), impl_->culling.commandOffset(bucketIndex, list), impl_->culling.counterBuffer(),
                                           GpuCulling::counterOffset(bucketIndex, list), bucket.capacity, GpuCulling::COMMAND_BYTES);
@@ -2403,7 +2503,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.sceneAddress = meshFrame.sceneAddress;
                     constants.drawIndex = draw.recordIndex;
                     constants.viewFlags = cascade; // the shadow vertex shader picks its matrix with it
-                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                     if (draw.indexBuffer != boundIndex) {
                         vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
                         boundIndex = draw.indexBuffer;
@@ -2458,7 +2558,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.sceneAddress = meshFrame.sceneAddress;
                     constants.drawIndex = draw.recordIndex;
                     constants.viewFlags = 0x100u | tileIndex; // the shadow vertex shader takes the atlas matrix of this tile
-                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                     if (draw.indexBuffer != boundIndex) {
                         vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
                         boundIndex = draw.indexBuffer;
@@ -2515,7 +2615,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             constants.vertexAddress = draw.vertexAddress;
             constants.sceneAddress = meshFrame.sceneAddress;
             constants.drawIndex = draw.recordIndex;
-            vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+            vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
             if (draw.indexBuffer != boundIndex) {
                 vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
                 boundIndex = draw.indexBuffer;
@@ -2572,7 +2672,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 std::memcpy(sky.inverseViewProjection, glm::value_ptr(inverse), sizeof(sky.inverseViewProjection));
                 std::copy(view.list.camera.position, view.list.camera.position + 3, sky.cameraScale);
                 sky.cameraScale[3] = view.environment.intensity * view.exposure;
-                vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(sky), &sky);
+                vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(sky), &sky);
                 vkCmdDraw(commands, 3, 1, 0, 0);
                 ++impl_->drawCalls;
                 ++impl_->skyDraws;
@@ -2634,7 +2734,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
                                           (view.debugView == DebugView::Wireframe ? 4u : 0u) | (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
                                           (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
-                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                     if (draw.indexBuffer != boundIndex) {
                         vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
                         boundIndex = draw.indexBuffer;
@@ -2663,7 +2763,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.uvScale[0] = draw.uvScale[0];
                     constants.uvScale[1] = draw.uvScale[1];
                     constants.textureIndex = texture->slot;
-                    vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                    vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                     vkCmdDraw(commands, 6, 1, 0, 0);
                     ++impl_->drawCalls;
                     ++impl_->quadsDrawn;
@@ -2689,7 +2789,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                         vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->debugLinePipelines[mode]);
                         vkCmdSetViewport(commands, 0, 1, &viewport);
                         vkCmdSetScissor(commands, 0, 1, &scissor);
-                        vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+                        vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                         vkCmdDraw(commands, counts[mode], 1, 0, 0);
                         ++impl_->drawCalls;
                         impl_->debugLinesDrawn += counts[mode] / 2;
@@ -2711,6 +2811,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 ++impl_->drawCalls;
             }
             vkCmdEndRendering(commands);
+        }
+        if (impl_->meshletsThisFrame) {
+            impl_->culling.recordMeshletStatsCopy(commands);
         }
         device.endPass();
     };
@@ -2950,6 +3053,14 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
     entry.indexCount = static_cast<uint32_t>(data.indices.size());
     entry.vertexCount = static_cast<uint32_t>(data.vertices.size());
     entry.skinJoints = skinJoints;
+    if (impl_->device->info().meshShaders && data.skin.empty()) { // Task 10.6: the meshlets of a range are built from these when it is first drawn
+        entry.meshletId = impl_->nextMeshletId++;
+        entry.cpuIndices = data.indices;
+        entry.cpuPositions.reserve(data.vertices.size() * 3);
+        for (const MeshVertex &vertex : data.vertices) {
+            entry.cpuPositions.insert(entry.cpuPositions.end(), vertex.position, vertex.position + 3);
+        }
+    }
     std::string message;
     bool geometryOk = impl_->arena.allocate(indexOffset + indexBytes, &entry.geometry, &message);
     bool skinOk = true;
@@ -2994,6 +3105,7 @@ bool Renderer::destroyMesh(MeshHandle mesh) {
     if (entry == nullptr) {
         return false;
     }
+    impl_->meshlets.forget(entry->meshletId);
     impl_->arena.release(entry->geometry); // reusable once the frames in flight that may still draw it are finished
     impl_->device->retireBuffer(entry->skin); // (a null handle is harmless)
     return impl_->meshes.destroy(mesh);
@@ -3155,6 +3267,17 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     // Task 10.3b: the GPU does the culling of the opaque and masked static draws of lit views (decided here: the candidate loop below fills the table)
     const bool gpuCullWanted = culling.created() && view.gpuCull && view.cull && view.gpuScene && !unlitDebugView(view.debugView) &&
                                view.debugView != DebugView::Overdraw;
+    bool meshletsWanted = gpuCullWanted && view.meshlets && device->info().meshShaders && !meshletPipelinesFailed;
+    if (meshletsWanted && meshletDepthPipelines[0] == VK_NULL_HANDLE) {
+        std::string pipelineError;
+        if (!createMeshletPipelines(&pipelineError)) {
+            STOK_LOG_ERROR(Render, "cannot create the meshlet pipelines, drawing indexed: {}", pipelineError);
+            meshletPipelinesFailed = true;
+            meshletsWanted = false;
+        }
+    }
+    meshletsOk = true;
+    meshletsThisFrame = false;
     buckets.clear();
     gpuCullThisFrame = false;
     occlusionThisFrame = false;
@@ -3579,6 +3702,17 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                 source.firstIndex = useFirst + mesh->indexBase;
                 source.vertexOffset = draw.vertexOffset;
                 source.bucket = bucket;
+                if (meshletsWanted) {
+                    if (mesh->cpuIndices.empty()) {
+                        meshletsOk = false; // a skinned mesh or one made before the device was known: this frame stays indexed
+                    } else {
+                        const MeshletStore::Range range = meshlets.range(mesh->meshletId, useFirst, useCount, mesh->cpuIndices.data(),
+                                                                         mesh->cpuPositions.data(), mesh->vertexCount);
+                        source.meshletFirst = range.first;
+                        source.meshletCount = range.count;
+                        meshletsOk = meshletsOk && range.count != 0;
+                    }
+                }
                 culling.set(static_cast<uint32_t>(&draw - view.list.draws.data()), source);
                 ++buckets[bucket].capacity;
                 ++gpuCullInstances;
@@ -3669,7 +3803,15 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             capacities[i] = buckets[i].capacity;
         }
         occlusionThisFrame = view.occlusion && prepassThisFrame && hiz.created() && hiz.levels() != 0;
-        culling.finish(capacities, static_cast<uint32_t>(buckets.size()), view.captureVisible, occlusionThisFrame);
+        if (meshletsWanted) {
+            std::string meshletError;
+            if (!meshlets.flush(&meshletError)) {
+                STOK_LOG_ERROR(Render, "cannot upload the meshlets, drawing indexed: {}", meshletError);
+                meshletsOk = false;
+            }
+        }
+        meshletsThisFrame = meshletsWanted && meshletsOk && prepassThisFrame && meshlets.address() != 0 && meshletDepthPipelines[0] != VK_NULL_HANDLE;
+        culling.finish(capacities, static_cast<uint32_t>(buckets.size()), view.captureVisible, occlusionThisFrame, meshletsThisFrame);
         gpuCullThisFrame = true;
         drawsOpaque += gpuCullInstances; // (drawn if visible)
     }
@@ -4151,6 +4293,13 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.lod.triangles", impl_->lodTriangles);
     stats.setCounter("render.lod.triangles0", impl_->lodTriangles0);
     stats.setCounter("render.lod.reduced", impl_->lodReduced);
+    stats.setCounter("render.meshlets", impl_->meshletsThisFrame ? 1 : 0);
+    stats.setCounter("render.meshlets.count", impl_->meshlets.meshletCount());
+    stats.setCounter("render.meshlets.bytes", static_cast<int64_t>(impl_->meshlets.bytes()));
+    stats.setCounter("render.meshlets.uploads", impl_->meshlets.uploads());
+    stats.setCounter("render.meshlets.tested", impl_->culling.created() ? impl_->culling.lastMeshletsTested() : 0); // last finished frame of this slot
+    stats.setCounter("render.meshlets.culled", impl_->culling.created() ? impl_->culling.lastMeshletsCulled() : 0);
+    stats.setCounter("render.meshlets.triangles", impl_->culling.created() ? impl_->culling.lastMeshletTriangles() : 0);
     stats.setCounter("render.occlusion", impl_->occlusionThisFrame ? 1 : 0);
     stats.setCounter("render.occlusion.occluded", impl_->culling.created() ? impl_->culling.lastOccluded() : 0); // hidden by the pyramid in the last finished frame of this slot
     stats.setCounter("render.occlusion.pyramidBytes", static_cast<int64_t>(impl_->hiz.bytes()));
@@ -4433,6 +4582,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_cull", true, "Cull the opaque and masked static draws on the GPU and draw them from indirect lists (Task 10.3b; off: the CPU path, the image is identical; read when the player starts)");
+    registry.add<bool>("render.meshlets", false, "Draw the culled instances through task and mesh shaders that test every meshlet (Task 10.6; needs VK_EXT_mesh_shader and the depth pre-pass, off: the indexed indirect draws, the image is identical; read when the player starts)");
     registry.add<bool>("render.occlusion", true, "Hi-Z occlusion culling on top of the GPU culling: the instances hidden behind what was drawn are skipped (Task 10.4; off: the frustum test alone, the image is identical; read when the player starts)");
     registry.add<double>("render.lod_bias", 0.0, "Level of detail bias: a draw may use a coarser level while its screen-space error stays within one pixel times 2^bias (+1 = twice the error; Task 10.5; read when the player starts)");
     registry.add<int64_t>("render.lod_force", -1, "Level of detail: -1 = chosen by screen-space error, N = every draw with levels uses level N (0 = never coarser; Task 10.5; read when the player starts)");

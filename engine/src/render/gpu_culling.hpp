@@ -26,7 +26,8 @@ struct CullSource {
     uint32_t firstIndex;   // counted from the start of the bucket's index buffer
     int32_t vertexOffset;
     uint32_t bucket;       // GpuCulling::NO_BUCKET: not culled by the GPU
-    uint32_t pad[2];
+    uint32_t meshletFirst; // Task 10.6: the meshlets of the chosen index range (an index into the meshlet table), meshletCount 0 = none
+    uint32_t meshletCount;
 };
 static_assert(sizeof(CullSource) == 64);
 
@@ -52,7 +53,7 @@ class GpuCulling {
     void begin(uint32_t slot, uint32_t count);
     void set(uint32_t instance, const CullSource &source) { table_[instance] = source; }
     // The bucket sizes (commands each list can hold) are known: sizes the buffers, uploads the changed table entries and the list bases.
-    void finish(const uint32_t *bucketCapacity, uint32_t bucketCount, bool captureFlags, bool occlusion);
+    void finish(const uint32_t *bucketCapacity, uint32_t bucketCount, bool captureFlags, bool occlusion, bool meshlets);
     bool any() const { return instances_ != 0; }
     // The pyramid the Occlude phase reads (sampled, VK_IMAGE_LAYOUT_GENERAL); the GPU is idle when it changes.
     void setPyramid(VkImageView view, uint32_t width, uint32_t height, uint32_t levels);
@@ -68,6 +69,16 @@ class GpuCulling {
     }
     static uint64_t counterOffset(uint32_t bucket, uint32_t list) { return static_cast<uint64_t>(bucket + list * MAX_BUCKETS) * sizeof(uint32_t); }
     uint64_t sourceAddress() const { return slotBuffers_[slot_].sourcesAddress; }
+    // Task 10.6: with meshlets the lists hold mesh task commands (groupCountX, 1, 1, slot, 0): the task stage finds its instance slot in word 3
+    uint64_t commandAddress() const { return slotBuffers_[slot_].commandsAddress; }
+    bool meshMode() const { return meshMode_; }
+    // Task 10.6: three counters after the hidden count (meshlets tested, meshlets culled, triangles left) that the task stage adds to in the lit pass
+    uint64_t meshletStatsAddress() const { return slotBuffers_[slot_].countersAddress + (LISTS * MAX_BUCKETS + 1) * sizeof(uint32_t); }
+    // after the lit pass: copies the three meshlet counters to the host (the copy of the counters in the Occlude phase came before the lit pass)
+    void recordMeshletStatsCopy(VkCommandBuffer commands);
+    int64_t lastMeshletsTested() const { return lastMeshlets_[0]; }
+    int64_t lastMeshletsCulled() const { return lastMeshlets_[1]; }
+    int64_t lastMeshletTriangles() const { return lastMeshlets_[2]; }
 
     // What the last finished frame in the slot that begin() read: instances tested, drawn, and (when captured) which slots were visible.
     int64_t instances() const { return instances_; }
@@ -128,10 +139,12 @@ class GpuCulling {
     std::vector<CullSource> table_;
     uint32_t bases_[MAX_BUCKETS] = {};
     bool occlusion_ = false;
+    bool meshMode_ = false;
     uint32_t bucketCount_ = 0;
     int64_t instances_ = 0;
     int64_t lastVisible_ = 0;
     int64_t lastOccluded_ = 0;
+    int64_t lastMeshlets_[3] = {0, 0, 0};
     bool captureFlags_ = false;
 };
 

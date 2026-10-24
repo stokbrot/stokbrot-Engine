@@ -83,6 +83,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/camera.cpp
     src/render/environment.cpp
     src/render/geometry_arena.cpp
+    src/render/meshlets.cpp
     src/render/gpu_culling.cpp
     src/render/hiz.cpp
     src/render/post.cpp

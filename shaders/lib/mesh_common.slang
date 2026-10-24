@@ -20,7 +20,13 @@ struct PushConstants {
     Atomic<uint> *overdraw;    // Task 5.3: counter of lit fragment invocations (written when viewFlags bit 1 is set)
     CullSource *sources;       // Task 10.3b: the per-instance table of the indirect draws (viewFlags bit 8)
     uint drawIndex;
-    uint viewFlags;            // bit 0: normals view, bit 1: count the lit fragments, bit 2: wireframe colour, bits 4..7: lit debug view (pbr.slang)
+    uint viewFlags;            // bit 0: normals view, bit 1: count the lit fragments, bit 2: wireframe colour, bits 4..7: lit debug view (pbr.slang),
+                               // bit 8: indirect draw, bit 9: the task shader may cull meshlets by their normal cone (single sided), bit 10: count meshlets
+    MeshletTables *meshlets;   // Task 10.6: the task and mesh stages (meshlet.slang) read their clusters from here
+    uint *meshCommands;        //   the indirect commands of the bucket: word 3 of each is the instance slot (read through the draw index)
+    uint *meshletStats;        //   counters: meshlets tested, culled, triangles emitted (written when viewFlags bit 10 is set)
+    uint commandBase;          //   the first command of the bucket's list, counted in commands of 5 words
+    uint pad0;
 };
 [[vk::push_constant]] PushConstants pc;
 
@@ -37,18 +43,11 @@ struct VsOut {
     nointerpolation uint drawId : TEXCOORD5; // the instance record of this draw (fragment stages read it instead of pc.drawIndex)
 };
 
-[shader("vertex")]
-VsOut vsMain(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocation, uint instanceId : SV_InstanceID, uint baseInstance : SV_StartInstanceLocation) {
-    // Task 10.3b: an indirect draw carries its instance record in firstInstance (viewFlags bit 8) and pulls from its own mesh's vertices
-    uint drawIndex = pc.drawIndex;
-    float *vertices = pc.vertices;
-    if ((pc.viewFlags & 0x100u) != 0) {
-        drawIndex = instanceId + baseInstance;
-        vertices = pc.sources[drawIndex].vertices;
-    }
+// The vertex stage's work for the vertex at `vertexIndex` of `vertices` (absolute, the draw's vertexOffset included); the mesh stage
+// (meshlet.slang) calls it too, so both paths transform a vertex with the same code.
+VsOut transformVertex(uint drawIndex, float *vertices, uint vertexIndex) {
     DrawGpu *draw = &pc.draws[drawIndex];
-    // Slang gives SV_VertexID the D3D meaning (the index without the draw's vertexOffset); vertex pulling needs both.
-    float *v = vertices + (vertexId + baseVertex) * 12;
+    float *v = vertices + vertexIndex * 12;
     const float3 normal = float3(v[3], v[4], v[5]);
     const float4 position = float4(v[0], v[1], v[2], 1.0);
     VsOut output;
@@ -64,4 +63,17 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocati
     output.worldPosition = world.xyz;
     output.drawId = drawIndex;
     return output;
+}
+
+[shader("vertex")]
+VsOut vsMain(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocation, uint instanceId : SV_InstanceID, uint baseInstance : SV_StartInstanceLocation) {
+    // Task 10.3b: an indirect draw carries its instance record in firstInstance (viewFlags bit 8) and pulls from its own mesh's vertices
+    uint drawIndex = pc.drawIndex;
+    float *vertices = pc.vertices;
+    if ((pc.viewFlags & 0x100u) != 0) {
+        drawIndex = instanceId + baseInstance;
+        vertices = pc.sources[drawIndex].vertices;
+    }
+    // Slang gives SV_VertexID the D3D meaning (the index without the draw's vertexOffset); vertex pulling needs both.
+    return transformVertex(drawIndex, vertices, vertexId + baseVertex);
 }

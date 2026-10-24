@@ -80,6 +80,11 @@ struct GpuGraphicsPipelineDesc {
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderModule vertex = VK_NULL_HANDLE;
     VkShaderModule fragment = VK_NULL_HANDLE;
+    // Task 10.6: with a mesh module the pipeline has task (optional), mesh and fragment stages and no vertex stage or vertex input state
+    VkShaderModule task = VK_NULL_HANDLE;
+    VkShaderModule mesh = VK_NULL_HANDLE;
+    const char *taskEntry = "tsMain";
+    const char *meshEntry = "msMain";
     const char *vertexEntry = "vsMain";
     const char *fragmentEntry = "fsMain";
     std::vector<VkFormat> colorFormats; // the attachments of the vkCmdBeginRendering this pipeline is used in

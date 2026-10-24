@@ -325,6 +325,34 @@ TEST_CASE("GpuScene: occlusion culling hides instances behind walls and never ch
     CHECK_MESSAGE(occluded > 0, "nothing was occluded");
 }
 
+TEST_CASE("GpuScene: meshlets draw the same image as the indexed indirect draws when the device has mesh shaders") {
+    CleanRun clean;
+    Scene scene(160, 120);
+    std::string error;
+    TestScene test;
+    REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "occluder_city", &test, &error), error);
+    int64_t meshletFrames = 0;
+    for (int step = 0; step < 6; ++step) {
+        Camera camera = test.camera;
+        camera.position = {5.0f * std::sin(static_cast<float>(step)), 4.0f + static_cast<float>(step % 3), 60.0f - 7.0f * static_cast<float>(step)};
+        camera.target = camera.position + glm::vec3(0.2f * static_cast<float>(step % 3) - 0.2f, -0.05f, -1.0f);
+        std::vector<float> images[2];
+        for (int mode = 0; mode < 2; ++mode) {
+            RenderView view = viewOf(camera, scene.width, scene.height, test.draws, test.lights);
+            view.meshlets = mode == 0;
+            for (int frame = 0; frame < 4; ++frame) {
+                scene.renderer->renderFrame(view, frame == 3);
+            }
+            images[mode] = scene.hdr();
+            if (mode == 0) {
+                meshletFrames += scene.stats()["render.meshlets"].get<int64_t>();
+            }
+        }
+        CHECK_MESSAGE(images[0] == images[1], "step " << step << ": the image changed with render.meshlets");
+    }
+    INFO("without VK_EXT_mesh_shader the test only checks the fallback (render.meshlets stays 0), frames with meshlets: " << meshletFrames);
+}
+
 TEST_CASE("GpuScene: level of detail drops triangles with distance, force 0 is the old image and the far image stays close") {
     CleanRun clean;
     Scene scene(160, 120);

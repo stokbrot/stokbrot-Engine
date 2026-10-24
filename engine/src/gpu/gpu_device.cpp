@@ -377,6 +377,14 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
     if (!physical) {
         return fail(vkbError("cannot select " + chosen->name, physical.error(), physical.detailed_failure_reasons()));
     }
+    // Task 10.6: task and mesh shaders when the device has them (the renderer falls back to indexed draws without)
+    VkPhysicalDeviceMeshShaderFeaturesEXT meshFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    meshFeatures.meshShader = VK_TRUE;
+    meshFeatures.taskShader = VK_TRUE;
+    bool meshShaders = false;
+    if (!config.noMeshShaders && physical->enable_extension_if_present("VK_EXT_mesh_shader")) {
+        meshShaders = physical->enable_extension_features_if_present(meshFeatures);
+    }
     vkb::Result<vkb::Device> device = vkb::DeviceBuilder(physical.value()).build();
     if (!device) {
         return fail(vkbError("cannot create the Vulkan device", device.error(), device.detailed_failure_reasons()));
@@ -449,7 +457,8 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
                   .apiVersion = versionString(chosen->apiVersion),
                   .driver = chosen->driver,
                   .validation = validation,
-                  .syncValidation = validation && syncValidation};
+                  .syncValidation = validation && syncValidation,
+                  .meshShaders = meshShaders};
     STOK_LOG_INFO(Gpu, "{} ({}, Vulkan {}, driver {}), validation {}", impl->info.name, impl->info.type,
                   impl->info.apiVersion, impl->info.driver,
                   validation ? (syncValidation ? "on (with synchronization validation)" : "on") : "off");

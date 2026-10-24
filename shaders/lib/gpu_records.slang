@@ -64,6 +64,23 @@ struct CullSource {
     uint firstIndex;           // counted from the start of the index buffer bound for the bucket
     int vertexOffset;
     uint bucket;               // which indirect list the draw goes to, ~0 = the slot is not culled by the GPU
-    uint pad0;
-    uint pad1;
+    uint meshletFirst;         // Task 10.6: the meshlets of the chosen index range (into MeshletTables.meshlets)
+    uint meshletCount;
+};
+
+// Task 10.6: a cluster of up to 64 vertices and 124 triangles of one index range (48 bytes, mirrored by MeshletGpu in render/meshlets.hpp)
+struct MeshletGpu {
+    uint vertexOffset;         // first entry in MeshletTables.vertexIndices (absolute vertex indices of the mesh)
+    uint triangleOffset;       // first entry in MeshletTables.triangles (one word per triangle: three 8-bit indices into this meshlet's vertices)
+    uint vertexCount;
+    uint triangleCount;
+    float4 sphere;             // object space bounding sphere: xyz centre, w radius
+    float4 cone;               // xyz: mean triangle normal, w: sin of the cone's half angle (>= 1: no backface culling)
+};
+
+struct MeshletTables {
+    MeshletGpu *meshlets;
+    uint *vertexIndices;
+    uint *triangles;
+    uint pad;
 };
