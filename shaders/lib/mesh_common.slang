@@ -89,19 +89,19 @@ struct VsOut {
 
 [shader("vertex")]
 VsOut vsMain(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocation) {
-    const DrawGpu draw = pc.draws[pc.drawIndex];
+    DrawGpu *draw = &pc.draws[pc.drawIndex];
     // Slang gives SV_VertexID the D3D meaning (the index without the draw's vertexOffset); vertex pulling needs both.
     float *v = pc.vertices + (vertexId + baseVertex) * 12;
     const float3 normal = float3(v[3], v[4], v[5]);
     const float4 position = float4(v[0], v[1], v[2], 1.0);
     VsOut output;
-    output.position = mul(draw.mvp, position);
+    output.position = mul(draw->mvp, position);
     output.objectNormal = normal;
-    output.worldNormal = float3(draw.normalMatrix0.x * normal.x + draw.normalMatrix1.x * normal.y + draw.normalMatrix2.x * normal.z,
-                                draw.normalMatrix0.y * normal.x + draw.normalMatrix1.y * normal.y + draw.normalMatrix2.y * normal.z,
-                                draw.normalMatrix0.z * normal.x + draw.normalMatrix1.z * normal.y + draw.normalMatrix2.z * normal.z);
+    output.worldNormal = float3(draw->normalMatrix0.x * normal.x + draw->normalMatrix1.x * normal.y + draw->normalMatrix2.x * normal.z,
+                                draw->normalMatrix0.y * normal.x + draw->normalMatrix1.y * normal.y + draw->normalMatrix2.y * normal.z,
+                                draw->normalMatrix0.z * normal.x + draw->normalMatrix1.z * normal.y + draw->normalMatrix2.z * normal.z);
     output.uv = float2(v[6], v[7]);
-    output.worldTangent = float4(mul(draw.model, float4(v[8], v[9], v[10], 0.0)).xyz, v[11]);
-    output.worldPosition = mul(draw.model, position).xyz;
+    output.worldTangent = float4(mul(draw->model, float4(v[8], v[9], v[10], 0.0)).xyz, v[11]);
+    output.worldPosition = mul(draw->model, position).xyz;
     return output;
 }

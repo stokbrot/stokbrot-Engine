@@ -21,51 +21,51 @@
 // The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
 // specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
 // environment maps the constant ambient stands in.
-float3 ambientLight(SceneGpu scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion) {
-    if (scene.iblParams.y < 0.5) {
-        return scene.ambient.xyz * baseColor * (1.0 - metallic) * occlusion;
+float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion) {
+    if (scene->iblParams.y < 0.5) {
+        return scene->ambient.xyz * baseColor * (1.0 - metallic) * occlusion;
     }
     const float nDotV = max(dot(n, v), 1e-4);
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
     const float2 ab = brdfLut.SampleLevel(iblSampler, float2(nDotV, roughness), 0).rg;
-    const float3 radiance = specularMap.SampleLevel(iblSampler, reflect(-v, n), roughness * scene.iblParams.z).rgb;
+    const float3 radiance = specularMap.SampleLevel(iblSampler, reflect(-v, n), roughness * scene->iblParams.z).rgb;
     const float3 irradiance = irradianceMap.SampleLevel(iblSampler, n, 0).rgb;
     const float3 singleScatter = f0 * ab.x + ab.y;
     const float missing = max(1.0 - (ab.x + ab.y), 0.0);
     const float3 averageFresnel = f0 + (float3(1.0, 1.0, 1.0) - f0) / 21.0;
     const float3 multiScatter = missing * singleScatter * averageFresnel / (float3(1.0, 1.0, 1.0) - averageFresnel * missing);
     const float3 diffuse = baseColor * (1.0 - metallic) * (float3(1.0, 1.0, 1.0) - singleScatter - multiScatter);
-    return (singleScatter * radiance + (multiScatter + diffuse) * irradiance) * (scene.iblParams.x * occlusion);
+    return (singleScatter * radiance + (multiScatter + diffuse) * irradiance) * (scene->iblParams.x * occlusion);
 }
 
 // 1 = lit, 0 = in shadow, filtered over (2 * pcfRadius + 1)^2 taps of the hardware's own 2x2 comparison filter. The cascade is picked by the
 // camera depth; the position is pushed along the normal by a few texels (more at grazing angles) and the reference depth pulled towards the light.
-float cascadeShadow(SceneGpu scene, float3 worldPosition, float3 n, float3 l) {
-    const float viewDepth = dot(worldPosition - scene.cameraExposure.xyz, scene.cameraForward.xyz);
-    if (scene.cameraForward.w <= 0.0 || viewDepth >= scene.cameraForward.w) {
+float cascadeShadow(SceneGpu *scene, float3 worldPosition, float3 n, float3 l) {
+    const float viewDepth = dot(worldPosition - scene->cameraExposure.xyz, scene->cameraForward.xyz);
+    if (scene->cameraForward.w <= 0.0 || viewDepth >= scene->cameraForward.w) {
         return 1.0;
     }
     uint cascade = 0;
     for (uint i = 0; i < 3; ++i) {
-        if (viewDepth > scene.cascadeSplits[i]) {
+        if (viewDepth > scene->cascadeSplits[i]) {
             cascade = i + 1;
         }
     }
     const float nDotL = saturate(dot(n, l));
     const float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
-    const float3 offsetPosition = worldPosition + n * (scene.shadowParams.x * scene.cascadeTexel[cascade] * sinTheta);
-    const float4 clip = mul(scene.cascadeViewProj[cascade], float4(offsetPosition, 1.0));
+    const float3 offsetPosition = worldPosition + n * (scene->shadowParams.x * scene->cascadeTexel[cascade] * sinTheta);
+    const float4 clip = mul(scene->cascadeViewProj[cascade], float4(offsetPosition, 1.0));
     const float2 uv = clip.xy * 0.5 + 0.5;
     // On a tilted receiver the stored depth changes by texel * tan(angle between the normal and the light) per texel across the map, and the filter
     // reads (radius + 1) texels away: that much slope-scaled bias keeps the surface from shadowing itself (acne) without lifting near shadows.
-    const int radius = int(scene.shadowParams.z);
+    const int radius = int(scene->shadowParams.z);
     const float tanTheta = min(sinTheta / max(nDotL, 0.1), 6.0);
-    const float biasMeters = scene.shadowParams.y + float(radius + 1) * scene.cascadeTexel[cascade] * tanTheta;
-    const float reference = clip.z - biasMeters / scene.cascadeDepthRange[cascade];
+    const float biasMeters = scene->shadowParams.y + float(radius + 1) * scene->cascadeTexel[cascade] * tanTheta;
+    const float reference = clip.z - biasMeters / scene->cascadeDepthRange[cascade];
     float sum = 0.0;
     for (int y = -radius; y <= radius; ++y) {
         for (int x = -radius; x <= radius; ++x) {
-            sum += shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * scene.shadowParams.w, float(cascade)), reference);
+            sum += shadowMap.SampleCmpLevelZero(shadowSampler, float3(uv + float2(x, y) * scene->shadowParams.w, float(cascade)), reference);
         }
     }
     const float taps = float((2 * radius + 1) * (2 * radius + 1));
@@ -75,10 +75,10 @@ float cascadeShadow(SceneGpu scene, float3 worldPosition, float3 n, float3 l) {
 // Task 5.6: 1 = lit, 0 = in shadow, for a spot (one tile) or a point light (the tile of the face the surface lies in). The projection is a
 // perspective one, so the biases are applied to the world position: pushed along the normal by a few texels of the tile at that distance, and
 // pulled towards the light by the depth bias plus a slope term. The filter taps stay inside the tile (the neighbours belong to other lights).
-float atlasShadow(SceneGpu scene, LightGpu light, float3 worldPosition, float3 n, float3 l) {
-    uint tile = light.info.z;
-    if (light.info.x == LIGHT_POINT) {
-        const float3 d = worldPosition - light.positionRange.xyz;
+float atlasShadow(SceneGpu *scene, LightGpu *light, float3 worldPosition, float3 n, float3 l) {
+    uint tile = light->info.z;
+    if (light->info.x == LIGHT_POINT) {
+        const float3 d = worldPosition - light->positionRange.xyz;
         const float3 a = abs(d);
         uint face;
         if (a.x >= a.y && a.x >= a.z) {
@@ -90,18 +90,18 @@ float atlasShadow(SceneGpu scene, LightGpu light, float3 worldPosition, float3 n
         }
         tile += face;
     }
-    const float tilesPerRow = scene.atlasParams.x;
-    const float tileSize = scene.atlasParams.w;
-    const float distanceToLight = length(light.positionRange.xyz - worldPosition);
+    const float tilesPerRow = scene->atlasParams.x;
+    const float tileSize = scene->atlasParams.w;
+    const float distanceToLight = length(light->positionRange.xyz - worldPosition);
     // the first row of the matrix is the tile's x axis scaled by the projection (cot of half the fov): its length, not element [0][0], which is zero for some faces
-    const float texelWorld = 2.0 * distanceToLight / (length(scene.atlasViewProj[tile][0].xyz) * tileSize);
+    const float texelWorld = 2.0 * distanceToLight / (length(scene->atlasViewProj[tile][0].xyz) * tileSize);
     const float nDotL = saturate(dot(n, l));
     const float sinTheta = sqrt(max(1.0 - nDotL * nDotL, 0.0));
-    const int radius = int(scene.shadowParams.z);
+    const int radius = int(scene->shadowParams.z);
     const float tanTheta = min(sinTheta / max(nDotL, 0.1), 6.0);
-    const float3 biased = worldPosition + n * (scene.shadowParams.x * texelWorld * sinTheta)
-                        + l * (scene.shadowParams.y + float(radius + 1) * texelWorld * tanTheta);
-    const float4 clip = mul(scene.atlasViewProj[tile], float4(biased, 1.0));
+    const float3 biased = worldPosition + n * (scene->shadowParams.x * texelWorld * sinTheta)
+                        + l * (scene->shadowParams.y + float(radius + 1) * texelWorld * tanTheta);
+    const float4 clip = mul(scene->atlasViewProj[tile], float4(biased, 1.0));
     if (clip.w <= 0.0) {
         return 1.0;
     }
@@ -113,11 +113,11 @@ float atlasShadow(SceneGpu scene, LightGpu light, float3 worldPosition, float3 n
     const float guard = float(radius + 1) / tileSize;
     const float2 clamped = clamp(inTile, float2(guard, guard), float2(1.0 - guard, 1.0 - guard));
     const float2 cell = float2(fmod(float(tile), tilesPerRow), floor(float(tile) / tilesPerRow));
-    const float2 uv = (cell + clamped) * scene.atlasParams.y;
+    const float2 uv = (cell + clamped) * scene->atlasParams.y;
     float sum = 0.0;
     for (int y = -radius; y <= radius; ++y) {
         for (int x = -radius; x <= radius; ++x) {
-            sum += shadowAtlas.SampleCmpLevelZero(shadowSampler, uv + float2(x, y) * scene.atlasParams.z, ndc.z);
+            sum += shadowAtlas.SampleCmpLevelZero(shadowSampler, uv + float2(x, y) * scene->atlasParams.z, ndc.z);
         }
     }
     const float taps = float((2 * radius + 1) * (2 * radius + 1));
@@ -151,20 +151,20 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if ((pc.viewFlags & 2u) != 0) {
         pc.overdraw->add(1);
     }
-    const DrawGpu draw = pc.draws[pc.drawIndex];
-    const MaterialGpu material = pc.materials[draw.material];
-    const SceneGpu scene = *pc.scene;
+    DrawGpu *draw = &pc.draws[pc.drawIndex];
+    MaterialGpu *material = &pc.materials[draw->material];
+    SceneGpu *scene = pc.scene;
 
-    const float4 baseTexel = textures[NonUniformResourceIndex(material.textures0.x)].Sample(colorSampler, input.uv);
-    const float4 base = material.baseColor * baseTexel;
-    if (maskTest && (material.info.x & 1u) != 0 && base.a < float(material.info.y) / 255.0) {
+    const float4 baseTexel = textures[NonUniformResourceIndex(material->textures0.x)].Sample(colorSampler, input.uv);
+    const float4 base = material->baseColor * baseTexel;
+    if (maskTest && (material->info.x & 1u) != 0 && base.a < float(material->info.y) / 255.0) {
         discard;
     }
-    const float4 mrTexel = textures[NonUniformResourceIndex(material.textures0.z)].Sample(colorSampler, input.uv);
-    const float roughness = clamp(material.surface.y * mrTexel.g, 0.0, 1.0);
-    const float metallic = clamp(material.surface.x * mrTexel.b, 0.0, 1.0);
-    const float occlusion = textures[NonUniformResourceIndex(material.textures0.w)].Sample(colorSampler, input.uv).r;
-    const float3 emissive = material.emissive.xyz * textures[NonUniformResourceIndex(material.textures1.x)].Sample(colorSampler, input.uv).rgb;
+    const float4 mrTexel = textures[NonUniformResourceIndex(material->textures0.z)].Sample(colorSampler, input.uv);
+    const float roughness = clamp(material->surface.y * mrTexel.g, 0.0, 1.0);
+    const float metallic = clamp(material->surface.x * mrTexel.b, 0.0, 1.0);
+    const float occlusion = textures[NonUniformResourceIndex(material->textures0.w)].Sample(colorSampler, input.uv).r;
+    const float3 emissive = material->emissive.xyz * textures[NonUniformResourceIndex(material->textures1.x)].Sample(colorSampler, input.uv).rgb;
     const uint mode = (pc.viewFlags >> 4) & 0xfu;
     if (mode == DEBUG_ROUGHNESS) {
         return float4(roughness, roughness, roughness, 1.0);
@@ -193,26 +193,26 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         const float3 b = cross(n, t) * input.worldTangent.w;
         // byte 128 is exactly 0 (the renderer's flat-normal fallback texel is 128, 128, 255, which must not tilt the surface); the scale
         // is 255/127 instead of 2, and the result is normalised below
-        const float3 mapped = (textures[NonUniformResourceIndex(material.textures0.y)].Sample(colorSampler, input.uv).xyz * 255.0 - 128.0) / 127.0;
+        const float3 mapped = (textures[NonUniformResourceIndex(material->textures0.y)].Sample(colorSampler, input.uv).xyz * 255.0 - 128.0) / 127.0;
         n = normalize(t * mapped.x + b * mapped.y + n * mapped.z);
     }
 
-    const float3 v = normalize(scene.cameraExposure.xyz - input.worldPosition);
+    const float3 v = normalize(scene->cameraExposure.xyz - input.worldPosition);
     if (mode == DEBUG_DEPTH) {
-        const float viewDepth = length(input.worldPosition - scene.cameraExposure.xyz);
+        const float viewDepth = length(input.worldPosition - scene->cameraExposure.xyz);
         const float grey = 1.0 / (1.0 + max(viewDepth, 0.0) * 0.15); // 1 at the camera, 0.4 at 10 m, 0.12 at 50 m
         return float4(grey, grey, grey, 1.0);
     }
     if (mode == DEBUG_CASCADES) {
-        const float viewDepth = dot(input.worldPosition - scene.cameraExposure.xyz, scene.cameraForward.xyz);
+        const float viewDepth = dot(input.worldPosition - scene->cameraExposure.xyz, scene->cameraForward.xyz);
         uint cascade = 0;
         for (uint c = 0; c < 3; ++c) {
-            if (viewDepth > scene.cascadeSplits[c]) {
+            if (viewDepth > scene->cascadeSplits[c]) {
                 cascade = c + 1;
             }
         }
         const float3 tints[4] = {float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2), float3(0.25, 0.4, 1.0), float3(1.0, 0.9, 0.2)};
-        const float3 tint = (scene.cameraForward.w > 0.0 && viewDepth < scene.cameraForward.w) ? tints[cascade] : float3(0.5, 0.5, 0.5);
+        const float3 tint = (scene->cameraForward.w > 0.0 && viewDepth < scene->cameraForward.w) ? tints[cascade] : float3(0.5, 0.5, 0.5);
         return float4(tint * (0.35 + 0.65 * saturate(n.y * 0.5 + 0.5)), 1.0);
     }
     if (mode == DEBUG_IBL_ONLY) {
@@ -221,19 +221,19 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
     float3 color = float3(0.0, 0.0, 0.0);
-    for (uint i = 0; i < scene.counts.x; ++i) {
-        const LightGpu light = pc.lights[i];
+    for (uint i = 0; i < scene->counts.x; ++i) {
+        LightGpu *light = &pc.lights[i];
         float3 l;
         float attenuation = 1.0;
-        if (light.info.x == LIGHT_DIRECTIONAL) {
-            l = -normalize(light.direction.xyz);
+        if (light->info.x == LIGHT_DIRECTIONAL) {
+            l = -normalize(light->direction.xyz);
         } else {
-            const float3 toLight = light.positionRange.xyz - input.worldPosition;
+            const float3 toLight = light->positionRange.xyz - input.worldPosition;
             const float distanceSquared = max(dot(toLight, toLight), 1e-8);
             l = toLight * rsqrt(distanceSquared);
-            attenuation = rangeWindow(distanceSquared, light.positionRange.w) / distanceSquared;
-            if (light.info.x == LIGHT_SPOT) {
-                const float cone = saturate(dot(normalize(light.direction.xyz), -l) * light.spot.x + light.spot.y);
+            attenuation = rangeWindow(distanceSquared, light->positionRange.w) / distanceSquared;
+            if (light->info.x == LIGHT_SPOT) {
+                const float cone = saturate(dot(normalize(light->direction.xyz), -l) * light->spot.x + light->spot.y);
                 attenuation *= cone * cone;
             }
         }
@@ -241,14 +241,14 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
             litLights += attenuation > 0.0 ? 1 : 0;
             continue;
         }
-        if (light.info.y == 1) {
+        if (light->info.y == 1) {
             attenuation *= cascadeShadow(scene, input.worldPosition, n, l);
-        } else if (light.info.y == 2 && attenuation > 0.0) {
+        } else if (light->info.y == 2 && attenuation > 0.0) {
             attenuation *= atlasShadow(scene, light, input.worldPosition, n, l);
         }
         const float nDotL = saturate(dot(n, l));
         if (nDotL > 0.0) {
-            color += evaluateBrdf(n, v, l, albedo, metallic, roughness) * light.radiance.xyz * (attenuation * nDotL);
+            color += evaluateBrdf(n, v, l, albedo, metallic, roughness) * light->radiance.xyz * (attenuation * nDotL);
         }
     }
     if (mode == DEBUG_LIGHT_COUNT) {
@@ -256,8 +256,8 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     }
     color += ambientLight(scene, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
-    const float alpha = (material.info.x & 2u) != 0 ? base.a : 1.0;
-    return float4(color * scene.cameraExposure.w, alpha);
+    const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
+    return float4(color * scene->cameraExposure.w, alpha);
 }
 
 [shader("fragment")]

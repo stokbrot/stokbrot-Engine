@@ -12,12 +12,12 @@ struct ShadowVsOut {
 
 [shader("vertex")]
 ShadowVsOut vsShadow(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocation) {
-    const DrawGpu draw = pc.draws[pc.drawIndex];
+    DrawGpu *draw = &pc.draws[pc.drawIndex];
     float *v = pc.vertices + (vertexId + baseVertex) * 12;
     ShadowVsOut output;
     // viewFlags: a cascade index, or 0x100 + a tile of the shadow atlas (Task 5.6)
     const bool atlas = (pc.viewFlags & 0x100u) != 0;
-    const float4 world = mul(draw.model, float4(v[0], v[1], v[2], 1.0));
+    const float4 world = mul(draw->model, float4(v[0], v[1], v[2], 1.0));
     output.position = atlas ? mul(pc.scene->atlasViewProj[pc.viewFlags & 0xffu], world) : mul(pc.scene->cascadeViewProj[pc.viewFlags], world);
     output.uv = float2(v[6], v[7]);
     return output;
@@ -25,11 +25,11 @@ ShadowVsOut vsShadow(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVert
 
 [shader("fragment")]
 void fsShadow(ShadowVsOut input) {
-    const DrawGpu draw = pc.draws[pc.drawIndex];
-    const MaterialGpu material = pc.materials[draw.material];
-    if ((material.info.x & 1u) != 0) {
-        const float alpha = material.baseColor.a * textures[NonUniformResourceIndex(material.textures0.x)].SampleLevel(colorSampler, input.uv, 0.0).a;
-        if (alpha < float(material.info.y) / 255.0) {
+    DrawGpu *draw = &pc.draws[pc.drawIndex];
+    MaterialGpu *material = &pc.materials[draw->material];
+    if ((material->info.x & 1u) != 0) {
+        const float alpha = material->baseColor.a * textures[NonUniformResourceIndex(material->textures0.x)].SampleLevel(colorSampler, input.uv, 0.0).a;
+        if (alpha < float(material->info.y) / 255.0) {
             discard;
         }
     }

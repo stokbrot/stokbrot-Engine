@@ -1,0 +1,5 @@
+# 080 Lit shader reads scene, draw, material and light data through pointers
+
+- Cause confirmed by the 10.0 benchmark: `pbr.slang` copied `SceneGpu` (~2.5 KB), `DrawGpu`, `MaterialGpu` and every `LightGpu` by value per fragment; the copies spilled to local memory. Reading the fields through the buffer-address pointers (`SceneGpu *scene = pc.scene; scene->field`) is the whole fix (Slang rejects `const` on these pointers); the same change went into depth, mesh, shadow and mesh_common.
+- Release, 3060 Ti, 1080p, median of 5: `level` scene pass 28.20 -> 0.28 ms, GPU frame 29.1 -> 1.16 ms, CPU frame 28.5 -> 0.52 ms (it was waiting for the GPU); `stress_draws` scene 22.6 -> 0.48 ms, GPU 23.9 -> 1.9 ms. All goldens unchanged; only the known environment failures remain. Spread 13-15% comes from one slow run in the five; the medians repeat (1.16-1.18 ms).
+- Not done: moving `cascadeViewProj` / `atlasViewProj` into their own buffers. With the scene pass at 0.28 ms it has no measurable gain left. The 10.0 baselines are kept in `tests/perf/history/`; `tests/perf/baseline_3060ti/` now holds the post-10.1 numbers.

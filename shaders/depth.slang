@@ -8,10 +8,10 @@
 
 [shader("fragment")]
 void fsMain(VsOut input) {
-    const DrawGpu draw = pc.draws[pc.drawIndex];
-    const MaterialGpu material = pc.materials[draw.material];
-    const float4 base = material.baseColor * textures[NonUniformResourceIndex(material.textures0.x)].Sample(colorSampler, input.uv);
-    if ((material.info.x & 1u) != 0 && base.a < float(material.info.y) / 255.0) {
+    DrawGpu *draw = &pc.draws[pc.drawIndex];
+    MaterialGpu *material = &pc.materials[draw->material];
+    const float4 base = material->baseColor * textures[NonUniformResourceIndex(material->textures0.x)].Sample(colorSampler, input.uv);
+    if ((material->info.x & 1u) != 0 && base.a < float(material->info.y) / 255.0) {
         discard;
     }
 }
