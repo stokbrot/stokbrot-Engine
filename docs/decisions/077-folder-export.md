@@ -1,0 +1,5 @@
+# 077 Folder export: cooked project beside the player, launched by stok_launch.txt
+
+- Task 9.11: `stok_cooker export --project P --out DIR` cooks, then copies the player, engine DLLs, the game module, `engine_assets` and the project's runtime folders plus `.cache/cooked` into DIR/game. Sources (`assets/`) and `code/` stay out: the player loads `cache://cooked/<guid>.stok` and never reads a source asset. The output folder must be empty or new.
+- The exe finds the game through `stok_launch.txt` (one line, a folder relative to the exe), read only when `--project` is absent; no new option, no JSON dependency in the player. The user dir is the usual `%APPDATA%\Stokbrot\<project name>`.
+- The binaries come from `--bin` (default: the cooker's folder), so a release export is `build\release\bin\stok_cooker.exe export ...`. Test modules (stok_probe*, stok_reload*) and other game modules are not copied. Known limit: the module is loaded from a copy under `game/.cache/modules`, so the export folder must be writable; installer, `.stokpak` and a launcher outside the folder stay Phase 12.

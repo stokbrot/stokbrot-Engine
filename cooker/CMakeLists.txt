@@ -19,6 +19,6 @@ target_link_libraries(stok_importers PUBLIC stok::engine
     PRIVATE fastgltf::fastgltf meshoptimizer::meshoptimizer nlohmann_json::nlohmann_json Microsoft::DirectXTex)
 stok_target_defaults(stok_importers)
 
-add_executable(stok_cooker src/main.cpp)
+add_executable(stok_cooker src/main.cpp src/export.cpp)
 target_link_libraries(stok_cooker PRIVATE stok_importers nlohmann_json::nlohmann_json)
 stok_target_defaults(stok_cooker)

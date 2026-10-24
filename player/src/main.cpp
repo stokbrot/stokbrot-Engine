@@ -53,6 +53,7 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -446,9 +447,23 @@ int main(int argc, char **argv) {
         }
     });
 
+    // Task 9.11: an exported folder starts without arguments. stok_launch.txt next to the exe holds the project folder (relative to the exe).
+    std::optional<fs::path> projectPath = options.project;
+    if (!projectPath) {
+        std::ifstream launch(executableDirectory(argv[0]) / "stok_launch.txt");
+        std::string line;
+        if (launch && std::getline(launch, line)) {
+            while (!line.empty() && (line.back() == '' || line.back() == ' ')) {
+                line.pop_back();
+            }
+            if (!line.empty()) {
+                projectPath = executableDirectory(argv[0]) / fs::path(line);
+            }
+        }
+    }
     std::optional<stok::Project> project;
-    if (options.project) {
-        stok::ProjectLoadResult loaded = stok::Project::load(*options.project);
+    if (projectPath) {
+        stok::ProjectLoadResult loaded = stok::Project::load(*projectPath);
         if (!loaded.project) {
             STOK_LOG_ERROR(Player, "cannot open project: {}", loaded.error);
             return finish(EXIT_INPUT_FILE);

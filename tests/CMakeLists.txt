@@ -201,6 +201,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/level_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(level_scenario PROPERTIES LABELS fast TIMEOUT 900)
+    # Task 9.11: stok_cooker export into a temp folder; the exported player starts without arguments from another folder and plays the level
+    add_test(NAME export_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/export_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(export_scenario PROPERTIES LABELS fast TIMEOUT 900)
     # Task 9.6: a scripted mouse clicks through the menus, changes sensitivity and a binding, quits; a second run reads them back
     add_test(NAME menu_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/menu_scenario.py
