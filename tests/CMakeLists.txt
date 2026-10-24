@@ -85,6 +85,7 @@ add_executable(stok_tests
     render/post_tests.cpp
     render/owner_tests.cpp
     render/skinning_tests.cpp
+    render/gpu_scene_tests.cpp
     render/prepass_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp

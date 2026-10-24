@@ -909,6 +909,7 @@ int main(int argc, char **argv) {
         stok::parseVec3(std::get<std::string>(cvars.info("render.ambient")->value), ambient, nullptr);
         renderView.exposure = static_cast<float>(std::get<double>(cvars.info("render.exposure")->value));
         renderView.depthPrepass = std::get<bool>(cvars.info("render.depth_prepass")->value);
+        renderView.gpuScene = std::get<bool>(cvars.info("render.gpu_scene")->value);
         renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),
                              .distance = static_cast<float>(std::get<double>(cvars.info("render.shadow.distance")->value)),
                              .splitLambda = static_cast<float>(std::get<double>(cvars.info("render.shadow.lambda")->value)),

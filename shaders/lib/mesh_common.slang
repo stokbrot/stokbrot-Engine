@@ -10,15 +10,13 @@
 // mirror the structs of the same name in engine/src/render/renderer.cpp (sizes asserted there).
 
 struct DrawGpu {
-    column_major float4x4 mvp; // viewProjection * model, column-major like GLM
-    column_major float4x4 model;
+    column_major float4x4 model;         // column-major like GLM; the vertex stage multiplies it with SceneGpu.viewProj (Task 10.2)
     column_major float4x4 previousModel;
-    column_major float4x4 previousMvp; // the previous frame's viewProjection * previousModel (motion vectors)
     float4 normalMatrix0;      // inverse transpose of the model's 3x3, one column per vector (w unused)
     float4 normalMatrix1;
     float4 normalMatrix2;
     uint material;             // index into the material buffer
-    uint flags;                // bit 0: axis colours (test aid)
+    uint flags;                // bit 0: axis colours (test aid), bit 1: view-model (uses SceneGpu.viewModelViewProj)
     uint pickId;               // Task 6.5: DebugView::EntityId
     uint pad1;
 };
@@ -61,6 +59,8 @@ struct SceneGpu {
     // Task 5.7, image-based lighting (engine/src/render/environment.hpp)
     float4 iblParams;          // x: intensity, y: 1 = light from the environment maps (0: the constant ambient above), z: last specular mip
     column_major float4x4 atlasViewProj[32]; // per tile: world -> shadow clip; tile i sits at cell (i % tilesPerRow, i / tilesPerRow)
+    column_major float4x4 viewProj;          // Task 10.2: the camera's viewProjection (world -> clip), written for every view
+    column_major float4x4 viewModelViewProj; // the view-model's own (draws with flag bit 1)
 };
 
 struct PushConstants {
@@ -95,13 +95,15 @@ VsOut vsMain(uint vertexId : SV_VertexID, uint baseVertex : SV_StartVertexLocati
     const float3 normal = float3(v[3], v[4], v[5]);
     const float4 position = float4(v[0], v[1], v[2], 1.0);
     VsOut output;
-    output.position = mul(draw->mvp, position);
+    const float4 world = mul(draw->model, position);
+    SceneGpu *scene = pc.scene;
+    output.position = (draw->flags & 2u) != 0 ? mul(scene->viewModelViewProj, world) : mul(scene->viewProj, world);
     output.objectNormal = normal;
     output.worldNormal = float3(draw->normalMatrix0.x * normal.x + draw->normalMatrix1.x * normal.y + draw->normalMatrix2.x * normal.z,
                                 draw->normalMatrix0.y * normal.x + draw->normalMatrix1.y * normal.y + draw->normalMatrix2.y * normal.z,
                                 draw->normalMatrix0.z * normal.x + draw->normalMatrix1.z * normal.y + draw->normalMatrix2.z * normal.z);
     output.uv = float2(v[6], v[7]);
     output.worldTangent = float4(mul(draw->model, float4(v[8], v[9], v[10], 0.0)).xyz, v[11]);
-    output.worldPosition = mul(draw->model, position).xyz;
+    output.worldPosition = world.xyz;
     return output;
 }

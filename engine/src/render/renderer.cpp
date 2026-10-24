@@ -5,6 +5,7 @@
 #include "gpu/gpu_device_impl.hpp"
 #include "render/environment.hpp"
 #include "render/post.hpp"
+#include "render/geometry_arena.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
@@ -40,8 +41,8 @@ namespace stok {
 
 // A mesh in video memory: vertices are pulled by address, indices come from a real index buffer.
 struct MeshEntry {
-    GpuBufferHandle vertices;
-    GpuBufferHandle indices;
+    GeometryArena::Allocation geometry; // Task 10.2: the vertices, then the indices, in one block of the mesh arena
+    uint32_t indexBase = 0;             // the first index, counted in indices from the start of the arena chunk (added to every draw's firstIndex)
     uint64_t vertexAddress = 0;
     uint32_t indexCount = 0;
     uint32_t vertexCount = 0;
@@ -103,21 +104,21 @@ static uint32_t litDebugMode(DebugView view) {
     }
 }
 
-// One draw in the per-frame draw buffer (320 bytes), mirrored by DrawGpu in shaders/mesh.slang. The matrices are column-major like GLM;
-// the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4.
+// One instance in the draw buffer (192 bytes), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
+// the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4. Task 10.2: the record holds nothing that
+// depends on the camera (the vertex shader multiplies the model with SceneGpu::viewProjection), so a static instance's record never changes.
 struct DrawGpu {
-    float mvp[16];
     float model[16];
     float previousModel[16];
-    float previousMvp[16]; // Task 5.9: the previous frame's viewProjection * previousModel (the view-model's own for its draws), for motion vectors
     float normalMatrix[12];
     uint32_t material; // index into the material buffer
     uint32_t flags;    // DRAW_GPU_FLAG_*
     uint32_t pickId;   // Task 6.5: DebugView::EntityId
     uint32_t padding;
 };
-static_assert(sizeof(DrawGpu) == 320);
+static_assert(sizeof(DrawGpu) == 192);
 constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
+constexpr uint32_t DRAW_GPU_FLAG_VIEW_MODEL = 1u << 1; // the vertex shader uses SceneGpu::viewModelViewProjection
 
 // Task 5.2: one light in the light buffer (80 bytes), mirrored by LightGpu in shaders/lib/mesh_common.slang.
 struct LightGpu {
@@ -146,8 +147,10 @@ struct SceneGpu {
     float atlasParams[4];    // x tiles per row, y 1 / tiles per row, z 1 / atlas size, w tile size (Task 5.6)
     float iblParams[4];      // x intensity, y 1 = light from the environment maps, z last specular mip (Task 5.7)
     float atlasViewProjection[MAX_ATLAS_TILES][16];
+    float viewProjection[16];          // Task 10.2: the camera's, for the vertex stage of every mesh pass
+    float viewModelViewProjection[16]; // the view-model's own (draws with DRAW_GPU_FLAG_VIEW_MODEL)
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -163,6 +166,7 @@ struct PreparedDraw {
     uint32_t indexCount = 0;
     uint32_t firstIndex = 0;
     int32_t vertexOffset = 0;
+    uint32_t recordIndex = 0; // the instance's record in the draw buffer (push constant drawIndex)
     uint64_t vertexAddress = 0; // the mesh's vertices, or (skinned draw) its deformed copy for this frame
     int64_t skinFirstVertex = -1; // skinned draw: where its deformed copy starts in the skinned vertex buffer (vertexAddress follows in prepareDraws)
     VkPipeline pipeline = VK_NULL_HANDLE; // chosen from the view (lit or unlit), the material (blend, double sided), the pre-pass
@@ -225,6 +229,9 @@ struct Renderer::Impl {
     int64_t lightsDropped = 0;  // lights over MAX_SHADED_LIGHTS
     int64_t drawsOpaque = 0;    // the last frame's mesh draws by kind
     int64_t drawsBlend = 0;
+    int64_t instancesTotal = 0;         // Task 10.2: the last frame's records in the draw buffer
+    int64_t instancesUpdated = 0;       // ... of which were written (all of them with render.gpu_scene off)
+    int64_t instancesUploadedBytes = 0; // ... and the bytes of those
     size_t viewModelBase = 0;        // Task 5.9: prepared[viewModelBase..] are the view-model draws (drawn last, in a squeezed depth range)
     float viewModelDepthRange = 0.01f;
     int64_t viewModelDraws = 0;      // the last frame's view-model draws
@@ -285,6 +292,9 @@ struct Renderer::Impl {
         uint64_t materialAddress = 0;
         uint64_t drawAddress = 0;
         uint64_t sceneAddress = 0;
+        // Task 10.2 (render.gpu_scene): what this slot's draw buffer holds, per instance slot, to upload only the records that changed
+        std::vector<DrawGpu> instanceMirror;
+        std::vector<uint8_t> instanceValid;
     };
     FrameData frameData[GpuDevice::FRAMES_IN_FLIGHT];
     std::vector<PreparedDraw> prepared; // this frame's mesh draws, in draw buffer order (reused every frame)
@@ -384,6 +394,7 @@ struct Renderer::Impl {
     // Task 5.8: the post chain (replaces the blit when it exists), its long-lived images' graph states, the sRGB view of the target it draws into
     Post post;
     Skinning skinning; // Task 7.8c
+    GeometryArena arena; // Task 10.2: all vertices and indices
     RgState bloomState;
     RgState histogramState;
     RgState exposureState;
@@ -649,11 +660,10 @@ Renderer::~Renderer() {
     STOK_PROFILE_ZONE("Renderer destroy");
     impl_->device->waitIdle(); // frames in flight may still draw into the target
     impl_->meshes.forEach([&](MeshHandle, MeshEntry &mesh) {
-        impl_->device->destroyBuffer(mesh.vertices);
-        impl_->device->destroyBuffer(mesh.indices);
         impl_->device->destroyBuffer(mesh.skin);
     });
     impl_->meshes.clear();
+    impl_->arena.destroy();
     impl_->destroyUi(); // its textures and buffers first: ImGui still points at the textures
     impl_->destroyFrameData();
     impl_->textures.forEach([&](TextureHandle, TextureEntry &texture) { impl_->destroyTextureObjects(texture); });
@@ -1382,6 +1392,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!skinning.create(*device, *vfs, error)) {
         return false;
     }
+    arena.create(*device);
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -2270,17 +2281,20 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 vkCmdSetViewport(commands, 0, 1, &viewport);
                 vkCmdSetScissor(commands, 0, 1, &scissor);
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
-                uint32_t casterIndex = 0;
+                VkBuffer boundIndex = VK_NULL_HANDLE;
                 for (const PreparedDraw &draw : impl_->shadowCasters) {
                     MeshPushConstants constants{};
                     constants.drawAddress = meshFrame.drawAddress;
                     constants.materialAddress = meshFrame.materialAddress;
                     constants.vertexAddress = draw.vertexAddress;
                     constants.sceneAddress = meshFrame.sceneAddress;
-                    constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
+                    constants.drawIndex = draw.recordIndex;
                     constants.viewFlags = cascade; // the shadow vertex shader picks its matrix with it
                     vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    if (draw.indexBuffer != boundIndex) {
+                        vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        boundIndex = draw.indexBuffer;
+                    }
                     vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
                     ++impl_->drawCalls;
                     ++impl_->shadowDrawCalls;
@@ -2322,17 +2336,20 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 STOK_ASSERT(tile.x < tilesPerRow && tile.y < tilesPerRow, "atlas tile {} is outside the atlas", tileIndex);
                 vkCmdSetViewport(commands, 0, 1, &viewport);
                 vkCmdSetScissor(commands, 0, 1, &scissor);
-                uint32_t casterIndex = 0;
+                VkBuffer boundIndex = VK_NULL_HANDLE;
                 for (const PreparedDraw &draw : impl_->shadowCasters) {
                     MeshPushConstants constants{};
                     constants.drawAddress = meshFrame.drawAddress;
                     constants.materialAddress = meshFrame.materialAddress;
                     constants.vertexAddress = draw.vertexAddress;
                     constants.sceneAddress = meshFrame.sceneAddress;
-                    constants.drawIndex = impl_->shadowDrawBase + casterIndex++;
+                    constants.drawIndex = draw.recordIndex;
                     constants.viewFlags = 0x100u | tileIndex; // the shadow vertex shader takes the atlas matrix of this tile
                     vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    if (draw.indexBuffer != boundIndex) {
+                        vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        boundIndex = draw.indexBuffer;
+                    }
                     vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
                     ++impl_->drawCalls;
                     ++impl_->atlasDrawCalls;
@@ -2365,8 +2382,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
         VkPipeline bound = VK_NULL_HANDLE;
         uint32_t drawIndex = 0;
+        VkBuffer boundIndex = VK_NULL_HANDLE;
         for (const PreparedDraw &draw : impl_->prepared) {
-            const uint32_t index = drawIndex++;
+            ++drawIndex;
             if (draw.depthPipeline == VK_NULL_HANDLE) {
                 continue;
             }
@@ -2380,9 +2398,13 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             constants.drawAddress = meshFrame.drawAddress;
             constants.materialAddress = meshFrame.materialAddress;
             constants.vertexAddress = draw.vertexAddress;
-            constants.drawIndex = index;
+            constants.sceneAddress = meshFrame.sceneAddress;
+            constants.drawIndex = draw.recordIndex;
             vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-            vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+            if (draw.indexBuffer != boundIndex) {
+                vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                boundIndex = draw.indexBuffer;
+            }
             vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
             ++impl_->drawCalls;
             ++impl_->prepassDraws;
@@ -2464,6 +2486,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 VkViewport viewModelViewport = viewport;
                 viewModelViewport.minDepth = 1.0f - impl_->viewModelDepthRange;
                 viewModelViewport.maxDepth = 1.0f;
+                VkBuffer boundIndex = VK_NULL_HANDLE;
                 for (const PreparedDraw &draw : impl_->prepared) {
                     const bool viewModelDraw = drawIndex >= impl_->viewModelBase;
                     const VkViewport &drawViewport = viewModelDraw ? viewModelViewport : viewport;
@@ -2484,12 +2507,16 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.sceneAddress = frameData.sceneAddress;
                     constants.lightAddress = frameData.sceneAddress + sizeof(SceneGpu);
                     constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
-                    constants.drawIndex = drawIndex++;
+                    constants.drawIndex = draw.recordIndex;
+                    ++drawIndex;
                     constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
                                           (view.debugView == DebugView::Wireframe ? 4u : 0u) | (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
                                           (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
                     vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
-                    vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                    if (draw.indexBuffer != boundIndex) {
+                        vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                        boundIndex = draw.indexBuffer;
+                    }
                     vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
                     ++impl_->drawCalls;
                     impl_->trianglesDrawn += draw.indexCount / 3;
@@ -2785,16 +2812,8 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
     GpuDevice &device = *impl_->device;
     const uint64_t vertexBytes = data.vertices.size() * sizeof(MeshVertex);
     const uint64_t indexBytes = data.indices.size() * sizeof(uint32_t);
-    GpuBufferDesc vertexDesc;
-    vertexDesc.size = vertexBytes;
-    vertexDesc.usage = GpuBufferUsage::DeviceAddress | GpuBufferUsage::TransferDst;
-    vertexDesc.tag = GpuMemoryTag::Geometry;
-    vertexDesc.name = "mesh." + name + ".vertices";
-    GpuBufferDesc indexDesc;
-    indexDesc.size = indexBytes;
-    indexDesc.usage = GpuBufferUsage::Index | GpuBufferUsage::TransferDst;
-    indexDesc.tag = GpuMemoryTag::Geometry;
-    indexDesc.name = "mesh." + name + ".indices";
+    // one block of the mesh arena: the vertices, then the indices (both start 16-byte aligned: 48 bytes per vertex)
+    const uint64_t indexOffset = (vertexBytes + GeometryArena::ALIGNMENT - 1) & ~(GeometryArena::ALIGNMENT - 1);
 
     MeshEntry entry;
     entry.name = name;
@@ -2802,12 +2821,9 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
     entry.vertexCount = static_cast<uint32_t>(data.vertices.size());
     entry.skinJoints = skinJoints;
     std::string message;
-    entry.vertices = device.createBuffer(vertexDesc, &message);
-    if (!entry.vertices.isNull()) {
-        entry.indices = device.createBuffer(indexDesc, &message);
-    }
+    bool geometryOk = impl_->arena.allocate(indexOffset + indexBytes, &entry.geometry, &message);
     bool skinOk = true;
-    if (!data.skin.empty() && !entry.indices.isNull()) {
+    if (geometryOk && !data.skin.empty()) {
         GpuBufferDesc skinDesc;
         skinDesc.size = data.skin.size() * sizeof(MeshSkinVertex);
         skinDesc.usage = GpuBufferUsage::DeviceAddress | GpuBufferUsage::TransferDst;
@@ -2816,15 +2832,15 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
         entry.skin = device.createBuffer(skinDesc, &message);
         skinOk = !entry.skin.isNull() && device.uploadToBuffer(entry.skin, 0, data.skin.data(), skinDesc.size, &message);
     }
-    if (entry.indices.isNull() || !skinOk || !device.uploadToBuffer(entry.vertices, 0, data.vertices.data(), vertexBytes, &message) ||
-        !device.uploadToBuffer(entry.indices, 0, data.indices.data(), indexBytes, &message)) {
-        device.destroyBuffer(entry.vertices); // nothing has been drawn with them
-        device.destroyBuffer(entry.indices);
+    if (!geometryOk || !skinOk || !impl_->arena.upload(entry.geometry, 0, data.vertices.data(), vertexBytes, &message) ||
+        !impl_->arena.upload(entry.geometry, indexOffset, data.indices.data(), indexBytes, &message)) {
+        impl_->arena.release(entry.geometry); // nothing has been drawn with it
         device.destroyBuffer(entry.skin);
         fail(error, std::format("cannot create mesh '{}': {}", name, message));
         return {};
     }
-    entry.vertexAddress = device.bufferAddress(entry.vertices);
+    entry.indexBase = static_cast<uint32_t>((entry.geometry.offset + indexOffset) / sizeof(uint32_t));
+    entry.vertexAddress = impl_->arena.address(entry.geometry);
     if (!entry.skin.isNull()) {
         entry.skinAddress = device.bufferAddress(entry.skin);
     }
@@ -2839,8 +2855,7 @@ bool Renderer::destroyMesh(MeshHandle mesh) {
     if (entry == nullptr) {
         return false;
     }
-    impl_->device->retireBuffer(entry->vertices); // frames in flight may still draw it
-    impl_->device->retireBuffer(entry->indices);
+    impl_->arena.release(entry->geometry); // reusable once the frames in flight that may still draw it are finished
     impl_->device->retireBuffer(entry->skin); // (a null handle is harmless)
     return impl_->meshes.destroy(mesh);
 }
@@ -2983,6 +2998,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     STOK_PROFILE_ZONE("prepare draws");
     prepared.clear();
     drawsOpaque = drawsBlend = 0;
+    instancesTotal = instancesUpdated = instancesUploadedBytes = 0;
     viewModelBase = 0;
     viewModelDraws = 0;
     viewModelDepthRange = std::clamp(view.list.viewModel.depthRange, 0.0001f, 0.5f);
@@ -2996,6 +3012,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     GpuDevice::Impl &gpu = gpuInternal(*device);
     FrameData &frame = frameData[gpu.currentSlot];
     skinning.begin(gpu.currentSlot);
+    arena.collect();
     if (frame.overdrawPending) { // the frame that used this slot is finished (beginFrame waited for it)
         {
             std::lock_guard lock(gpu.resourceMutex);
@@ -3083,6 +3100,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     struct CasterSource {
         const MeshDraw *draw;
         uint32_t material;
+        uint32_t slot; // the draw's position in the render list (its instance slot with render.gpu_scene)
     };
     std::vector<CasterSource> casterSources;
     if (!unlitDebugView(view.debugView) && view.shadow.enabled && shadowPipeline != VK_NULL_HANDLE) {
@@ -3158,20 +3176,88 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             PreparedDraw entry;
             entry.mesh = mesh;
             entry.indexCount = drawCount;
-            entry.firstIndex = draw.firstIndex;
+            entry.firstIndex = draw.firstIndex + mesh->indexBase;
             entry.vertexOffset = draw.vertexOffset;
             entry.vertexAddress = mesh->vertexAddress;
             entry.skinFirstVertex = skinFor(draw, mesh);
-            {
-                std::lock_guard lock(gpu.resourceMutex);
-                entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
-            }
+            entry.indexBuffer = arena.buffer(mesh->geometry);
+            entry.recordIndex = static_cast<uint32_t>(&draw - view.list.draws.data());
             shadowCasters.push_back(entry);
-            casterSources.push_back({&draw, materialIndex});
+            casterSources.push_back({&draw, materialIndex, entry.recordIndex});
         }
     }
-    ensure(frame.drawBuffer, frame.drawCapacity, (wanted + shadowCasters.size()) * sizeof(DrawGpu), 64 * sizeof(DrawGpu), &frame.drawAddress, "draws");
+    // Task 10.2: the record of one instance; nothing in it depends on the camera
+    const auto makeRecord = [](const MeshDraw &draw, uint32_t material, bool viewModel) {
+        DrawGpu record{};
+        std::memcpy(record.model, draw.model, sizeof(record.model));
+        std::memcpy(record.previousModel, draw.previousModel, sizeof(record.previousModel));
+        const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
+        for (int column = 0; column < 3; ++column) {
+            std::memcpy(record.normalMatrix + column * 4, &normalMatrix[column][0], 3 * sizeof(float));
+        }
+        record.material = material;
+        record.flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
+        record.pickId = draw.pickId;
+        return record;
+    };
+    // render.gpu_scene: the draw buffer is a persistent instance table (record i = view.list.draws[i], whatever the draw order of the passes)
+    // and only the records that differ from this frame slot's copy are written; off: every frame rebuilds it in draw order.
+    const bool gpuScene = view.gpuScene;
+    const size_t instanceCount = view.list.draws.size();
+    const bool bufferIsNew = ensure(frame.drawBuffer, frame.drawCapacity, (gpuScene ? instanceCount : wanted + shadowCasters.size()) * sizeof(DrawGpu),
+                                    64 * sizeof(DrawGpu), &frame.drawAddress, "draws");
     auto *records = static_cast<DrawGpu *>(device->mappedData(frame.drawBuffer));
+    if (!gpuScene || bufferIsNew) {
+        frame.instanceMirror.clear();
+        frame.instanceValid.clear();
+    }
+    if (gpuScene) {
+        STOK_PROFILE_ZONE("update instances");
+        frame.instanceMirror.resize(instanceCount);
+        frame.instanceValid.resize(instanceCount, 0);
+        VmaAllocation allocation = nullptr;
+        {
+            std::lock_guard lock(gpu.resourceMutex);
+            allocation = gpu.buffers.get(frame.drawBuffer)->allocation;
+        }
+        constexpr size_t NO_RUN = ~static_cast<size_t>(0);
+        size_t runStart = NO_RUN;
+        const auto endRun = [&](size_t end) {
+            if (runStart != NO_RUN) {
+                std::lock_guard lock(gpu.resourceMutex);
+                vmaFlushAllocation(gpu.allocator, allocation, runStart * sizeof(DrawGpu), (end - runStart) * sizeof(DrawGpu));
+                runStart = NO_RUN;
+            }
+        };
+        for (size_t i = 0; i < instanceCount; ++i) {
+            const MeshDraw &draw = view.list.draws[i];
+            uint32_t materialIndex = 0;
+            if (!draw.material.isNull()) {
+                if (const MaterialEntry *material = materials.get(draw.material)) {
+                    materialIndex = material->index; // a destroyed handle fails the verify of the passes below when the draw is used
+                }
+            }
+            const bool viewModel = isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0;
+            const uint32_t flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
+            DrawGpu &mirror = frame.instanceMirror[i];
+            if (frame.instanceValid[i] != 0 && mirror.material == materialIndex && mirror.flags == flags && mirror.pickId == draw.pickId &&
+                std::memcmp(mirror.model, draw.model, sizeof(mirror.model)) == 0 &&
+                std::memcmp(mirror.previousModel, draw.previousModel, sizeof(mirror.previousModel)) == 0) {
+                endRun(i);
+                continue;
+            }
+            mirror = makeRecord(draw, materialIndex, viewModel);
+            frame.instanceValid[i] = 1;
+            records[i] = mirror;
+            if (runStart == NO_RUN) {
+                runStart = i;
+            }
+            ++instancesUpdated;
+        }
+        endRun(instanceCount);
+        instancesTotal = static_cast<int64_t>(instanceCount);
+        instancesUploadedBytes = instancesUpdated * static_cast<int64_t>(sizeof(DrawGpu));
+    }
 
     // Task 5.2: the lit view sorts the draws (opaque and masked by pipeline, then front to back; blend after them, back to front); the unlit
     // views keep the order they were given (the old goldens). The draw buffer is filled in the sorted order below.
@@ -3184,6 +3270,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         bool blend;
         bool doubleSided;
         float distanceSquared; // from the camera to the origin of the draw
+        uint32_t slot;         // the draw's position in the render list
     };
     std::vector<Candidate> candidates;
     std::vector<Candidate> viewModelCandidates;
@@ -3208,21 +3295,18 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         PreparedDraw entry;
         entry.mesh = mesh;
         entry.indexCount = drawCount;
-        entry.firstIndex = draw.firstIndex;
+        entry.firstIndex = draw.firstIndex + mesh->indexBase;
         entry.vertexOffset = draw.vertexOffset;
         entry.vertexAddress = mesh->vertexAddress;
         entry.skinFirstVertex = skinFor(draw, mesh);
-        {
-            std::lock_guard lock(gpu.resourceMutex);
-            entry.indexBuffer = gpu.buffers.get(mesh->indices)->buffer;
-        }
+        entry.indexBuffer = arena.buffer(mesh->geometry);
         const uint32_t materialFlags = materialRecords[materialIndex].info[0];
         const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
                                  draw.model[14] - view.list.camera.position[2]};
         (viewModelDraw ? viewModelCandidates : candidates)
             .push_back({&draw, entry, materialIndex, lit && (overdrawView || (materialFlags & MATERIAL_FLAG_BLEND) != 0),
                         (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0,
-                        offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]});
+                        offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2], static_cast<uint32_t>(&draw - view.list.draws.data())});
     }
     const auto sortCandidates = [](std::vector<Candidate> &list) {
         std::stable_sort(list.begin(), list.end(), [](const Candidate &a, const Candidate &b) {
@@ -3262,23 +3346,12 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         } else {
             (candidate.blend ? drawsBlend : drawsOpaque) += 1;
         }
+        entry.recordIndex = gpuScene ? candidate.slot : static_cast<uint32_t>(prepared.size());
         prepared.push_back(entry);
-
-        const MeshDraw &draw = *candidate.draw;
-        DrawGpu record{};
-        multiply(viewModel ? view.list.viewModel.viewProjection : view.list.camera.viewProjection, draw.model, record.mvp);
-        multiply(viewModel ? view.list.viewModel.previousViewProjection : view.list.camera.previousViewProjection, draw.previousModel,
-                 record.previousMvp);
-        std::memcpy(record.model, draw.model, sizeof(record.model));
-        std::memcpy(record.previousModel, draw.previousModel, sizeof(record.previousModel));
-        const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
-        for (int column = 0; column < 3; ++column) {
-            std::memcpy(record.normalMatrix + column * 4, &normalMatrix[column][0], 3 * sizeof(float));
+        if (!gpuScene) {
+            records[entry.recordIndex] = makeRecord(*candidate.draw, candidate.material, viewModel);
+            ++instancesUpdated;
         }
-        record.material = candidate.material;
-        record.flags = draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u;
-        record.pickId = draw.pickId;
-        records[prepared.size() - 1] = record;
     };
     for (const Candidate &candidate : candidates) {
         appendCandidate(candidate, false);
@@ -3288,14 +3361,20 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         appendCandidate(candidate, true);
     }
     shadowDrawBase = static_cast<uint32_t>(prepared.size());
-    for (size_t i = 0; i < casterSources.size(); ++i) {
-        const MeshDraw &draw = *casterSources[i].draw;
-        DrawGpu record{};
-        std::memcpy(record.model, draw.model, sizeof(record.model));
-        record.material = casterSources[i].material;
-        records[shadowDrawBase + i] = record;
+    if (!gpuScene) { // the casters follow the colour draws; with render.gpu_scene they use the records of the instances
+        for (size_t i = 0; i < casterSources.size(); ++i) {
+            const MeshDraw &draw = *casterSources[i].draw;
+            DrawGpu record{};
+            std::memcpy(record.model, draw.model, sizeof(record.model));
+            record.material = casterSources[i].material;
+            shadowCasters[i].recordIndex = shadowDrawBase + static_cast<uint32_t>(i);
+            records[shadowCasters[i].recordIndex] = record;
+            ++instancesUpdated;
+        }
+        flush(frame.drawBuffer, (prepared.size() + casterSources.size()) * sizeof(DrawGpu));
+        instancesTotal = instancesUpdated;
+        instancesUploadedBytes = instancesUpdated * static_cast<int64_t>(sizeof(DrawGpu));
     }
-    flush(frame.drawBuffer, (prepared.size() + casterSources.size()) * sizeof(DrawGpu));
 
     if (const uint64_t skinnedBase = skinning.finish(gpu.currentSlot); skinnedBase != 0) {
         for (std::vector<PreparedDraw> *list : {&prepared, &shadowCasters}) {
@@ -3307,6 +3386,18 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
     }
 
+    // Task 10.2: the vertex stage multiplies the model with the camera's viewProjection, so every view (lit or not) has a scene record
+    const auto writeViewMatrices = [&](SceneGpu *scene) {
+        std::copy(view.list.camera.viewProjection, view.list.camera.viewProjection + 16, scene->viewProjection);
+        std::copy(view.list.viewModel.viewProjection, view.list.viewModel.viewProjection + 16, scene->viewModelViewProjection);
+    };
+    if (!lit) {
+        ensure(frame.sceneBuffer, frame.sceneCapacity, sizeof(SceneGpu), sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
+        auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
+        *scene = {};
+        writeViewMatrices(scene);
+        flush(frame.sceneBuffer, sizeof(SceneGpu));
+    }
     if (lit) {
         litThisFrame = true;
         STOK_PROFILE_ZONE("upload lights");
@@ -3318,6 +3409,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         ensure(frame.sceneBuffer, frame.sceneCapacity, bytes, sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
         auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
         *scene = {};
+        writeViewMatrices(scene);
         std::copy(view.list.camera.position, view.list.camera.position + 3, scene->cameraExposure);
         scene->cameraExposure[3] = view.exposure;
         std::copy(view.list.ambient, view.list.ambient + 3, scene->ambient);
@@ -3718,6 +3810,13 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.skin.joints", impl_->skinning.joints());
     stats.setCounter("render.skin.bytes", static_cast<int64_t>(impl_->skinning.bytes()));
     stats.setCounter("render.sceneBufferBytes", sceneBytes);
+    stats.setCounter("render.meshArena.chunks", impl_->arena.chunks());
+    stats.setCounter("render.meshArena.bytes", impl_->arena.bytes());
+    stats.setCounter("render.meshArena.usedBytes", impl_->arena.usedBytes());
+    stats.setCounter("render.meshArena.blocks", impl_->arena.blocks());
+    stats.setCounter("render.instances.total", impl_->instancesTotal);
+    stats.setCounter("render.instances.updated", impl_->instancesUpdated);
+    stats.setCounter("render.instances.uploadedBytes", impl_->instancesUploadedBytes);
     stats.setCounter("render.lights.shaded", impl_->lightsShaded);
     stats.setCounter("render.lights.dropped", impl_->lightsDropped);
     stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
@@ -3992,6 +4091,7 @@ void registerRenderCVars(CVarRegistry &registry) {
                          });
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
+    registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
     auto ranged = [&](const char *name, double defaultValue, double low, double high, const char *description) {
         registry.add<double>(name, defaultValue, description, CVAR_NONE, [low, high, name](const CVarValue &value) -> std::string {

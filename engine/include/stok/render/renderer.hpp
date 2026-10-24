@@ -327,6 +327,9 @@ struct RenderView {
     // Task 5.3: the lit view first draws the opaque and alpha-masked meshes depth-only (pass `depth_prepass`), then shades only the visible
     // fragment of each pixel (depth test EQUAL, no depth write). The image is identical either way; with it off the lit pass draws as before.
     bool depthPrepass = true;
+    // Task 10.2: the instance table of the mesh draws lives in the GPU buffer between frames and only changed records are written (stats
+    // render.instances.*). Off: the table is rebuilt every frame in draw order. The image is identical.
+    bool gpuScene = true;
     // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame
     // slot is reused). Costs an atomic per fragment, so it is off by default.
     bool countOverdraw = false;

@@ -122,7 +122,7 @@ TEST_CASE("Mesh: the indexed cube is drawn from a buffer address with the right 
     CHECK(channel(83, 62, 1) + channel(83, 62, 2) == 0);
     CHECK(scene.device->uploadStats().uploads == 2 + FALLBACK_UPLOADS); // vertices and indices
     CHECK(scene.device->uploadStats().bytes == 24 * 48 + 36 * 4 + FALLBACK_BYTES);
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Geometry)] == 2);
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Geometry)] == 1); // one arena chunk holds the vertices and the indices
     CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::Staging)] == 0); // staging is gone after the copy
     CHECK(scene.renderer->framesRendered() == 1);
 }
