@@ -42,6 +42,8 @@ namespace stok {
 // A mesh in video memory: vertices are pulled by address, indices come from a real index buffer.
 struct MeshEntry {
     GeometryArena::Allocation geometry; // Task 10.2: the vertices, then the indices, in one block of the mesh arena
+    float boundsMin[3] = {0, 0, 0};     // Task 10.3: the box around all vertices, object space
+    float boundsMax[3] = {0, 0, 0};
     uint32_t indexBase = 0;             // the first index, counted in indices from the start of the arena chunk (added to every draw's firstIndex)
     uint64_t vertexAddress = 0;
     uint32_t indexCount = 0;
@@ -229,6 +231,8 @@ struct Renderer::Impl {
     int64_t lightsDropped = 0;  // lights over MAX_SHADED_LIGHTS
     int64_t drawsOpaque = 0;    // the last frame's mesh draws by kind
     int64_t drawsBlend = 0;
+    int64_t drawsVisible = 0;   // Task 10.3: the last frame's colour-pass draws recorded / skipped by frustum culling
+    int64_t drawsCulled = 0;
     int64_t instancesTotal = 0;         // Task 10.2: the last frame's records in the draw buffer
     int64_t instancesUpdated = 0;       // ... of which were written (all of them with render.gpu_scene off)
     int64_t instancesUploadedBytes = 0; // ... and the bytes of those
@@ -2840,6 +2844,15 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
         return {};
     }
     entry.indexBase = static_cast<uint32_t>((entry.geometry.offset + indexOffset) / sizeof(uint32_t));
+    for (int axis = 0; axis < 3; ++axis) {
+        entry.boundsMin[axis] = entry.boundsMax[axis] = data.vertices[0].position[axis];
+    }
+    for (const MeshVertex &vertex : data.vertices) {
+        for (int axis = 0; axis < 3; ++axis) {
+            entry.boundsMin[axis] = std::min(entry.boundsMin[axis], vertex.position[axis]);
+            entry.boundsMax[axis] = std::max(entry.boundsMax[axis], vertex.position[axis]);
+        }
+    }
     entry.vertexAddress = impl_->arena.address(entry.geometry);
     if (!entry.skin.isNull()) {
         entry.skinAddress = device.bufferAddress(entry.skin);
@@ -3275,6 +3288,51 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     std::vector<Candidate> candidates;
     std::vector<Candidate> viewModelCandidates;
     candidates.reserve(wanted);
+    // Task 10.3: the camera frustum as six planes (a, b, c, d: inside when a x + b y + c z + d >= 0), from the rows of the view-projection
+    // (reversed-Z, depth 0..1: inside is -w <= x <= w, -w <= y <= w, 0 <= z <= w). Not normalised; a plane without a normal (an infinite far
+    // plane) keeps everything.
+    float frustum[6][4];
+    {
+        const float *m = view.list.camera.viewProjection; // column-major: row r is m[r], m[4 + r], m[8 + r], m[12 + r]
+        const auto row = [&](int r, int c) { return m[c * 4 + r]; };
+        for (int c = 0; c < 4; ++c) {
+            frustum[0][c] = row(3, c) + row(0, c);
+            frustum[1][c] = row(3, c) - row(0, c);
+            frustum[2][c] = row(3, c) + row(1, c);
+            frustum[3][c] = row(3, c) - row(1, c);
+            frustum[4][c] = row(2, c);
+            frustum[5][c] = row(3, c) - row(2, c);
+        }
+    }
+    const auto outsideFrustum = [&](const MeshDraw &draw, const MeshEntry &mesh) {
+        const float *model = draw.model;
+        float center[3];
+        float axes[3][3]; // the half extents of the box, rotated and scaled by the matrix
+        for (int i = 0; i < 3; ++i) {
+            const float e = 0.5f * (mesh.boundsMax[i] - mesh.boundsMin[i]);
+            for (int k = 0; k < 3; ++k) {
+                axes[i][k] = model[i * 4 + k] * e;
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            center[k] = model[12 + k];
+            for (int i = 0; i < 3; ++i) {
+                center[k] += model[i * 4 + k] * 0.5f * (mesh.boundsMin[i] + mesh.boundsMax[i]);
+            }
+        }
+        for (const float *plane : frustum) {
+            const float distance = plane[0] * center[0] + plane[1] * center[1] + plane[2] * center[2] + plane[3];
+            float reach = 0.0f;
+            for (int i = 0; i < 3; ++i) {
+                reach += std::fabs(plane[0] * axes[i][0] + plane[1] * axes[i][1] + plane[2] * axes[i][2]);
+            }
+            if (distance + reach < -1e-4f) {
+                return true;
+            }
+        }
+        return false;
+    };
+    drawsVisible = drawsCulled = 0;
     for (const MeshDraw &draw : view.list.draws) {
         const bool viewModelDraw = isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0;
         if (!viewModelDraw && !inColourPass(draw)) {
@@ -3292,6 +3350,10 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             STOK_VERIFY(material != nullptr, "MeshDraw holds a destroyed material handle");
             materialIndex = material->index;
         }
+        if (view.cull && !viewModelDraw && draw.skinMatrices == nullptr && outsideFrustum(draw, *mesh)) {
+            ++drawsCulled;
+            continue;
+        }
         PreparedDraw entry;
         entry.mesh = mesh;
         entry.indexCount = drawCount;
@@ -3301,6 +3363,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         entry.skinFirstVertex = skinFor(draw, mesh);
         entry.indexBuffer = arena.buffer(mesh->geometry);
         const uint32_t materialFlags = materialRecords[materialIndex].info[0];
+        drawsVisible += viewModelDraw ? 0 : 1;
         const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
                                  draw.model[14] - view.list.camera.position[2]};
         (viewModelDraw ? viewModelCandidates : candidates)
@@ -3814,6 +3877,8 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.meshArena.bytes", impl_->arena.bytes());
     stats.setCounter("render.meshArena.usedBytes", impl_->arena.usedBytes());
     stats.setCounter("render.meshArena.blocks", impl_->arena.blocks());
+    stats.setCounter("render.visible", impl_->drawsVisible);
+    stats.setCounter("render.culled", impl_->drawsCulled);
     stats.setCounter("render.instances.total", impl_->instancesTotal);
     stats.setCounter("render.instances.updated", impl_->instancesUpdated);
     stats.setCounter("render.instances.uploadedBytes", impl_->instancesUploadedBytes);
@@ -4091,6 +4156,7 @@ void registerRenderCVars(CVarRegistry &registry) {
                          });
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
+    registry.add<bool>("render.cull", true, "Skip colour-pass draws outside the camera frustum (Task 10.3; off: record every draw, the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
     auto ranged = [&](const char *name, double defaultValue, double low, double high, const char *description) {

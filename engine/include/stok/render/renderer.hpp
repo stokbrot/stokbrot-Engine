@@ -330,6 +330,10 @@ struct RenderView {
     // Task 10.2: the instance table of the mesh draws lives in the GPU buffer between frames and only changed records are written (stats
     // render.instances.*). Off: the table is rebuilt every frame in draw order. The image is identical.
     bool gpuScene = true;
+    // Task 10.3 (render.cull): colour-pass draws whose bounding box (the mesh's, placed by the draw's matrix) is outside the camera frustum
+    // are not recorded (stats render.visible / render.culled). Skinned and view-model draws are never culled, and neither are shadow casters
+    // (a caster outside the view can shadow into it). Off: every draw is recorded. The image is identical.
+    bool cull = true;
     // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame
     // slot is reused). Costs an atomic per fragment, so it is off by default.
     bool countOverdraw = false;

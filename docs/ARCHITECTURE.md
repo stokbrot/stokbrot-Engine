@@ -704,6 +704,7 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - `Animator`: layers of state machines over parameters (Float/Bool/Trigger), crossfades (a new transition during a fade freezes the blended pose), exit times, events across loop wraps. `update(dt)` rejects dt <= 0 or > 1. Log category `anim`, Tracy zone `Animator::update`, stats `anim.updates/clipSamples/jointsEvaluated/events/transitions`.
 - glTF cooking (7.8b) is described with the model payload above.
 - GPU scene (10.2, decision 081, `render/geometry_arena.*`): cvar `render.gpu_scene` keeps a persistent per-slot instance table (`DrawGpu`, 192 bytes) and writes only changed records; all mesh vertices/indices live in 32 MiB arena chunks (blocks freed after the frames in flight). Stats `render.instances.*`, `render.meshArena.*`.
+- Frustum culling (10.3a, decision 082): `render.cull` skips colour-pass draws whose mesh box is outside the camera frustum (mesh bounds from createMesh); stats `render.visible/.culled`.
 - GPU skinning (7.8c, decision 055, `render/skinning.*`, `shaders/skin.slang`): `MeshData::skin` makes a mesh skinnable; `MeshDraw::skinMatrices` + `skinJointCount` (<= 256) deform it in the graph pass `skin` (compute, before ibl) into a per-frame vertex copy that every later pass pulls from. Draws sharing mesh and palette pointer share the copy. Stats `render.skin.instances/vertices/joints/bytes`; test scene `skinned` with golden `skinned_320x180.png`.
 
 ## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, Task 7.9, decision 056)

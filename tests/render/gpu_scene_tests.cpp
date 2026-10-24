@@ -203,3 +203,45 @@ TEST_CASE("GpuScene: meshes share the arena, a destroyed mesh is reused and an e
         scene.renderer->destroyMesh(mesh); // (already destroyed ones are harmless)
     }
 }
+
+TEST_CASE("GpuScene: frustum culling skips draws outside the view and never changes the image") {
+    CleanRun clean;
+    Scene scene(128, 128);
+    std::string error;
+    TestScene test;
+    REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "spheres", &test, &error), error);
+    std::vector<MeshDraw> draws = test.draws;
+    const size_t visibleCount = draws.size();
+    const float away[4][3] = {{1000, 0, 0}, {-1000, 0, 0}, {0, 1000, 0}, {0, -1000, 0}};
+    for (const auto &offset : away) { // a copy of every draw far to each side of the view: never visible
+        for (size_t i = 0; i < visibleCount; ++i) {
+            MeshDraw far = test.draws[i];
+            for (int axis = 0; axis < 3; ++axis) {
+                far.model[12 + axis] += offset[axis];
+            }
+            draws.push_back(far);
+        }
+    }
+    for (const DebugView debug : {DebugView::None, DebugView::BaseColor}) {
+        std::vector<float> images[2];
+        int64_t culled[2] = {0, 0};
+        int64_t visible[2] = {0, 0};
+        for (int mode = 0; mode < 2; ++mode) {
+            RenderView view = viewOf(test.camera, scene.width, scene.height, draws, test.lights);
+            view.cull = mode == 0;
+            view.debugView = debug;
+            for (int frame = 0; frame < 3; ++frame) {
+                scene.renderer->renderFrame(view, frame == 2);
+            }
+            images[mode] = scene.hdr();
+            const nlohmann::json counters = scene.stats();
+            culled[mode] = counters["render.culled"].get<int64_t>();
+            visible[mode] = counters["render.visible"].get<int64_t>();
+        }
+        CHECK(images[0] == images[1]);
+        CHECK(culled[0] >= static_cast<int64_t>(draws.size() - visibleCount));
+        CHECK(culled[1] == 0);
+        CHECK(visible[0] + culled[0] == static_cast<int64_t>(draws.size()));
+        CHECK(visible[1] == static_cast<int64_t>(draws.size()));
+    }
+}
