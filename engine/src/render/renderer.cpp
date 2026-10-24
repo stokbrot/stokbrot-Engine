@@ -244,6 +244,9 @@ struct Renderer::Impl {
     size_t loadedCacheBytes = 0;
     HandlePool<MeshEntry, MeshTag> meshes{MemoryTag::Render};
     int64_t trianglesDrawn = 0;
+    int64_t lodTriangles = 0;  // Task 10.5: triangles of the colour draws at the chosen levels (before culling)
+    int64_t lodTriangles0 = 0; //   and at level 0
+    int64_t lodReduced = 0;    // draws not at level 0
     uint32_t maxAnisotropy = 16;
     // Textured quads (Task 2.9): set 0 = one sampled image per texture, set 1 = one sampler per SamplerKind
     HandlePool<TextureEntry, TextureTag> textures{MemoryTag::Render};
@@ -3471,6 +3474,63 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
         return false;
     };
+    // Task 10.5: the level of detail of a colour draw. Screen-space error of a level = its object-space error, scaled by the model, over the distance
+    // to the nearest point of the draw's bounding sphere, times the pixels of one unit at distance 1.
+    const float *viewProjectionData = view.list.camera.viewProjection;
+    const float pixelsAtOne = 0.5f * static_cast<float>(height) *
+                              std::sqrt(viewProjectionData[1] * viewProjectionData[1] + viewProjectionData[5] * viewProjectionData[5] +
+                                        viewProjectionData[9] * viewProjectionData[9]);
+    const float lodBudget = std::exp2(view.lodBias);
+    lodTriangles = lodTriangles0 = lodReduced = 0;
+    const auto chooseLod = [&](const MeshDraw &draw, const MeshEntry &mesh, uint32_t *firstIndex, uint32_t *indexCount) {
+        if (draw.lodCount == 0 || draw.skinMatrices != nullptr) {
+            return;
+        }
+        const uint32_t count = std::min(draw.lodCount, MESH_MAX_EXTRA_LODS);
+        uint32_t level = 0;
+        if (view.lodForce >= 0) {
+            level = std::min(static_cast<uint32_t>(view.lodForce), count);
+        } else {
+            const float *model = draw.model;
+            float scale = 0.0f;
+            for (int column = 0; column < 3; ++column) {
+                scale = std::max(scale, std::sqrt(model[column * 4] * model[column * 4] + model[column * 4 + 1] * model[column * 4 + 1] +
+                                                  model[column * 4 + 2] * model[column * 4 + 2]));
+            }
+            float center[3];
+            for (int k = 0; k < 3; ++k) {
+                center[k] = model[12 + k];
+                for (int i = 0; i < 3; ++i) {
+                    center[k] += model[i * 4 + k] * 0.5f * (mesh.boundsMin[i] + mesh.boundsMax[i]);
+                }
+            }
+            float radius = 0.0f;
+            for (int i = 0; i < 3; ++i) {
+                const float half = 0.5f * (mesh.boundsMax[i] - mesh.boundsMin[i]);
+                radius += half * half;
+            }
+            radius = std::sqrt(radius) * scale;
+            const float offset[3] = {center[0] - view.list.camera.position[0], center[1] - view.list.camera.position[1],
+                                     center[2] - view.list.camera.position[2]};
+            const float distance = std::max(std::sqrt(offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]) - radius, 1e-3f);
+            for (uint32_t candidate = 1; candidate <= count; ++candidate) {
+                if (draw.lods[candidate - 1].error * scale * pixelsAtOne / distance <= lodBudget) {
+                    level = candidate;
+                } else {
+                    break;
+                }
+            }
+        }
+        if (level == 0) {
+            return;
+        }
+        const MeshLod &lod = draw.lods[level - 1];
+        STOK_VERIFY(lod.firstIndex <= mesh.indexCount && lod.indexCount <= mesh.indexCount - lod.firstIndex && lod.indexCount % 3 == 0,
+                    "MeshDraw LOD range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", lod.firstIndex, lod.indexCount,
+                    mesh.name, mesh.indexCount);
+        *firstIndex = lod.firstIndex;
+        *indexCount = lod.indexCount;
+    };
     drawsVisible = drawsCulled = 0;
     for (const MeshDraw &draw : view.list.draws) {
         const bool viewModelDraw = isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0;
@@ -3483,6 +3543,14 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         STOK_VERIFY(draw.firstIndex <= mesh->indexCount && drawCount <= mesh->indexCount - draw.firstIndex && drawCount % 3 == 0,
                     "MeshDraw index range {}+{} is outside the mesh '{}' ({} indices) or not whole triangles", draw.firstIndex, drawCount,
                     mesh->name, mesh->indexCount);
+        uint32_t useFirst = draw.firstIndex;
+        uint32_t useCount = drawCount;
+        if (!viewModelDraw) {
+            chooseLod(draw, *mesh, &useFirst, &useCount);
+            lodTriangles0 += drawCount / 3;
+            lodTriangles += useCount / 3;
+            lodReduced += useCount != drawCount ? 1 : 0;
+        }
         uint32_t materialIndex = 0;
         if (!draw.material.isNull()) {
             const MaterialEntry *material = materials.get(draw.material);
@@ -3507,8 +3575,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                     source.boundsExtent[axis] = 0.5f * (mesh->boundsMax[axis] - mesh->boundsMin[axis]);
                 }
                 source.vertices = mesh->vertexAddress;
-                source.indexCount = drawCount;
-                source.firstIndex = draw.firstIndex + mesh->indexBase;
+                source.indexCount = useCount;
+                source.firstIndex = useFirst + mesh->indexBase;
                 source.vertexOffset = draw.vertexOffset;
                 source.bucket = bucket;
                 culling.set(static_cast<uint32_t>(&draw - view.list.draws.data()), source);
@@ -3526,8 +3594,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
         PreparedDraw entry;
         entry.mesh = mesh;
-        entry.indexCount = drawCount;
-        entry.firstIndex = draw.firstIndex + mesh->indexBase;
+        entry.indexCount = useCount;
+        entry.firstIndex = useFirst + mesh->indexBase;
         entry.vertexOffset = draw.vertexOffset;
         entry.vertexAddress = mesh->vertexAddress;
         entry.skinFirstVertex = skinFor(draw, mesh);
@@ -4080,6 +4148,9 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.gpuCull.visible", impl_->culling.created() ? impl_->culling.lastVisible() : 0); // drawn by the last finished frame of this slot
     stats.setCounter("render.gpuCull.buckets", static_cast<int64_t>(impl_->buckets.size()));
     stats.setCounter("render.gpuCull.bytes", static_cast<int64_t>(impl_->culling.bytes()));
+    stats.setCounter("render.lod.triangles", impl_->lodTriangles);
+    stats.setCounter("render.lod.triangles0", impl_->lodTriangles0);
+    stats.setCounter("render.lod.reduced", impl_->lodReduced);
     stats.setCounter("render.occlusion", impl_->occlusionThisFrame ? 1 : 0);
     stats.setCounter("render.occlusion.occluded", impl_->culling.created() ? impl_->culling.lastOccluded() : 0); // hidden by the pyramid in the last finished frame of this slot
     stats.setCounter("render.occlusion.pyramidBytes", static_cast<int64_t>(impl_->hiz.bytes()));
@@ -4363,6 +4434,8 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_cull", true, "Cull the opaque and masked static draws on the GPU and draw them from indirect lists (Task 10.3b; off: the CPU path, the image is identical; read when the player starts)");
     registry.add<bool>("render.occlusion", true, "Hi-Z occlusion culling on top of the GPU culling: the instances hidden behind what was drawn are skipped (Task 10.4; off: the frustum test alone, the image is identical; read when the player starts)");
+    registry.add<double>("render.lod_bias", 0.0, "Level of detail bias: a draw may use a coarser level while its screen-space error stays within one pixel times 2^bias (+1 = twice the error; Task 10.5; read when the player starts)");
+    registry.add<int64_t>("render.lod_force", -1, "Level of detail: -1 = chosen by screen-space error, N = every draw with levels uses level N (0 = never coarser; Task 10.5; read when the player starts)");
     registry.add<bool>("render.cull", true, "Skip colour-pass draws outside the camera frustum (Task 10.3; off: record every draw, the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

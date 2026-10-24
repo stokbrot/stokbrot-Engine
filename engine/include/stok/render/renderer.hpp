@@ -139,6 +139,15 @@ using MaterialHandle = Handle<MaterialTag>; // null/stale handles are harmless: 
 
 // One draw of (a range of) a mesh (Task 3.3b). A cooked model is one mesh with a draw per submesh and instance. What the surface looks
 // like comes from `material` (Task 5.1); until the lighting of Task 5.2 the colour is baseColor * the base colour texture.
+// Task 10.5: one coarser version of a draw's triangles (simplified by the cooker): another index range of the same mesh and vertex offset, and
+// how far, in object space, it can move a surface from level 0 (the cooker's relative error times the submesh extent).
+struct MeshLod {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    float error = 0.0f;
+};
+inline constexpr uint32_t MESH_MAX_EXTRA_LODS = 3;
+
 struct MeshDraw {
     MeshHandle mesh;
     float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; // column-major, object -> world
@@ -146,6 +155,10 @@ struct MeshDraw {
     uint32_t firstIndex = 0; // the range drawn: indexCount 0 = from firstIndex to the end
     uint32_t indexCount = 0;
     int32_t vertexOffset = 0; // added to every index (a submesh of a shared vertex array)
+    // Task 10.5: coarser versions of firstIndex/indexCount (that range is level 0), finest first, error growing. The colour pass (not the shadows)
+    // picks the one whose screen-space error is within the view's budget (RenderView::lodBias, lodForce). Skinned and view-model draws stay at level 0.
+    uint32_t lodCount = 0; // used entries of `lods`
+    MeshLod lods[MESH_MAX_EXTRA_LODS];
     // Test aid: multiplies the colour by one that depends on the face normal (+X red, -X cyan, +Y green, -Y magenta, +Z blue,
     // -Z yellow, from the object-space normal), so the flat-coloured test cube needs no vertex colours.
     bool axisColors = false;
@@ -342,6 +355,10 @@ struct RenderView {
     // drawn in a first pre-pass, a depth pyramid is built from it, and everything else inside the frustum is tested against the pyramid before a
     // second pre-pass draws what survives (stats render.occlusion.*). Off: the frustum test alone. The image is identical.
     bool occlusion = true;
+    // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
+    // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
+    float lodBias = 0.0f;
+    int lodForce = -1;
     // Task 10.3b: keep which instances (positions in RenderList::draws) were drawn, for Renderer::readLastVisible (tests; costs a copy per frame).
     bool captureVisible = false;
     // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame

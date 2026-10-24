@@ -113,6 +113,13 @@ bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &
             std::memcpy(draw.model, instance.world, sizeof(draw.model));
             draw.firstIndex = lod.firstIndex;
             draw.indexCount = lod.indexCount;
+            // Task 10.5: the coarser levels; the cooker's error is relative to the submesh's largest extent
+            const float extent = std::max({submesh.bounds.max[0] - submesh.bounds.min[0], submesh.bounds.max[1] - submesh.bounds.min[1],
+                                           submesh.bounds.max[2] - submesh.bounds.min[2]});
+            for (uint32_t level = 1; level < model.lodCount && level <= MESH_MAX_EXTRA_LODS; ++level) {
+                const ModelLod &coarse = model.lod(submeshIndex, level);
+                draw.lods[draw.lodCount++] = {coarse.firstIndex, coarse.indexCount, coarse.error * extent};
+            }
             draw.vertexOffset = static_cast<int32_t>(submesh.vertexOffset);
             result.draws.push_back(draw);
             result.drawMaterialSlots.push_back(submesh.materialSlot);

@@ -1,0 +1,12 @@
+{
+  "description": "1600 finely tessellated spheres (3 levels of detail each) from near to far; the fly camera moves forward. Needs no project.",
+  "input_script": "lod_field_input.json",
+  "frames": 420,
+  "warmup": 60,
+  "fixed_dt": 0.016666666666666666,
+  "cvars": {
+    "render.width": 1920,
+    "render.height": 1080,
+    "render.test_scene": "lod_field"
+  }
+}

@@ -324,3 +324,49 @@ TEST_CASE("GpuScene: occlusion culling hides instances behind walls and never ch
     }
     CHECK_MESSAGE(occluded > 0, "nothing was occluded");
 }
+
+TEST_CASE("GpuScene: level of detail drops triangles with distance, force 0 is the old image and the far image stays close") {
+    CleanRun clean;
+    Scene scene(160, 120);
+    std::string error;
+    TestScene test;
+    REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "lod_field", &test, &error), error);
+    struct Result {
+        std::vector<float> image;
+        int64_t triangles, triangles0, reduced;
+    };
+    const auto render = [&](const Camera &camera, int force, float bias) {
+        RenderView view = viewOf(camera, scene.width, scene.height, test.draws, test.lights);
+        view.lodForce = force;
+        view.lodBias = bias;
+        for (int frame = 0; frame < 3; ++frame) {
+            scene.renderer->renderFrame(view, frame == 2);
+        }
+        const nlohmann::json counters = scene.stats();
+        return Result{scene.hdr(), counters["render.lod.triangles"].get<int64_t>(), counters["render.lod.triangles0"].get<int64_t>(),
+                      counters["render.lod.reduced"].get<int64_t>()};
+    };
+    const Result automatic = render(test.camera, -1, 0.0f);
+    const Result forced = render(test.camera, 0, 0.0f);
+    const Result coarsest = render(test.camera, 2, 0.0f);
+    CHECK(forced.triangles == forced.triangles0);
+    CHECK(forced.reduced == 0);
+    CHECK(automatic.triangles0 == forced.triangles0);
+    CHECK_MESSAGE(automatic.triangles < automatic.triangles0 / 2, "the far spheres should use coarser levels: " << automatic.triangles << " of " << automatic.triangles0);
+    CHECK(automatic.reduced > 0);
+    CHECK(coarsest.triangles <= automatic.triangles);
+    // a smaller bias refines: a low budget keeps the near spheres at a finer level than the far ones
+    const Result mixed = render(test.camera, -1, -6.0f);
+    CHECK(mixed.triangles > automatic.triangles);
+    CHECK(mixed.triangles < mixed.triangles0);
+    CHECK(render(test.camera, -1, -3.0f).triangles >= automatic.triangles);
+    CHECK(render(test.camera, -1, -3.0f).triangles <= mixed.triangles);
+    // the automatic image stays close to level 0 (mean absolute difference over the colour channels, 8-bit scale)
+    REQUIRE(automatic.image.size() == forced.image.size());
+    double sum = 0.0;
+    for (size_t i = 0; i < automatic.image.size(); ++i) {
+        sum += std::fabs(automatic.image[i] - forced.image[i]);
+    }
+    const double mean = sum / static_cast<double>(automatic.image.size());
+    CHECK_MESSAGE(mean < 0.002, "mean absolute difference " << mean);
+}
