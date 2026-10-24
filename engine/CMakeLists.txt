@@ -84,6 +84,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/environment.cpp
     src/render/geometry_arena.cpp
     src/render/gpu_culling.cpp
+    src/render/hiz.cpp
     src/render/post.cpp
     src/render/skinning.cpp
     src/render/hdr_image.cpp

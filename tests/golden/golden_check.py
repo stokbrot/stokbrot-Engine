@@ -156,8 +156,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 30 pipelines (skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 30 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 33 pipelines (Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 33 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 

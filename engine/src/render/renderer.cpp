@@ -7,6 +7,7 @@
 #include "render/post.hpp"
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
+#include "render/hiz.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
@@ -402,6 +403,7 @@ struct Renderer::Impl {
     GeometryArena arena; // Task 10.2: all vertices and indices
     // Task 10.3b: GPU culling. A bucket is one indirect list: the draws of the meshes of one arena chunk (one index buffer) and one cull side.
     GpuCulling culling;
+    Hiz hiz; // Task 10.4: the depth pyramid of the occlusion culling
     struct IndirectBucket {
         VkBuffer indexBuffer = VK_NULL_HANDLE;
         bool doubleSided = false;
@@ -409,6 +411,7 @@ struct Renderer::Impl {
     };
     std::vector<IndirectBucket> buckets;
     bool gpuCullThisFrame = false;
+    bool occlusionThisFrame = false; // the culling runs in two phases around a second depth pre-pass
     bool captureVisibleThisFrame = false;
     std::vector<uint8_t> cpuVisible; // captured frames: 1 per position in RenderList::draws that the CPU path recorded
     uint32_t preparedSlot = 0;       // the frame slot of the last prepareDraws
@@ -726,7 +729,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     depthDesc.width = newWidth;
     depthDesc.height = newHeight;
     depthDesc.format = GpuFormat::Depth32Float;
-    depthDesc.usage = GpuImageUsage::DepthTarget;
+    depthDesc.usage = GpuImageUsage::DepthTarget | GpuImageUsage::Sampled; // the depth pyramid reads it
     depthDesc.tag = GpuMemoryTag::RenderTarget;
     depthDesc.name = "renderer.depth";
     GpuImageHandle newDepth = device->createImage(depthDesc, error);
@@ -832,6 +835,12 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         if (!post.resize(newWidth, newHeight, newHdrView, error)) {
             return false;
         }
+    }
+    if (hiz.created()) { // the pyramid follows the depth buffer
+        if (!hiz.resize(newWidth, newHeight, newDepthView, error)) {
+            return false;
+        }
+        culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
     }
     return true;
 }
@@ -1416,6 +1425,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!culling.create(*device, *vfs, error)) {
         return false;
     }
+    if (!hiz.create(*device, *vfs, error) || !hiz.resize(width, height, depthView, error)) {
+        return false;
+    }
+    culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1509,6 +1522,7 @@ void Renderer::Impl::destroyPipelines() {
     environment.destroy();
     post.destroy();
     skinning.destroy();
+    hiz.destroy();
     culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
@@ -2186,6 +2200,16 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     if (prepass) {
         graph.use(prepassPass, depthRes, RgAccess::DepthTarget, true);
     }
+    // Task 10.4: occlusion culling. The first pre-pass drew what was visible last frame; the pyramid of its depth hides the rest of the frustum's
+    // instances (compute), and the second pre-pass adds what survives
+    const bool occludes = gpuCulls && impl_->occlusionThisFrame && prepass;
+    const RgPass hizPass = occludes ? graph.addPass("hiz", true) : 0;
+    const RgPass occludePass = occludes ? graph.addPass("cull_occlude", true) : 0;
+    const RgPass prepass2Pass = occludes ? graph.addPass("depth_prepass2", true) : 0;
+    if (occludes) {
+        graph.use(hizPass, depthRes, RgAccess::SampledRead);
+        graph.use(prepass2Pass, depthRes, RgAccess::DepthTarget);
+    }
     const RgPass scenePass = graph.addPass("scene", true);
     graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
@@ -2279,14 +2303,34 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         STOK_PROFILE_ZONE("cull pass");
         emit();
         const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
-        impl_->culling.record(commands, frameData.drawAddress, frameData.sceneAddress);
+        impl_->culling.record(commands, frameData.drawAddress, frameData.sceneAddress,
+                              impl_->occlusionThisFrame ? GpuCulling::Phase::Reuse : GpuCulling::Phase::FrustumOnly);
+        device.endPass();
+    };
+
+    const auto recordHiz = [&] {
+        device.beginPass("hiz");
+        STOK_PROFILE_ZONE("hiz pass");
+        emit();
+        impl_->hiz.record(commands);
+        device.endPass();
+    };
+
+    const auto recordOcclude = [&] {
+        device.beginPass("cull_occlude");
+        STOK_PROFILE_ZONE("occlusion cull pass");
+        emit();
+        const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        impl_->culling.record(commands, frameData.drawAddress, frameData.sceneAddress, GpuCulling::Phase::Occlude);
         device.endPass();
     };
 
     // Task 10.3b: draws every bucket with one indirect call (the compute pass wrote the commands and how many of them there are)
-    const auto drawIndirectBuckets = [&](bool depthOnly, const VkViewport &viewport, const VkRect2D &scissor, uint32_t viewFlags) {
+    const auto drawIndirectBuckets = [&](bool depthOnly, const VkViewport &viewport, const VkRect2D &scissor, uint32_t viewFlags, uint32_t firstList,
+                                         uint32_t listCount) {
         STOK_PROFILE_ZONE("indirect draws");
         const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        for (uint32_t list = firstList; list < firstList + listCount; ++list)
         for (uint32_t bucketIndex = 0; bucketIndex < impl_->buckets.size(); ++bucketIndex) {
             const Impl::IndirectBucket &bucket = impl_->buckets[bucketIndex];
             const int doubleSided = bucket.doubleSided ? 1 : 0;
@@ -2307,8 +2351,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             constants.viewFlags = viewFlags | MESH_VIEW_FLAG_INDIRECT;
             vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
             vkCmdBindIndexBuffer(commands, bucket.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexedIndirectCount(commands, impl_->culling.commandBuffer(), impl_->culling.commandOffset(bucketIndex), impl_->culling.counterBuffer(),
-                                          GpuCulling::counterOffset(bucketIndex), bucket.capacity, GpuCulling::COMMAND_BYTES);
+            vkCmdDrawIndexedIndirectCount(commands, impl_->culling.commandBuffer(), impl_->culling.commandOffset(bucketIndex, list), impl_->culling.counterBuffer(),
+                                          GpuCulling::counterOffset(bucketIndex, list), bucket.capacity, GpuCulling::COMMAND_BYTES);
             ++impl_->drawCalls;
         }
     };
@@ -2426,15 +2470,15 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.endPass();
     };
 
-    const auto recordPrepass = [&] {
+    const auto recordPrepass = [&](bool second) {
         // Task 5.3: the opaque and masked meshes, depth only (the vertex stage of the lit pass, so the depths match bit for bit)
-        device.beginPass("depth_prepass");
+        device.beginPass(second ? "depth_prepass2" : "depth_prepass");
         STOK_PROFILE_ZONE("depth prepass");
         emit();
         VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         depthAttachment.imageView = impl_->depthView;
         depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depthAttachment.loadOp = second ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR; // the second one adds to the first's depth
         depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // the lit pass tests against it
         depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -2449,8 +2493,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         VkPipeline bound = VK_NULL_HANDLE;
         uint32_t drawIndex = 0;
         VkBuffer boundIndex = VK_NULL_HANDLE;
-        drawIndirectBuckets(true, viewport, scissor, 0);
-        for (const PreparedDraw &draw : impl_->prepared) {
+        drawIndirectBuckets(true, viewport, scissor, 0, second ? 1 : 0, 1);
+        static const std::vector<PreparedDraw> none;
+        for (const PreparedDraw &draw : second ? none : impl_->prepared) { // the second pass has only indirect draws
             ++drawIndex;
             if (draw.depthPipeline == VK_NULL_HANDLE) {
                 continue;
@@ -2558,7 +2603,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     drawIndirectBuckets(false, viewport, scissor,
                                         (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) | (view.debugView == DebugView::Wireframe ? 4u : 0u) |
                                             (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
-                                            (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u));
+                                            (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u),
+                                        0, impl_->occlusionThisFrame ? 2 : 1);
                 }
                 for (const PreparedDraw &draw : impl_->prepared) {
                     const bool viewModelDraw = drawIndex >= impl_->viewModelBase;
@@ -2800,7 +2846,13 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         } else if (atlasPassRuns && id == atlasPass) {
             recordShadowAtlas();
         } else if (prepass && id == prepassPass) {
-            recordPrepass();
+            recordPrepass(false);
+        } else if (occludes && id == hizPass) {
+            recordHiz();
+        } else if (occludes && id == occludePass) {
+            recordOcclude();
+        } else if (occludes && id == prepass2Pass) {
+            recordPrepass(true);
         } else if (id == scenePass) {
             recordScene();
         } else if (!hasPost && id == blitPass) {
@@ -3102,6 +3154,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                                view.debugView != DebugView::Overdraw;
     buckets.clear();
     gpuCullThisFrame = false;
+    occlusionThisFrame = false;
     gpuCullInstances = 0;
     captureVisibleThisFrame = view.captureVisible;
     preparedSlot = gpu.currentSlot;
@@ -3547,7 +3600,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         for (size_t i = 0; i < buckets.size(); ++i) {
             capacities[i] = buckets[i].capacity;
         }
-        culling.finish(capacities, static_cast<uint32_t>(buckets.size()), view.captureVisible);
+        occlusionThisFrame = view.occlusion && prepassThisFrame && hiz.created() && hiz.levels() != 0;
+        culling.finish(capacities, static_cast<uint32_t>(buckets.size()), view.captureVisible, occlusionThisFrame);
         gpuCullThisFrame = true;
         drawsOpaque += gpuCullInstances; // (drawn if visible)
     }
@@ -4026,6 +4080,9 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.gpuCull.visible", impl_->culling.created() ? impl_->culling.lastVisible() : 0); // drawn by the last finished frame of this slot
     stats.setCounter("render.gpuCull.buckets", static_cast<int64_t>(impl_->buckets.size()));
     stats.setCounter("render.gpuCull.bytes", static_cast<int64_t>(impl_->culling.bytes()));
+    stats.setCounter("render.occlusion", impl_->occlusionThisFrame ? 1 : 0);
+    stats.setCounter("render.occlusion.occluded", impl_->culling.created() ? impl_->culling.lastOccluded() : 0); // hidden by the pyramid in the last finished frame of this slot
+    stats.setCounter("render.occlusion.pyramidBytes", static_cast<int64_t>(impl_->hiz.bytes()));
     stats.setCounter("render.culled", impl_->drawsCulled);
     stats.setCounter("render.instances.total", impl_->instancesTotal);
     stats.setCounter("render.instances.updated", impl_->instancesUpdated);
@@ -4305,6 +4362,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_cull", true, "Cull the opaque and masked static draws on the GPU and draw them from indirect lists (Task 10.3b; off: the CPU path, the image is identical; read when the player starts)");
+    registry.add<bool>("render.occlusion", true, "Hi-Z occlusion culling on top of the GPU culling: the instances hidden behind what was drawn are skipped (Task 10.4; off: the frustum test alone, the image is identical; read when the player starts)");
     registry.add<bool>("render.cull", true, "Skip colour-pass draws outside the camera frustum (Task 10.3; off: record every draw, the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

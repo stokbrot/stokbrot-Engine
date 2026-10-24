@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city"};
     return NAMES;
 }
 
@@ -325,6 +325,56 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.camera.farPlane = 600.0f;
         scene.camera.position = {0.0f, 14.0f, 120.0f};
         scene.camera.target = {0.0f, 0.0f, 0.0f};
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.4f;
+        sun.direction[1] = -0.6f;
+        sun.direction[2] = -0.7f;
+        sun.intensity = 3.0f;
+        scene.lights = {sun};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
+    } else if (name == "occluder_city") { // Task 10.4: 100 x 100 cubes in rows, two long walls in front of most of them; the occlusion benchmark's load
+        const MeshHandle cube = renderer.createMesh(makeColorCube(0.6f), "city_cube", error);
+        const MeshHandle wallMesh = renderer.createMesh(makeColorCube(0.5f), "city_wall", error);
+        if (cube.isNull() || wallMesh.isNull()) {
+            return false;
+        }
+        MaterialDesc cubeDesc;
+        cubeDesc.baseColor[0] = 0.7f;
+        cubeDesc.baseColor[1] = 0.5f;
+        cubeDesc.baseColor[2] = 0.3f;
+        const MaterialHandle cubeMaterial = renderer.createMaterial(cubeDesc, "city_cube_material", error);
+        MaterialDesc wallDesc;
+        wallDesc.baseColor[0] = wallDesc.baseColor[1] = wallDesc.baseColor[2] = 0.5f;
+        wallDesc.roughness = 0.8f;
+        const MaterialHandle wallMaterial = renderer.createMaterial(wallDesc, "city_wall_material", error);
+        if (cubeMaterial.isNull() || wallMaterial.isNull()) {
+            return false;
+        }
+        for (int z = 0; z < 100; ++z) {
+            for (int x = 0; x < 100; ++x) {
+                MeshDraw draw;
+                draw.mesh = cube;
+                draw.material = cubeMaterial;
+                const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(2.0f * static_cast<float>(x) - 99.0f, 0.0f, 2.0f * static_cast<float>(z) - 150.0f));
+                std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+                scene.draws.push_back(draw);
+            }
+        }
+        for (const float wallZ : {30.0f, -40.0f}) { // the cubes behind a wall are hidden from the start camera
+            MeshDraw wall;
+            wall.mesh = wallMesh;
+            wall.material = wallMaterial;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 20.0f, wallZ)), glm::vec3(260.0f, 40.0f, 2.0f));
+            std::memcpy(wall.model, &model[0][0], sizeof(wall.model));
+            scene.draws.push_back(wall);
+        }
+        scene.camera.farPlane = 600.0f;
+        scene.camera.position = {0.0f, 6.0f, 60.0f};
+        scene.camera.target = {0.0f, 6.0f, 0.0f};
         RenderLight sun;
         sun.type = LightType::Directional;
         sun.direction[0] = 0.4f;

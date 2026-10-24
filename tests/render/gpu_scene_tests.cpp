@@ -275,6 +275,7 @@ TEST_CASE("GpuScene: GPU culling draws the same instances and the same image as 
             for (int mode = 0; mode < 2; ++mode) {
                 RenderView view = viewOf(camera, scene.width, scene.height, draws, test.lights);
                 view.gpuCull = mode == 0;
+                view.occlusion = false; // the visible sets are compared with the CPU frustum test
                 view.captureVisible = true;
                 for (int frame = 0; frame < 3; ++frame) {
                     scene.renderer->renderFrame(view, frame == 2);
@@ -291,4 +292,35 @@ TEST_CASE("GpuScene: GPU culling draws the same instances and the same image as 
         }
         CHECK_MESSAGE(gpuInstances > 0, name << ": nothing went through the GPU path");
     }
+}
+
+TEST_CASE("GpuScene: occlusion culling hides instances behind walls and never changes the image along a camera sweep") {
+    CleanRun clean;
+    Scene scene(160, 120);
+    std::string error;
+    TestScene test;
+    REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "occluder_city", &test, &error), error);
+    int64_t occluded = 0;
+    for (int step = 0; step < 10; ++step) {
+        Camera camera = test.camera;
+        camera.position = {6.0f * std::sin(static_cast<float>(step)), 4.0f + static_cast<float>(step % 4), 60.0f - 5.0f * static_cast<float>(step)};
+        const float angle = 0.15f * static_cast<float>(step % 5) - 0.3f;
+        camera.target = camera.position + glm::vec3(std::sin(angle), -0.05f, -std::cos(angle));
+        std::vector<float> images[2];
+        for (int mode = 0; mode < 2; ++mode) {
+            RenderView view = viewOf(camera, scene.width, scene.height, test.draws, test.lights);
+            view.occlusion = mode == 0;
+            for (int frame = 0; frame < 4; ++frame) { // the history of the first phase needs a frame to settle
+                scene.renderer->renderFrame(view, frame == 3);
+            }
+            images[mode] = scene.hdr();
+            if (mode == 0) {
+                const nlohmann::json counters = scene.stats();
+                CHECK(counters["render.occlusion"].get<int64_t>() == 1);
+                occluded += counters["render.occlusion.occluded"].get<int64_t>();
+            }
+        }
+        CHECK_MESSAGE(images[0] == images[1], "step " << step << ": the image changed with render.occlusion");
+    }
+    CHECK_MESSAGE(occluded > 0, "nothing was occluded");
 }

@@ -338,6 +338,10 @@ struct RenderView {
     // compute pass tests every instance and builds indirect draw lists, so the CPU neither tests nor records those draws (stats render.gpuCull.*).
     // Off: the CPU path of Task 10.3a. The image is identical.
     bool gpuCull = true;
+    // Task 10.4 (render.occlusion): Hi-Z occlusion culling on top of the GPU culling (needs it and the depth pre-pass). What was drawn last frame is
+    // drawn in a first pre-pass, a depth pyramid is built from it, and everything else inside the frustum is tested against the pyramid before a
+    // second pre-pass draws what survives (stats render.occlusion.*). Off: the frustum test alone. The image is identical.
+    bool occlusion = true;
     // Task 10.3b: keep which instances (positions in RenderList::draws) were drawn, for Renderer::readLastVisible (tests; costs a copy per frame).
     bool captureVisible = false;
     // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame

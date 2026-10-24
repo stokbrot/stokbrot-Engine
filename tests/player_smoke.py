@@ -536,8 +536,8 @@ with tempfile.TemporaryDirectory() as tmp:
           and g["run"].get("headless") is True, g.get("run"))
     # at report time only the renderer's offscreen target, depth buffer and HDR scene target (render targets) and its two readback buffers are alive and the two 1x1 fallback textures and the shadow map (Tasks 2.4, 2.8, 2.11, 5.1, 5.5)
     check("--headless-vulkan: no leaked GPU resources and a memory entry per tag (Task 2.2)",
-          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 14
-          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 12
+          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 15
+          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 13
           and g["counters"].get("gpu.memory.readback.count") == 2
           and g["counters"].get("gpu.memory.rendertarget.bytes") >= 1280 * 720 * 16
           and g["counters"].get("render.depthBytes") >= 1280 * 720 * 4
