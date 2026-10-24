@@ -138,9 +138,10 @@ void die(stok::World &world, const EnemyData &data, Enemy &enemy, game::EntityId
     enemy.state = Dead;
     game::navStop(world, self);
     world.registry().remove<stok::NavAgent>(static_cast<stok::Entity>(self));
+    world.registry().remove<stok::CharacterController>(static_cast<stok::Entity>(self)); // the body goes: a corpse does not block shots or movement
     game::triggerAnim(world, self, "die");
     game::emit(world, "enemy.died", self);
-    game::after(world, data.corpseSeconds, [&world, self] { game::destroy(world, self); });
+    enemy.timer = data.corpseSeconds; // the corpse stays this long (a timer would outlive a loaded save)
 }
 
 void shoot(const Context &c, Enemy &enemy, game::EntityId self, const glm::vec3 &position) {
@@ -189,6 +190,13 @@ game::EntityId pickCover(const Context &c, game::EntityId self, const glm::vec3 
 void updateEnemy(const Context &c, stok::Entity entity, Enemy &enemy, const Health *health) {
     const game::EntityId self = static_cast<game::EntityId>(entity);
     if (enemy.state == Dead) {
+        enemy.timer -= c.dt;
+        if (enemy.timer <= 0.0f) {
+            game::destroy(c.world, self);
+        }
+        return;
+    }
+    if (enemy.dormant) {
         return;
     }
     if (health && health->current <= 0.0f) {

@@ -73,6 +73,8 @@ struct Weapon {
 // the "flesh" surface; the numbers are in project://data/enemy.json. States: 0 Patrol, 1 Investigate, 2 Chase, 3 Attack, 4 Cover, 5 Dead.
 struct Enemy {
     std::string route;           // Waypoint entities with this route name are walked in `order`
+    std::string group;           // an ambush wave: the objective system wakes dormant enemies of a group (Task 9.10)
+    bool dormant = false;        // waits where it stands, sees and hears nothing, until woken
     int state = 0;
     int waypoint = 0;            // index into the route's sorted waypoints
     float timer = 0.0f;          // waiting at a waypoint / searching / sitting in cover, seconds left

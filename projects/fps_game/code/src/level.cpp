@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <vector>
 
 // Game code for the door and the alarm. Engine surface used: the façade (stok/game/gameplay.hpp), the World and the module API.
 
@@ -16,6 +17,8 @@ namespace {
 
 namespace game = stok::game;
 
+std::vector<game::TimerId> g_alarmTimers; // cancelled when a save game loads: they belong to the run that was replaced
+
 // "alarm.start": every step of the data file becomes a timer; what a step does is looked up when it fires
 void startAlarm(stok::World &world, game::EntityId) {
     const AlarmSequence *alarm = game::data<AlarmSequence>(world, "alarm");
@@ -23,7 +26,7 @@ void startAlarm(stok::World &world, game::EntityId) {
         return;
     }
     for (const AlarmStep &step : alarm->steps) {
-        game::after(world, step.at, [&world, step] {
+        g_alarmTimers.push_back(game::after(world, step.at, [&world, step] {
             const game::EntityId target = game::find(world, step.target);
             if (!step.sound.empty()) {
                 game::playSound(world, step.sound, game::position(world, target));
@@ -31,7 +34,7 @@ void startAlarm(stok::World &world, game::EntityId) {
             if (!step.event.empty()) {
                 game::emit(world, step.event, target);
             }
-        });
+        }));
     }
 }
 
@@ -52,6 +55,12 @@ void registerLevelSystems(stok::SystemRegistrar &systems) {
         if (game::callbacksStale(world, seen)) {
             game::onEvent(world, "alarm.start", [&world](game::EntityId subject) { startAlarm(world, subject); });
             game::onEvent(world, "door.open", [&world](game::EntityId subject) { openDoor(world, subject); });
+            game::onEvent(world, "game.loaded", [&world](game::EntityId) {
+                for (const game::TimerId id : g_alarmTimers) {
+                    game::cancel(world, id);
+                }
+                g_alarmTimers.clear();
+            });
             // Task 9.7: a checkpoint trigger saves the game (entities with Saved + the progress counter)
             game::onEvent(world, "checkpoint", [&world](game::EntityId) {
                 game::setProgress(world, "checkpoints", std::to_string(std::atoi(game::progress(world, "checkpoints").c_str()) + 1));

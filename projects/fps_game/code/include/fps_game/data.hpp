@@ -40,6 +40,14 @@ struct AlarmSequence {
     std::vector<AlarmStep> steps;
 };
 
+// The objective line of the HUD for each step of the level (Task 9.10): project://data/objective.json, "$type": "fps_game.ObjectiveData".
+struct ObjectiveData {
+    std::string findPanel = "Find the control room";
+    std::string survive = "Survive the ambush";
+    std::string exit = "Reach the exit";
+    std::string done = "Mission complete";
+};
+
 // Describes the game's data structs to the engine ("fps_game.Tuning", "fps_game.SpawnWave", "fps_game.SpawnTable").
 void registerData(stok::TypeRegistry &registry);
 

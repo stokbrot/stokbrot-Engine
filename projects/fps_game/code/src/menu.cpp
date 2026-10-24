@@ -20,7 +20,7 @@ namespace {
 
 namespace game = stok::game;
 
-enum class Screen { None, Main, Pause, Settings, End };
+enum class Screen { None, Main, Pause, Settings, End, Dead };
 
 struct State {
     Screen screen = Screen::None;
@@ -60,7 +60,7 @@ const std::vector<Choice> &choices() {
 }
 
 const char *const ACTIONS[] = {"Jump", "Crouch", "Run", "Fire", "Reload", "Interact"};
-const char *const DOCUMENTS[] = {"main_menu", "pause", "settings", "end"};
+const char *const DOCUMENTS[] = {"main_menu", "pause", "settings", "end", "dead"};
 
 std::string elementOf(const std::string &cvar) {
     std::string id = "v_" + cvar;
@@ -117,6 +117,7 @@ void open(stok::World &world, Screen screen) {
         game::uiShow(world, "settings");
         break;
     case Screen::End: game::uiShow(world, "end"); break;
+    case Screen::Dead: game::uiShow(world, "dead"); break;
     case Screen::None: break;
     }
     game::setMenuOpen(world, screen != Screen::None, true);
@@ -180,9 +181,14 @@ void handle(stok::World &world, const std::string &event) {
         continueGame(world);
     } else if (verb == "resume") {
         open(world, Screen::None);
-    } else if (verb == "restart") {
+    } else if (verb == "restart") { // Play again: back to the state of the start of the run
+        game::loadGame(world, "start");
         open(world, Screen::None);
         game::emit(world, "game.restart");
+    } else if (verb == "retry") { // after dying: the last checkpoint
+        game::loadGame(world, game::hasSave(world, "checkpoint") ? "checkpoint" : "start");
+        open(world, Screen::None);
+        game::emit(world, "game.retry");
     } else if (verb == "settings") {
         g_state.settingsFrom = g_state.screen;
         open(world, Screen::Settings);
@@ -220,9 +226,14 @@ void registerMenuSystems(stok::SystemRegistrar &systems) {
             }
             game::setMenuOpen(world, false, false);
             game::onEvent(world, "game.end", [&world](game::EntityId) { open(world, Screen::End); });
+            game::onEvent(world, "entity.died", [&world](game::EntityId subject) {
+                if (subject != game::NO_ENTITY && subject == game::find(world, "player")) {
+                    open(world, Screen::Dead);
+                }
+            });
             if (const std::string slot = game::setting(world, "game.load_slot"); !slot.empty()) {
                 game::loadGame(world, slot); // a refused file is logged by the player; the game starts fresh
-            } else if (game::setting(world, "game.start_menu") == "true") {
+            } else if (game::setting(world, "game.start_menu") == "true" || game::find(world, "main_menu_marker") != game::NO_ENTITY) {
                 open(world, Screen::Main);
                 game::uiSetText(world, "main_menu", "continue", game::hasSave(world, "checkpoint") ? "Continue" : "No save yet");
             }
@@ -258,7 +269,8 @@ void registerMenuSystems(stok::SystemRegistrar &systems) {
             }
             break;
         case Screen::Main:
-        case Screen::End: break;
+        case Screen::End:
+        case Screen::Dead: break;
         }
     });
 }

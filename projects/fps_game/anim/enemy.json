@@ -1,0 +1,33 @@
+{
+  "parameters": [
+    { "name": "speed", "type": "float" },
+    { "name": "shoot", "type": "trigger" },
+    { "name": "die", "type": "trigger" }
+  ],
+  "layers": [
+    {
+      "name": "base", "initial": "idle",
+      "states": [
+        { "name": "idle", "clip": "Idle_Combat" },
+        { "name": "walk", "clip": "Walking_A" },
+        { "name": "run", "clip": "Running_A" },
+        { "name": "shoot", "clip": "1H_Ranged_Shoot", "loop": false },
+        { "name": "die", "clip": "Death_A", "loop": false }
+      ],
+      "transitions": [
+        { "from": "idle", "to": "walk", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "greater", "value": 0.3 } ] },
+        { "from": "walk", "to": "idle", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "less", "value": 0.3 } ] },
+        { "from": "walk", "to": "run", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "greater", "value": 3.5 } ] },
+        { "from": "run", "to": "walk", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "less", "value": 3.5 } ] },
+        { "from": "idle", "to": "shoot", "duration": 0.05, "conditions": [ { "parameter": "shoot", "compare": "triggered" } ] },
+        { "from": "walk", "to": "shoot", "duration": 0.05, "conditions": [ { "parameter": "shoot", "compare": "triggered" } ] },
+        { "from": "run", "to": "shoot", "duration": 0.05, "conditions": [ { "parameter": "shoot", "compare": "triggered" } ] },
+        { "from": "shoot", "to": "idle", "duration": 0.1, "exitTime": 0.9 },
+        { "from": "idle", "to": "die", "duration": 0.1, "conditions": [ { "parameter": "die", "compare": "triggered" } ] },
+        { "from": "walk", "to": "die", "duration": 0.1, "conditions": [ { "parameter": "die", "compare": "triggered" } ] },
+        { "from": "run", "to": "die", "duration": 0.1, "conditions": [ { "parameter": "die", "compare": "triggered" } ] },
+        { "from": "shoot", "to": "die", "duration": 0.1, "conditions": [ { "parameter": "die", "compare": "triggered" } ] }
+      ]
+    }
+  ]
+}

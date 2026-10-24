@@ -194,7 +194,9 @@ with tempfile.TemporaryDirectory(prefix="stok_enemy_") as tmp:
     f = foe(saved)
     check("attack: a wide aim error misses most shots", f.get("shots", 0) >= 4 and f.get("hits", 99) < f.get("shots", 0), f)
     r, saved, st = run(player(health=20.0, position=(0, 0, 0)) + [facing], 300)
-    check("attack: the player dies at 0 health and the enemy stops shooting", health(saved, "player") == 0.0 and foe(saved).get("state") == PATROL, [health(saved, "player"), foe(saved)])
+    # the death screen opens and pauses the fixed ticks (Task 9.10), so the world is frozen right after the killing shot: no shot after it
+    check("attack: the player dies at 0 health and the enemy stops shooting", health(saved, "player") == 0.0 and foe(saved).get("shots") == 2 and foe(saved).get("hits") == 2,
+          [health(saved, "player"), foe(saved)])
 
     # 6. cover: hurt below 40 %, the enemy runs to the cover point the player cannot see (not the nearer one in the open) and stays
     shield = box(32, "shield", [6, 2, -10], [0.5, 2, 3])

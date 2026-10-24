@@ -42,6 +42,8 @@ void registerComponents(stok::TypeRegistry &registry) {
         .field("viewBaseSet", &Weapon::viewBaseSet);
     registry.registerComponent<Enemy>("fps_game.Enemy")
         .field("route", &Enemy::route).tooltip("Waypoint route to patrol")
+        .field("group", &Enemy::group).tooltip("Ambush wave name; see data/spawn_table.json")
+        .field("dormant", &Enemy::dormant).tooltip("Stands still until its wave is woken")
         .field("state", &Enemy::state).tooltip("0 Patrol, 1 Investigate, 2 Chase, 3 Attack, 4 Cover, 5 Dead")
         .field("waypoint", &Enemy::waypoint)
         .field("timer", &Enemy::timer)

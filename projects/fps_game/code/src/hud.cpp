@@ -44,7 +44,12 @@ void registerHudSystems(stok::SystemRegistrar &systems) {
         }
         game::uiSetText(world, "hud", "ammo", ammo);
         game::uiSetText(world, "hud", "hitmarker", marker ? "X" : "");
-        game::uiSetText(world, "hud", "objective", hud ? hud->objective : "");
+        std::string objective = hud ? hud->objective : "";
+        if (const ObjectiveData *steps = game::data<ObjectiveData>(world, "objective")) { // Task 9.10: the line follows the level's progress
+            const std::string step = game::progress(world, "objective");
+            objective = step == "survive" ? steps->survive : step == "exit" ? steps->exit : step == "done" ? steps->done : steps->findPanel;
+        }
+        game::uiSetText(world, "hud", "objective", objective);
     });
 }
 

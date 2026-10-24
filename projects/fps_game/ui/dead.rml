@@ -1,0 +1,14 @@
+<rml>
+<head>
+    <title>Death screen</title>
+    <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body>
+    <div class="title" id="dead_title">YOU DIED</div>
+    <div class="subtitle" id="dead_text">The ambush got you</div>
+    <div class="column">
+        <div class="button" id="retry" data-event="retry">Retry from checkpoint</div>
+        <div class="button" id="quit" data-event="quit">Quit</div>
+    </div>
+</body>
+</rml>

@@ -19,6 +19,11 @@ void registerData(stok::TypeRegistry &registry) {
         .field("sound", &AlarmStep::sound)
         .field("event", &AlarmStep::event)
         .field("target", &AlarmStep::target);
+    stok::registerStruct<ObjectiveData>(registry, "fps_game.ObjectiveData")
+        .field("findPanel", &ObjectiveData::findPanel)
+        .field("survive", &ObjectiveData::survive)
+        .field("exit", &ObjectiveData::exit)
+        .field("done", &ObjectiveData::done);
     stok::registerStruct<HudText>(registry, "fps_game.HudText")
         .field("objective", &HudText::objective)
         .field("ammo", &HudText::ammo);

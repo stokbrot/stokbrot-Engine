@@ -1,0 +1,7 @@
+{
+  "$type": "fps_game.ObjectiveData",
+  "findPanel": "Find the control room",
+  "survive": "Survive the ambush",
+  "exit": "Reach the exit",
+  "done": "Mission complete"
+}

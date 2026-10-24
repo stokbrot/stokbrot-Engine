@@ -28,6 +28,7 @@ if WORK.exists():
 project = WORK / "project"
 shutil.copytree(PROJECT, project, ignore=shutil.ignore_patterns(".cache", "code"))
 
+(WORK / "empty.scene").write_text(json.dumps({"format": "stok.scene", "version": 1, "entities": []}))  # the goldens show the UI over an empty world, not the level (Task 9.10)
 SHOTS = [
     ("hud_default", {"objective": "Find the exit", "ammo": "-- / --"}),
     ("hud_changed", {"objective": "Reach the roof", "ammo": "12 / 30"}),
@@ -37,7 +38,7 @@ for name, values in SHOTS:
     (project / "data" / "hud.json").write_text(json.dumps({"$type": "fps_game.HudText", **values}))
     shot, stats_path = WORK / f"{name}.png", WORK / f"{name}.json"
     run = subprocess.run(
-        [PLAYER, "--headless", "--headless-vulkan", "--user-dir", str(WORK / "user"), "--project", str(project), "--frames", "5", "--fixed-dt", repr(1.0 / 60.0),
+        [PLAYER, "--headless", "--headless-vulkan", "--user-dir", str(WORK / "user"), "--project", str(project), "--scene", str(WORK / "empty.scene"), "--frames", "5", "--fixed-dt", repr(1.0 / 60.0),
          "--screenshot", str(shot), "--stats", str(stats_path), "--set", "gpu.validation=true", "--set", f"render.width={SIZE[0]}",
          "--set", f"render.height={SIZE[1]}", "--set", "ui.scale=0.5"],
         capture_output=True, text=True, timeout=120)

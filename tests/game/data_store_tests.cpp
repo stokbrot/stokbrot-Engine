@@ -233,6 +233,6 @@ TEST_CASE("DataStore: the data files of fps_game load against its registered str
     CHECK(tuning->maxHealth == doctest::Approx(100.0f));
     const fps_game::SpawnTable *table = store.get<fps_game::SpawnTable>("spawn_table");
     REQUIRE(table != nullptr);
-    REQUIRE(table->waves.size() == 3);
-    CHECK(table->waves[2].enemy == "brute");
+    REQUIRE(table->waves.size() == 2);
+    CHECK(table->waves[1].enemy == "ambush_b");
 }

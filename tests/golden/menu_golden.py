@@ -25,6 +25,7 @@ def check(name, condition, detail=""):
 if WORK.exists():
     shutil.rmtree(WORK)
 WORK.mkdir(parents=True)
+(WORK / "empty.scene").write_text(json.dumps({"format": "stok.scene", "version": 1, "entities": []}))  # the goldens show the UI over an empty world, not the level (Task 9.10)
 
 CLICK_SETTINGS = [{"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 5, "y": 5},  # away from every button: no hover colour in the golden
                   {"frame": 5, "type": "mouse_move", "dx": 0, "dy": 0, "x": 640, "y": 428},
@@ -33,7 +34,7 @@ CLICK_SETTINGS = [{"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 5, "
 SHOTS = [("menu_main", None, 6), ("menu_settings", CLICK_SETTINGS, 16)]
 for name, events, frames in SHOTS:
     shot, stats_path = WORK / f"{name}.png", WORK / f"{name}.json"
-    cmd = [PLAYER, "--headless", "--headless-vulkan", "--user-dir", str(WORK / "user"), "--project", str(PROJECT), "--frames", str(frames), "--fixed-dt",
+    cmd = [PLAYER, "--headless", "--headless-vulkan", "--user-dir", str(WORK / "user"), "--project", str(PROJECT), "--scene", str(WORK / "empty.scene"), "--frames", str(frames), "--fixed-dt",
            repr(1.0 / 60.0), "--screenshot", str(shot), "--stats", str(stats_path), "--set", "gpu.validation=true", "--set", "game.start_menu=true",
            "--set", f"render.width={SIZE[0]}", "--set", f"render.height={SIZE[1]}"]
     if events:
