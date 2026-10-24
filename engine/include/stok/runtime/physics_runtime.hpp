@@ -70,7 +70,8 @@ class STOK_API PhysicsRuntime {
     void step(double dt);
 
     // The closest solid hit (triggers are skipped) by the ray; `ignore` is left out. nullopt without a hit or without a physics world.
-    std::optional<PhysicsRayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, Entity ignore = entt::null);
+    std::optional<PhysicsRayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, Entity ignore = entt::null,
+                                         PhysicsBodyId ignoreBody = {}); // ignoreBody: a body that is no entity body (a character)
 
     PhysicsRuntimeStats stats() const { return stats_; }
     // The physics world's counters (physics.*) plus physics.runtime.bodiesCreated, .bodiesDestroyed, .poseWrites, .kinematicPushes, .triggerEvents, .raycasts.

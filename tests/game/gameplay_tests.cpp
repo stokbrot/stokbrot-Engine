@@ -168,7 +168,7 @@ TEST_CASE("Gameplay: raycast goes through the backend and finds the entity of a 
     desc.position = {0, 1, 5};
     desc.userData = crate;
     REQUIRE_MESSAGE(physics->createBody(desc, &error).valid(), error);
-    f.gameplay.setRaycastBackend([&](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) -> std::optional<game::RayHit> {
+    f.gameplay.setRaycastBackend([&](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, game::EntityId) -> std::optional<game::RayHit> {
         const auto hit = physics->raycast(origin, direction, maxDistance);
         if (!hit) {
             return std::nullopt;

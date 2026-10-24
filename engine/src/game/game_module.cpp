@@ -568,6 +568,7 @@ void registerGameCVars(CVarRegistry &registry) {
     }
     registry.add<bool>("game.hot_reload", false, "Watch the game module file and reload it while the program runs, keeping component values (Task 8.3; read when the program starts)");
     registry.add<bool>("game.start_menu", false, "Open the main menu when the game starts instead of playing at once (Task 9.6)");
+    registry.add<double>("game.recoil_scale", 1.0, "Multiplies the weapon camera kick (Task 9.8); 0 = no recoil", CVAR_SAVED);
     registry.add<std::string>("game.load_slot", "", "Load this save slot when the game starts (Task 9.7); empty: start fresh");
     registry.add<int64_t>("game.exit_after_reloads", 0, "Test aid: the player exits once this many module reloads happened, successful or not; 0 = never",
                           CVAR_NONE, [](const CVarValue &value) -> std::string {

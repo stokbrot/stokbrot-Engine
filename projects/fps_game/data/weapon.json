@@ -1,0 +1,13 @@
+{
+  "$type": "fps_game.WeaponData",
+  "damage": 25.0,
+  "fireRate": 8.0,
+  "magazine": 12,
+  "reserve": 36,
+  "reloadTime": 1.5,
+  "range": 100.0,
+  "spread": 0.004,
+  "recoilPitch": 0.012,
+  "recoilYaw": 0.004,
+  "recoilRecovery": 0.15
+}

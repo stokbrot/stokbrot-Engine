@@ -80,7 +80,11 @@ class STOK_API PlayerRuntime {
     // True if the world has a PlayerCamera (the player does not need the fly camera then).
     bool hasRig() const;
     // The rig's look, for the facade (yaw turns left, pitch looks up).
+    // The physics body of the entity's character (invalid if it has none): a character is not an entity body, so shooters pass this to raycasts
+    PhysicsBodyId characterBodyOf(Entity entity) const;
     glm::vec2 lookAngles() const { return {rig_.yaw(), rig_.pitch()}; }
+    // Turns the look by a delta (radians, yaw turns left, pitch looks up; pitch stays clamped). Weapon recoil (Task 9.8) kicks and recovers with it.
+    void addLook(float yaw, float pitch) { rig_.setLook(rig_.yaw() + yaw, rig_.pitch() + pitch); }
 
     // The three systems' bodies, public for tests.
     void createCharacters();

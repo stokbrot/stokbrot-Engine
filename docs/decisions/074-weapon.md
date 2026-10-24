@@ -1,0 +1,5 @@
+# 074 Weapon: hitscan from the camera, state in a component on the player, numbers in a data file, recoil as a recoverable look kick
+
+- Task 9.8: `Weapon` (reflected, put it on the player; ammo is saved with the `Saved` tag) holds the state, `data/weapon.json` the gun, the `weapon` system in fps_game does the rest through the façade only. New façade pieces: `kickLook` (a delta on the camera rig, remembered by the weapon so recovery returns exactly to the aimed view) and an `ignore` entity for `raycast` so a shot does not hit its own capsule.
+- Spread and sideways kick draw from an LCG seed stored in the component, so runs and scenario tests are deterministic. `game.recoil_scale` (saved cvar, default 1) multiplies the kick; 0 turns recoil off.
+- The player registers a fixed list of physics surfaces (default, stone, metal, flesh, wood, dirt) because an unknown surface name refuses the whole body; sound events `impact.<surface>` exist for each. Decals and particles stay Phase 11; the view model is a named entity moved procedurally until the level (9.10) brings a mesh.

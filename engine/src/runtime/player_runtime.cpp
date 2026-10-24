@@ -103,6 +103,12 @@ void PlayerRuntime::destroyCharacter(Entity entity) {
     ++stats_.charactersDestroyed;
 }
 
+PhysicsBodyId PlayerRuntime::characterBodyOf(Entity entity) const {
+    PhysicsWorld *physics = physics_.physics();
+    const auto it = characters_.find(idOf(entity));
+    return physics && it != characters_.end() ? physics->characterBody(it->second) : PhysicsBodyId{};
+}
+
 void PlayerRuntime::createCharacters() {
     PhysicsWorld *physics = physics_.physics();
     if (!physics) {

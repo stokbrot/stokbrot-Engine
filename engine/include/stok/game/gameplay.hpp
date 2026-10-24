@@ -58,9 +58,10 @@ struct GameEvent {
 // The services behind the functions. Create one, give it the backends, attach it to the world. The program owns it.
 class STOK_API Gameplay {
   public:
-    using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance)>;
+    using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore)>;
     using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
     using LookBackend = std::function<glm::vec2()>; // (yaw, pitch) of the player camera, radians
+    using LookKickBackend = std::function<void(float yaw, float pitch)>; // turns the player camera by a delta, radians (Task 9.8)
     // The game UI (Task 9.5): documents by name (project://ui/<name>.rml), elements by id.
     struct UiBackend {
         std::function<void(std::string_view document)> show;
@@ -95,6 +96,12 @@ class STOK_API Gameplay {
     void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
+    void setLookKickBackend(LookKickBackend backend) { lookKick_ = std::move(backend); }
+    void kickLook(float yaw, float pitch) const {
+        if (lookKick_) {
+            lookKick_(yaw, pitch);
+        }
+    }
     void setUiBackend(UiBackend backend) { ui_ = std::move(backend); }
     void setSystemBackend(SystemBackend backend) { system_ = std::move(backend); }
     const SystemBackend &system() const { return system_; }
@@ -124,7 +131,7 @@ class STOK_API Gameplay {
     void uiHide(std::string_view document);
     void uiSetText(std::string_view document, std::string_view element, std::string_view text);
     void uiSetValue(std::string_view document, std::string_view element, float fraction);
-    std::optional<RayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const;
+    std::optional<RayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore = NO_ENTITY) const;
 
     double time() const { return time_; } // simulation seconds
     uint32_t epoch() const { return epoch_; }
@@ -154,6 +161,7 @@ class STOK_API Gameplay {
     RaycastBackend raycast_;
     SoundBackend sound_;
     LookBackend look_;
+    LookKickBackend lookKick_;
     UiBackend ui_;
     SystemBackend system_;
     int64_t uiCalls_ = 0;
@@ -194,7 +202,8 @@ STOK_API void triggerAnim(World &world, EntityId entity, std::string_view trigge
 STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotation);
 
 // World queries and sounds (need the backends the program connected; without them: no hit, no sound, counted as nothing)
-STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance);
+STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance,
+                                       EntityId ignore = NO_ENTITY); // `ignore`: that entity's body is not hit (a shooter's own capsule)
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
 
 // The game UI (Task 9.5, decision 071): a document is project://ui/<name>.rml, an element is found by its id. uiSetText replaces the element's
@@ -239,6 +248,7 @@ STOK_API bool actionReleased(World &world, std::string_view action);
 STOK_API float actionAxis(World &world, std::string_view action);       // axis1d (and the x of an axis2d)
 STOK_API glm::vec2 actionAxis2(World &world, std::string_view action);  // axis2d
 STOK_API glm::vec2 lookAngles(World &world);                            // (yaw, pitch) of the player camera, radians (yaw turns left, pitch looks up)
+STOK_API void kickLook(World &world, float yaw, float pitch);           // turns the player camera by a delta (weapon recoil); nothing without a player camera
 
 // Events (names are free text, "door.open"); handlers get the subject of the event
 STOK_API HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler);

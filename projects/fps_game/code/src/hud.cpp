@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 
 // The HUD (Task 9.5): engine surface used is the gameplay façade only (uiShow/uiSetText/uiSetValue, find, data).
 
@@ -33,7 +34,16 @@ void registerHudSystems(stok::SystemRegistrar &systems) {
         game::uiSetValue(world, "hud", "health_fill", fraction);
         game::uiSetText(world, "hud", "health_text", text);
         const HudText *hud = game::data<HudText>(world, "hud");
-        game::uiSetText(world, "hud", "ammo", hud ? hud->ammo : "-- / --");
+        std::string ammo = hud ? hud->ammo : "-- / --";
+        bool marker = false;
+        if (game::alive(world, player)) {
+            if (const Weapon *weapon = world.registry().try_get<Weapon>(static_cast<stok::Entity>(player))) { // Task 9.8: the weapon owns the ammo text
+                ammo = weapon->reloading ? "reloading" : std::to_string(weapon->magazine) + " / " + std::to_string(weapon->reserve);
+                marker = weapon->hitMarker > 0.0f;
+            }
+        }
+        game::uiSetText(world, "hud", "ammo", ammo);
+        game::uiSetText(world, "hud", "hitmarker", marker ? "X" : "");
         game::uiSetText(world, "hud", "objective", hud ? hud->objective : "");
     });
 }

@@ -427,7 +427,9 @@ int main(int argc, char **argv) {
     }
 
     // Task 9.1: the physics world is the player's; its systems come first in their stages. Without a game module nobody listens to the events.
-    physics.emplace(world);
+    stok::PhysicsConfig physicsConfig;
+    physicsConfig.surfaces = {"default", "stone", "metal", "flesh", "wood", "dirt"}; // Task 9.8: what a Collider's `surface` may name (impact and footstep sounds)
+    physics.emplace(world, physicsConfig);
     physics->install();
     player.emplace(world, *physics); // Task 9.2: its systems run after the physics ones
     player->install();
@@ -458,8 +460,10 @@ int main(int argc, char **argv) {
             stok::registerBuiltinComponents(*typeRegistry);
             // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
             gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
-            gameplay->setRaycastBackend([&physics](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) -> std::optional<stok::game::RayHit> {
-                const std::optional<stok::PhysicsRayHit> hit = physics ? physics->raycast(origin, direction, maxDistance) : std::nullopt;
+            gameplay->setRaycastBackend([&physics, &player](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, stok::game::EntityId ignore) -> std::optional<stok::game::RayHit> {
+                const std::optional<stok::PhysicsRayHit> hit = physics ? physics->raycast(origin, direction, maxDistance, ignore == stok::game::NO_ENTITY ? entt::null : static_cast<stok::Entity>(ignore),
+                                                                                        player && ignore != stok::game::NO_ENTITY ? player->characterBodyOf(static_cast<stok::Entity>(ignore)) : stok::PhysicsBodyId{})
+                                      : std::nullopt;
                 if (!hit) {
                     return std::nullopt;
                 }
@@ -583,6 +587,11 @@ int main(int argc, char **argv) {
             if (gameplay) {
                 gameplay->setActions(&*actionState);
                 gameplay->setLookBackend([&player] { return player ? player->lookAngles() : glm::vec2(0.0f); });
+                gameplay->setLookKickBackend([&player](float yaw, float pitch) {
+                    if (player) {
+                        player->addLook(yaw, pitch);
+                    }
+                });
             }
         } else {
             STOK_LOG_ERROR(Player, "input map: {}", actionError);

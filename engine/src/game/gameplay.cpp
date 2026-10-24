@@ -176,9 +176,9 @@ void Gameplay::uiSetValue(std::string_view document, std::string_view element, f
     }
 }
 
-std::optional<RayHit> Gameplay::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) const {
+std::optional<RayHit> Gameplay::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore) const {
     ++raycasts_;
-    return raycast_ ? raycast_(origin, direction, maxDistance) : std::nullopt;
+    return raycast_ ? raycast_(origin, direction, maxDistance, ignore) : std::nullopt;
 }
 
 void Gameplay::publishStats(FrameStats &out) const {
@@ -292,9 +292,9 @@ void triggerAnim(World &world, EntityId entity, std::string_view trigger) {
     }
 }
 
-std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance) {
+std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore) {
     Gameplay *g = gameplay(world);
-    return g ? g->raycast(origin, direction, maxDistance) : std::nullopt;
+    return g ? g->raycast(origin, direction, maxDistance, ignore) : std::nullopt;
 }
 
 namespace {
@@ -331,6 +331,12 @@ glm::vec2 actionAxis2(World &world, std::string_view action) {
     }
     const StickValue v = a->vec2(action);
     return {v.x, v.y};
+}
+
+void kickLook(World &world, float yaw, float pitch) {
+    if (const Gameplay *g = gameplay(world)) {
+        g->kickLook(yaw, pitch);
+    }
 }
 
 glm::vec2 lookAngles(World &world) {

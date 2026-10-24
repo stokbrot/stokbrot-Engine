@@ -224,7 +224,7 @@ void PhysicsRuntime::step(double dt) {
     }
 }
 
-std::optional<PhysicsRayHit> PhysicsRuntime::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, Entity ignore) {
+std::optional<PhysicsRayHit> PhysicsRuntime::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, Entity ignore, PhysicsBodyId ignoreBody) {
     if (!physics_) {
         return std::nullopt;
     }
@@ -232,7 +232,9 @@ std::optional<PhysicsRayHit> PhysicsRuntime::raycast(const glm::vec3 &origin, co
     ++stats_.raycasts;
     PhysicsQueryFilter filter;
     filter.layerMask = solidMask_;
-    if (ignore != entt::null) {
+    if (ignoreBody.valid()) {
+        filter.ignore = ignoreBody;
+    } else if (ignore != entt::null) {
         if (const auto it = bodies_.find(idOf(ignore)); it != bodies_.end()) {
             filter.ignore = it->second.body;
         }

@@ -11,5 +11,7 @@ void registerLevelSystems(stok::SystemRegistrar &systems);
 // The HUD (Task 9.5): shows project://ui/hud.rml and keeps its health bar, ammo and objective in step with the game state.
 void registerHudSystems(stok::SystemRegistrar &systems);
 void registerMenuSystems(stok::SystemRegistrar &systems); // Task 9.6
+// The weapon (Task 9.8): hitscan from the camera, fire rate, spread, recoil, reload, damage to Health, view-model motion, impact feedback.
+void registerWeaponSystems(stok::SystemRegistrar &systems);
 
 } // namespace fps_game

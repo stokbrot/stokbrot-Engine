@@ -25,6 +25,21 @@ void registerComponents(stok::TypeRegistry &registry) {
         .field("hitName", &RayProbe::hitName)
         .field("hitDistance", &RayProbe::hitDistance)
         .field("hitSurface", &RayProbe::hitSurface);
+    registry.registerComponent<Weapon>("fps_game.Weapon")
+        .field("initialized", &Weapon::initialized)
+        .field("magazine", &Weapon::magazine).range(0, 1000).tooltip("Rounds in the gun")
+        .field("reserve", &Weapon::reserve).range(0, 10000).tooltip("Rounds carried")
+        .field("cooldown", &Weapon::cooldown)
+        .field("reloading", &Weapon::reloading)
+        .field("reloadTimer", &Weapon::reloadTimer)
+        .field("kickPitch", &Weapon::kickPitch)
+        .field("kickYaw", &Weapon::kickYaw)
+        .field("hitMarker", &Weapon::hitMarker)
+        .field("shots", &Weapon::shots)
+        .field("hits", &Weapon::hits)
+        .field("kills", &Weapon::kills)
+        .field("viewBase", &Weapon::viewBase)
+        .field("viewBaseSet", &Weapon::viewBaseSet);
     registry.registerComponent<Mover>("fps_game.Mover")
         .field("velocity", &Mover::velocity).tooltip("Meters per second");
 }

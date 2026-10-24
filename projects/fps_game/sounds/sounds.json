@@ -12,6 +12,15 @@
   "events": [
     { "name": "alarm_siren", "sounds": ["enemy_attack"], "bus": "sfx", "volume": 0.8, "spatial": true, "maxDistance": 60, "priority": 5 },
     { "name": "door_motor", "sounds": ["weapon_change"], "bus": "sfx", "volume": 0.7, "spatial": true, "maxDistance": 40 },
+    { "name": "weapon.fire", "sounds": ["blaster"], "bus": "sfx", "volume": 0.8, "volumeVariation": 0.1, "pitchVariation": 0.5, "spatial": true, "maxDistance": 80, "maxInstances": 6 },
+    { "name": "weapon.reload", "sounds": ["weapon_change"], "bus": "sfx", "volume": 0.7, "spatial": true, "maxDistance": 20 },
+    { "name": "weapon.empty", "sounds": ["blaster_repeater"], "bus": "sfx", "volume": 0.3, "spatial": true, "maxDistance": 20 },
+    { "name": "impact.default", "sounds": ["enemy_hurt"], "bus": "sfx", "volume": 0.6, "pitchVariation": 1.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
+    { "name": "impact.stone", "sounds": ["land"], "bus": "sfx", "volume": 0.7, "pitchVariation": 1.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
+    { "name": "impact.metal", "sounds": ["enemy_destroy"], "bus": "sfx", "volume": 0.5, "pitchVariation": 1.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
+    { "name": "impact.flesh", "sounds": ["enemy_hurt"], "bus": "sfx", "volume": 0.7, "pitchVariation": 1.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
+    { "name": "impact.wood", "sounds": ["land"], "bus": "sfx", "volume": 0.5, "pitchVariation": 2.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
+    { "name": "impact.dirt", "sounds": ["land"], "bus": "sfx", "volume": 0.4, "pitchVariation": 2.0, "spatial": true, "maxDistance": 50, "maxInstances": 6 },
     { "name": "footstep.default", "sounds": ["land"], "bus": "sfx", "volume": 0.5, "volumeVariation": 0.15, "pitchVariation": 1.5,
       "spatial": true, "minDistance": 1, "maxDistance": 25, "maxInstances": 3 }
   ],

@@ -18,6 +18,16 @@ body {
     margin-top: -2dp;
     background-color: #ffffff;
 }
+#hitmarker {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 40dp;
+    margin-left: -20dp;
+    margin-top: 14dp;
+    text-align: center;
+    color: #ff5a4a;
+}
 #health_panel {
     position: absolute;
     left: 32dp;

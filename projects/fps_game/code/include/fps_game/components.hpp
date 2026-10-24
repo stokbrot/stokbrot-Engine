@@ -49,6 +49,26 @@ struct RayProbe {
     std::string hitSurface;
 };
 
+// The player's weapon state (Task 9.8); the numbers of the gun are in project://data/weapon.json. Put it on the player entity (with Saved, ammo
+// is part of a save game). Shots, recoil and reloads run in the "weapon" system from the Fire and Reload actions.
+struct Weapon {
+    bool initialized = false;   // false until the first tick fills the magazine and reserve from the data file
+    int magazine = 0;           // rounds in the gun
+    int reserve = 0;            // rounds carried
+    float cooldown = 0.0f;      // seconds until the next shot may leave
+    bool reloading = false;
+    float reloadTimer = 0.0f;   // seconds of the reload left
+    float kickPitch = 0.0f;     // camera kick still on the look (recovers by itself), radians
+    float kickYaw = 0.0f;
+    float hitMarker = 0.0f;     // seconds the hit marker stays up
+    int shots = 0;              // statistics of this life
+    int hits = 0;
+    int kills = 0;
+    uint32_t seed = 12345u;     // the spread and the sideways kick draw from it, so a run is repeatable
+    glm::vec3 viewBase{0.0f};   // the view model's resting position, taken from its entity at the first tick
+    bool viewBaseSet = false;
+};
+
 // Describes the game's components to the engine (scene files, the inspector): "fps_game.Health".
 void registerComponents(stok::TypeRegistry &registry);
 
