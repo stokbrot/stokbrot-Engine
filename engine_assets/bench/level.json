@@ -1,0 +1,11 @@
+{
+  "description": "The fps_game level (run with --project projects/fps_game): click Start in the menu, walk forward and look around.",
+  "input_script": "level_input.json",
+  "frames": 560,
+  "warmup": 60,
+  "fixed_dt": 0.016666666666666666,
+  "cvars": {
+    "render.width": 1920,
+    "render.height": 1080
+  }
+}

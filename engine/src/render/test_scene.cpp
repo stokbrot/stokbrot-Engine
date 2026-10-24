@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws"};
     return NAMES;
 }
 
@@ -290,6 +290,48 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         lamp.intensity = 60.0f;
         lamp.range = 0.0f;
         scene.lights = {sun, lamp};
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
+    } else if (name == "stress_draws") { // Task 10.0: 100 x 100 cubes with 4 materials, none culled (there is no culling yet); the perf benchmark's draw-count load
+        const MeshHandle cube = renderer.createMesh(makeColorCube(0.6f), "stress_cube", error);
+        if (cube.isNull()) {
+            return false;
+        }
+        MaterialHandle materials[4];
+        for (int m = 0; m < 4; ++m) {
+            MaterialDesc desc;
+            desc.baseColor[0] = 0.3f + 0.2f * static_cast<float>(m);
+            desc.baseColor[1] = 0.6f - 0.1f * static_cast<float>(m);
+            desc.baseColor[2] = 0.4f;
+            desc.metallic = 0.25f * static_cast<float>(m);
+            desc.roughness = 0.4f + 0.15f * static_cast<float>(m);
+            materials[m] = renderer.createMaterial(desc, std::format("stress_material_{}", m), error);
+            if (materials[m].isNull()) {
+                return false;
+            }
+        }
+        for (int z = 0; z < 100; ++z) {
+            for (int x = 0; x < 100; ++x) {
+                MeshDraw draw;
+                draw.mesh = cube;
+                draw.material = materials[(x + 2 * z) % 4];
+                const glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(2.0f * static_cast<float>(x) - 99.0f, 0.0f, 2.0f * static_cast<float>(z) - 99.0f));
+                std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+                scene.draws.push_back(draw);
+            }
+        }
+        scene.camera.farPlane = 600.0f;
+        scene.camera.position = {0.0f, 14.0f, 120.0f};
+        scene.camera.target = {0.0f, 0.0f, 0.0f};
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.4f;
+        sun.direction[1] = -0.6f;
+        sun.direction[2] = -0.7f;
+        sun.intensity = 3.0f;
+        scene.lights = {sun};
         scene.ambient[0] = 0.05f;
         scene.ambient[1] = 0.05f;
         scene.ambient[2] = 0.06f;

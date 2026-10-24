@@ -45,6 +45,7 @@ void EditorShell::buildDefaultLayout(uint32_t dockSpaceId, float width, float he
     ImGui::DockBuilderDockWindow("Inspector", right);
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
+    ImGui::DockBuilderDockWindow("Performance", bottom);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dockSpaceId);
     ++layoutsBuilt_;
@@ -77,6 +78,9 @@ void EditorShell::drawPanel(Panel &panel) {
         drawViewportPanel(panel);
         return;
     }
+    if (std::exchange(panel.focusPending, false)) {
+        ImGui::SetNextWindowFocus();
+    }
     panel.drawnLastFrame = ImGui::Begin(panel.title, &panel.open); // false: collapsed, or a tab behind another
     if (panel.drawnLastFrame) {
         if (panel.content) {
@@ -97,6 +101,17 @@ void EditorShell::setPanelContent(std::string_view title, std::function<void()> 
             return;
         }
     }
+}
+
+bool EditorShell::openPanel(std::string_view title) {
+    for (Panel &panel : panels_) {
+        if (title == panel.title) {
+            panel.open = true;
+            panel.focusPending = true;
+            return true;
+        }
+    }
+    return false;
 }
 
 void EditorShell::drawMenuBar() {

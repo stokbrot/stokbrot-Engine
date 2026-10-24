@@ -111,9 +111,10 @@ with tempfile.TemporaryDirectory() as tmp:
     first = run(*common, "--project", str(project_file), "--frames", "6", "--screenshot", str(shot))
     check("a headless run of 6 frames exits 0", first.returncode == EXIT_OK, first.stdout + first.stderr)
     c = counters(stats)
+    check("the closed Performance panel was never drawn", c.get("editor.perf.draws") == 0, str(c.get("editor.perf.draws")))
     check("editor.frames is 6", c.get("editor.frames") == 6, str(c.get("editor.frames")))
     check("the default layout was built once and none loaded", c.get("editor.layout.built") == 1 and c.get("editor.layout.loaded") == 0)
-    check("4 of the 5 panels are visible (Assets and Console share a tab)", c.get("editor.panels.visible") == 4, str(c.get("editor.panels.visible")))
+    check("4 of the 6 panels are visible (Assets and Console share a tab, Performance is closed)", c.get("editor.panels.visible") == 4, str(c.get("editor.panels.visible")))
     check("the project was opened and remembered", c.get("editor.projects.opened") == 1)
     check("zero validation errors", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0)
     check("no GPU leaks", c.get("gpu.leaks") == 0)
@@ -126,6 +127,17 @@ with tempfile.TemporaryDirectory() as tmp:
     golden = GOLDEN_DIR / "editor_layout_1280x720.png"
     result = compare(shot, golden, "--diff", tmp / "diff.png")
     check("the default layout matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+
+    # Task 10.0: the Performance panel is closed by default and opens with --perf-panel; it records every frame and finds the benchmarks
+    perf_stats = tmp / "perf_stats.json"
+    perf_run = run("--headless", "--user-dir", str(tmp / "perf_user"), "--width", "1280", "--height", "720", "--stats", str(perf_stats), "--project", str(project_file),
+                   "--frames", "6", "--perf-panel")
+    c = counters(perf_stats)
+    check("the run with --perf-panel exits 0", perf_run.returncode == EXIT_OK, perf_run.stdout + perf_run.stderr)
+    check("--perf-panel opens the Performance panel and brings its tab to the front (it is drawn on every frame)", c.get("editor.perf.draws", 0) >= 5, str(c.get("editor.perf.draws")))
+    check("the Performance panel recorded every frame and found the benchmarks", c.get("editor.perf.frames") == 6 and c.get("editor.perf.benchmarks_available", 0) >= 2,
+          str({k: v for k, v in c.items() if k.startswith("editor.perf")}))
+    check("the Performance panel run has zero validation messages", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0)
 
     # second run with the saved layout: loaded, not built, same picture
     shot2 = tmp / "shot2.png"

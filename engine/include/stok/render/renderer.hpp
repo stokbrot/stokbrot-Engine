@@ -413,6 +413,8 @@ class STOK_API Renderer {
     uint32_t height() const;
     int64_t framesRendered() const;
     int64_t capturesTaken() const; // readLastCapture calls that succeeded
+    int64_t drawCallsTotal() const;      // Task 10.0: vkCmdDraw* calls so far (the perf recorder takes the difference per frame)
+    int64_t trianglesDrawnTotal() const; // triangles drawn so far
 
     // Sets counters render.frames, render.width, render.height, render.captures, render.resizes, render.targetBytes, render.drawCalls,
     // render.meshes, render.triangles (drawn so far), render.textures, render.quads (drawn so far), render.lights (submitted so far),

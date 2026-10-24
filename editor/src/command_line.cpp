@@ -44,6 +44,8 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.help = true;
         } else if (argument == "--headless") {
             options.headless = true;
+        } else if (argument == "--perf-panel") {
+            options.perfPanel = true;
         } else if (argument == "--reset-layout") {
             options.resetLayout = true;
         } else if (argument == "--list-templates") {
@@ -106,6 +108,7 @@ const char *usageText() {
            "  --stats PATH         write the run's counters as JSON\n"
            "  --user-dir PATH      the folder behind user:// (settings, saved layout); default %APPDATA%\\Stokbrot\\editor\n"
            "  --input-script PATH  play scripted input (see stok/platform/input_script.hpp) instead of the real mouse and keyboard\n"
+           "  --perf-panel         open the Performance panel at startup\n"
            "  --reset-layout       ignore the saved window layout and build the default one\n"
            "\n"
            "jobs without a window (print the result, then exit):\n"

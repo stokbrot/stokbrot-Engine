@@ -18,6 +18,7 @@ struct CommandLine {
     std::optional<std::filesystem::path> project;    // a .stokproj file or a folder containing one: opens the workspace instead of the project browser
     std::optional<std::filesystem::path> userDir;    // the real folder behind user:// (default: %APPDATA%/Stokbrot/editor)
     std::optional<std::filesystem::path> inputScript; // Task 6.2: scripted input (stok/platform/input_script.hpp) replaces the real devices
+    bool perfPanel = false;                          // --perf-panel: open the Performance panel at startup (Task 10.0)
     bool resetLayout = false;                        // ignore the saved window layout and build the default one
 
     // Task 6.1: no window, no GPU: do one job and exit

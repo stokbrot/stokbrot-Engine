@@ -134,6 +134,16 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.audioDump = std::filesystem::path(text);
+        } else if (flag == "--benchmark") {
+            if (!value(text)) {
+                return result;
+            }
+            options.benchmark = std::string(text);
+        } else if (flag == "--bench-out") {
+            if (!value(text)) {
+                return result;
+            }
+            options.benchOut = std::filesystem::path(text);
         } else if (flag == "--save-config") {
             options.saveConfig = true;
         } else if (flag == "--save-scene") {
@@ -189,6 +199,8 @@ const char *usageText() {
            "  --audio-demo SECONDS  audio only (no window, no GPU): a hum orbits the listener and footsteps alternate left and\n"
            "                        right; plays on the default device, or with --headless renders offline\n"
            "  --audio-dump PATH     render offline into this float WAV instead of the device (deterministic; with --audio-demo the demo, else the run)\n"
+           "  --benchmark NAME      run the benchmark engine_assets/bench/NAME.json (its scene, frames, fixed dt, input script and cvars;\n"
+           "                        --set still wins) and write the percentiles to bench_NAME.json (--bench-out PATH)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
            "  --set NAME=VALUE      set a console variable (cvar) for this run; repeatable\n"
            "  --user-dir PATH       the folder behind user:// (default %APPDATA%\\Stokbrot\\<project or player>)\n"

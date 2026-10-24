@@ -5,6 +5,7 @@
 #include "editor_shell.hpp"
 #include "exit_codes.hpp"
 #include "project_browser.hpp"
+#include "perf_panel.hpp"
 #include "project_settings.hpp"
 #include "project_templates.hpp"
 
@@ -184,6 +185,10 @@ int main(int argc, char **argv) {
     std::optional<stok::Project> project;
     ConsolePanel console(cvars, options.headless ? stok::LogLevel::Warn : stok::LogLevel::Info);
     ProjectSettings projectSettings;
+    // Task 10.0: the Performance panel; the player and the benchmarks sit next to the editor
+    PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
+    int64_t perfDrawCalls = 0;
+    int64_t perfTriangles = 0;
     std::vector<fs::path> recentProjects;
     int64_t projectsOpened = 0;
     int64_t projectsCreated = 0;
@@ -197,6 +202,7 @@ int main(int argc, char **argv) {
         stats.setCounter("editor.projects.closed", projectsClosed);
         stats.setCounter("editor.projects.open_failures", openFailures);
         shell.publishStats(stats);
+        perfPanel.publishStats(stats);
         browser.publishStats(stats);
         editorCamera.publishStats(stats);
         console.publishStats(stats);
@@ -253,6 +259,7 @@ int main(int argc, char **argv) {
         shell.publishStats(live);
         editorCamera.publishStats(live);
         console.publishStats(live);
+        perfPanel.publishStats(live);
         if (scene) {
             scene->publishStats(live);
         }
@@ -261,6 +268,10 @@ int main(int argc, char **argv) {
         }
     });
     shell.setPanelContent("Console", [&] { console.draw(); });
+    shell.setPanelContent("Performance", [&] { perfPanel.draw(project ? project->rootDirectory() : fs::path()); });
+    if (options.perfPanel) {
+        shell.openPanel("Performance");
+    }
     shell.setOverlay([&] { projectSettings.draw(project ? &*project : nullptr); });
 
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
@@ -604,6 +615,24 @@ int main(int argc, char **argv) {
         const double frameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
         stats.addFrame(frameMs);
         console.recordFrame(frameMs);
+        {
+            STOK_PROFILE_ZONE("perf record");
+            stok::PerfRecorder::Sample sample;
+            sample.cpuMs = frameMs;
+            if (gpu) { // the newest frame the GPU has finished (up to 2 frames old)
+                for (const stok::GpuPassTime &pass : gpu->passTimes()) {
+                    sample.passes.push_back({pass.name, pass.lastMs});
+                    sample.gpuMs += pass.lastMs;
+                }
+            }
+            if (renderer) {
+                sample.draws = renderer->drawCallsTotal() - perfDrawCalls;
+                sample.triangles = renderer->trianglesDrawnTotal() - perfTriangles;
+                perfDrawCalls = renderer->drawCallsTotal();
+                perfTriangles = renderer->trianglesDrawnTotal();
+            }
+            perfPanel.recordFrame(std::move(sample));
+        }
         ++renderedFrames;
         if (options.headless) { // no vsync to wait for
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

@@ -6,7 +6,9 @@
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_clock.hpp"
+#include "stok/core/benchmark.hpp"
 #include "stok/core/frame_stats.hpp"
+#include "stok/core/perf_recorder.hpp"
 #include "stok/core/image.hpp"
 #include "stok/core/jobs.hpp"
 #include "stok/core/log.hpp"
@@ -24,6 +26,7 @@
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
+#include "stok/render/perf_overlay.hpp"
 #include "stok/platform/input_actions.hpp"
 #include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
@@ -141,11 +144,41 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "stok_player: %s\ntry: stok_player --help\n", parsed.error.c_str());
         return EXIT_USAGE;
     }
-    const CommandLine &options = parsed.options;
+    CommandLine options = parsed.options;
     if (options.help) {
         std::fputs(usageText(), stdout);
         std::fflush(stdout);
         return EXIT_OK;
+    }
+    // Task 10.0: a benchmark is a preset of frames, fixed dt, scene, input script and cvars (its cvars come first, so --set wins)
+    std::optional<stok::BenchmarkSpec> benchmark;
+    if (options.benchmark) {
+        stok::BenchmarkSpec spec;
+        std::string benchError;
+        if (!stok::loadBenchmark(executableDirectory(argv[0]) / "engine_assets" / "bench" / (*options.benchmark + ".json"), &spec, &benchError)) {
+            std::fprintf(stderr, "stok_player: --benchmark: %s\n", benchError.c_str());
+            return EXIT_USAGE;
+        }
+        if (options.headless) { // a benchmark needs the GPU
+            options.headlessVulkan = true;
+        }
+        if (!options.frames) { // an explicit --frames wins (tests run a short one); the warmup then shrinks to half of it
+            options.frames = spec.frames;
+        }
+        spec.warmup = std::min(spec.warmup, *options.frames / 2);
+        options.fixedDt = spec.fixedDt;
+        if (!spec.scene.empty() && !options.scene) {
+            options.scene = fs::path(spec.scene);
+        }
+        if (!spec.inputScript.empty() && !options.inputScript) {
+            options.inputScript = spec.inputScript;
+        }
+        std::vector<std::string> assignments;
+        for (const auto &[name, value] : spec.cvars) {
+            assignments.push_back(name + "=" + value);
+        }
+        options.set.insert(options.set.begin(), assignments.begin(), assignments.end());
+        benchmark = std::move(spec);
     }
 
     stok::installCrashHandler();
@@ -165,6 +198,9 @@ int main(int argc, char **argv) {
     }
 
     stok::FrameStats stats;
+    stok::PerfRecorder perf; // Task 10.0: the newest frames' CPU, GPU per pass, draws and triangles
+    int64_t perfDrawCalls = 0;
+    int64_t perfTriangles = 0;
     stats.setRunValue("headless", options.headless);
     stats.setRunValue("seed", static_cast<int64_t>(options.seed));
     stats.setRunValue("tracy", stok::PROFILER_ENABLED);
@@ -804,7 +840,7 @@ int main(int argc, char **argv) {
                                           {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
                                            .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
                                            .vfs = &vfs,
-                                           .ui = std::get<bool>(cvars.info("render.ui")->value),
+                                           .ui = std::get<bool>(cvars.info("render.ui")->value) || std::get<bool>(cvars.info("perf.overlay")->value),
                                            .uiLayer = project.has_value(),
                                            .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value)),
                                            .shadowAtlasSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_size")->value)),
@@ -838,6 +874,18 @@ int main(int argc, char **argv) {
         } else if (std::get<bool>(cvars.info("render.ui")->value)) {
             // Task 5.10: the overlay's debug view dropdown (takes effect on the next frame)
             renderView.ui = [&renderView] { stok::drawDebugViewWindow(&renderView.debugView); };
+        }
+        if (std::get<bool>(cvars.info("perf.overlay")->value)) {
+            // Task 10.0: the performance overlay; perf.overlay_freeze shows fixed synthetic numbers (golden image)
+            const bool freeze = std::get<bool>(cvars.info("perf.overlay_freeze")->value);
+            std::function<void()> previous = std::move(renderView.ui);
+            auto frozen = std::make_shared<stok::PerfRecorder>(stok::makeFrozenPerfRecorder());
+            renderView.ui = [previous = std::move(previous), freeze, frozen, &perf] {
+                if (previous) {
+                    previous();
+                }
+                stok::drawPerfOverlay(freeze ? *frozen : perf);
+            };
         }
         if (std::get<bool>(cvars.info("render.test_cube")->value)) {
             const stok::MeshHandle cube = renderer->createMesh(stok::makeColorCube(), "test_cube", &error);
@@ -1304,8 +1352,30 @@ int main(int argc, char **argv) {
         }
         input.endFrame(); // pressed/released and the mouse motion belong to this frame only
         STOK_PROFILE_FRAME();
-        stats.addFrame(std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count());
+        const double frameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+        stats.addFrame(frameMs);
+        {
+            STOK_PROFILE_ZONE("perf record");
+            stok::PerfRecorder::Sample sample;
+            sample.cpuMs = frameMs;
+            if (gpu) { // the newest frame the GPU has finished (up to 2 frames old)
+                for (const stok::GpuPassTime &pass : gpu->passTimes()) {
+                    sample.passes.push_back({pass.name, pass.lastMs});
+                    sample.gpuMs += pass.lastMs;
+                }
+            }
+            if (renderer) {
+                sample.draws = renderer->drawCallsTotal() - perfDrawCalls;
+                sample.triangles = renderer->trianglesDrawnTotal() - perfTriangles;
+                perfDrawCalls = renderer->drawCallsTotal();
+                perfTriangles = renderer->trianglesDrawnTotal();
+            }
+            perf.addFrame(std::move(sample));
+        }
         ++renderedFrames;
+        if (benchmark && renderedFrames == benchmark->warmup) {
+            perf.clear(); // the results cover the frames after the warmup
+        }
 
         // A run that does not present has no vsync to wait for, so do not spin a whole core; a fixed-dt run goes as fast as it can.
         if (fixedDtNanoseconds == 0 && !presenting) { // a presenting run is paced by the present mode (vsync with fifo)
@@ -1319,6 +1389,18 @@ int main(int argc, char **argv) {
     // (it lags by the last frame's sleep), and ticks must be exactly floor(simulated seconds x tick rate).
     const int64_t loopWallNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - loopStart).count();
     const stok::FrameClock::Totals &simulated = clock.totals();
+    perf.publishStats(stats);
+    if (benchmark) {
+        std::string benchError;
+        const fs::path benchOut = options.benchOut ? *options.benchOut : fs::path("bench_" + benchmark->name + ".json");
+        if (!stok::writeBenchmarkResult(benchOut, *benchmark, perf, gpu ? gpu->info().name : std::string(),
+                                        renderer ? renderer->width() : 0, renderer ? renderer->height() : 0, &benchError)) {
+            STOK_LOG_ERROR(Player, "cannot write the benchmark result: {}", benchError);
+            return finish(EXIT_RUNTIME_FAILURE);
+        }
+        std::printf("benchmark %s: %lld frames, cpu p50 %.3f ms, gpu p50 %.3f ms -> %s\n", benchmark->name.c_str(), static_cast<long long>(perf.size()),
+                    perf.cpu().p50, perf.gpu().p50, benchOut.string().c_str());
+    }
     stats.setCounter("sim.wallNanoseconds", loopWallNanoseconds);
     stats.setCounter("sim.simulatedNanoseconds", simulated.simulatedNanoseconds);
     stats.setCounter("sim.frames", renderedFrames);

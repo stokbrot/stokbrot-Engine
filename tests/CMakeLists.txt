@@ -41,6 +41,7 @@ add_executable(stok_tests
     core/cvar_tests.cpp
     core/frame_clock_tests.cpp
     core/frame_stats_tests.cpp
+    core/perf_recorder_tests.cpp
     anim/animation_tests.cpp
     audio/audio_mixer_tests.cpp
     nav/nav_crowd_tests.cpp
@@ -161,6 +162,11 @@ add_test(NAME player_smoke
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/player_smoke.py
             $<TARGET_FILE:stok_player>)
 set_tests_properties(player_smoke PROPERTIES LABELS fast)
+
+# Task 10.0: the perf harness: a short --benchmark run, the bench file, the perf.* stats keys and tools/perf_compare.py (keys only, no timing asserts)
+add_test(NAME perf_smoke
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/perf_smoke.py $<TARGET_FILE:stok_player> ${CMAKE_SOURCE_DIR}/tools/perf_compare.py)
+set_tests_properties(perf_smoke PROPERTIES LABELS fast TIMEOUT 300)
 
 # end-to-end: the player opens the project's game module (Task 8.2); a missing module or a library that is none is refused and the run goes on
 if(STOK_SHARED_ENGINE)
@@ -333,6 +339,13 @@ add_test(NAME golden_hud
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
             ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/hud_work)
 set_tests_properties(golden_hud PROPERTIES LABELS fast TIMEOUT 120)
+
+# Task 10.0: the performance overlay with frozen numbers at 320x180
+add_test(NAME golden_perf_overlay
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/perf_overlay_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
+            ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/perf_overlay_work)
+set_tests_properties(golden_perf_overlay PROPERTIES LABELS fast TIMEOUT 120)
 
 # Task 9.6: the fps_game main menu and settings menu at 640x360
 add_test(NAME golden_menu

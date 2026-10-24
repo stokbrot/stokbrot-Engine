@@ -31,6 +31,8 @@ struct CommandLine {
     std::optional<std::filesystem::path> userDir; // the real folder behind user:// (default: %APPDATA%/Stokbrot/<name>)
     std::optional<double> audioDemo;                // --audio-demo SECONDS (Task 7.9): an audio-only run, no window or GPU
     std::optional<std::filesystem::path> audioDump; // --audio-dump FILE: render the demo offline into a float WAV
+    std::optional<std::string> benchmark;           // --benchmark NAME (Task 10.0): engine_assets/bench/NAME.json sets scene, frames, cvars
+    std::optional<std::filesystem::path> benchOut;  // --bench-out PATH: the result file (default bench_NAME.json)
     bool saveConfig = false;                // write user://user.cfg at the end of a successful run
 };
 

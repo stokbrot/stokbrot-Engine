@@ -50,6 +50,8 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/cvar.cpp
     src/core/frame_clock.cpp
     src/core/frame_stats.cpp
+    src/core/perf_recorder.cpp
+    src/core/benchmark.cpp
     src/core/image.cpp
     src/core/jobs.cpp
     src/core/log.cpp
@@ -87,6 +89,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/renderer.cpp
     src/render/shadow_atlas.cpp
     src/render/shadow_cascades.cpp
+    src/render/perf_overlay.cpp
     src/render/test_scene.cpp
     src/render/ui_input.cpp
     src/render/ui_theme.cpp

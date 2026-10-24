@@ -24,7 +24,7 @@ namespace stok::editor {
 // The layout (which panel sits where) is ImGui's ini text, kept by the caller in user://editor_layout.ini.
 class EditorShell {
   public:
-    static constexpr int PANEL_COUNT = 5;
+    static constexpr int PANEL_COUNT = 6;
     static constexpr int VIEWPORT_PANEL = 1; // index in panels_
 
     // Turns docking on and loads a saved layout. An empty or unusable text (or `forceDefault`) means the default layout is built on the first frame.
@@ -58,6 +58,8 @@ class EditorShell {
     // Task 6.3: what a panel shows instead of its hint; an empty function gives the hint back. `title` is the panel's title ("Hierarchy", "Inspector").
     // The function runs inside the panel's ImGui window every frame it is visible.
     void setPanelContent(std::string_view title, std::function<void()> content);
+    // Task 10.0: makes a closed panel visible (cvar perf.panel opens the Performance panel at startup); false for an unknown title.
+    bool openPanel(std::string_view title);
     // Task 6.8: File > Project Settings... (only with a project open); true once per choice.
     bool takeProjectSettingsRequest() { return std::exchange(projectSettingsRequested_, false); }
     // Windows drawn every frame after the panels (the Project Settings window); empty = none.
@@ -74,6 +76,7 @@ class EditorShell {
         const char *hint; // what will live here
         bool open = true;
         bool drawnLastFrame = false;
+        bool focusPending = false; // openPanel(): bring the tab to the front once
         std::function<void()> content; // replaces the hint
     };
 
@@ -89,6 +92,7 @@ class EditorShell {
         {"Inspector", "The components of the selected entity, generated from reflection (Task 6.3)."},
         {"Assets", "The project's folders and assets with thumbnails (Task 6.6)."},
         {"Console", "The log with filters, cvars and stats (Task 6.8)."},
+        {"Performance", "CPU and GPU frame times, GPU passes and benchmarks (Task 10.0).", false},
     }};
     std::string projectName_;
     bool layoutPending_ = true; // build the default layout in the next draw()

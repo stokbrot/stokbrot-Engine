@@ -8,6 +8,7 @@ add_executable(stok_editor
     src/asset_filter.cpp
     src/console_filter.cpp
     src/console_panel.cpp
+    src/perf_panel.cpp
     src/project_settings.cpp
     src/viewport_tools.cpp
     src/scene_panels.cpp

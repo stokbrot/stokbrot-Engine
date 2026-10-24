@@ -3677,6 +3677,8 @@ uint32_t Renderer::width() const { return impl_->width; }
 uint32_t Renderer::height() const { return impl_->height; }
 int64_t Renderer::framesRendered() const { return impl_->frames; }
 int64_t Renderer::capturesTaken() const { return impl_->captures; }
+int64_t Renderer::drawCallsTotal() const { return impl_->drawCalls; }
+int64_t Renderer::trianglesDrawnTotal() const { return impl_->trianglesDrawn; }
 
 void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.frames", impl_->frames);
@@ -3923,6 +3925,8 @@ void registerRenderCVars(CVarRegistry &registry) {
                               return (v >= 1 && v <= 16) ? std::string() : "must be between 1 and 16, got " + std::to_string(v);
                           });
     registry.add<bool>("render.ui", false, "Draw the Dear ImGui overlay on top of every frame (Task 2.12b; read when the player starts)");
+    registry.add<bool>("perf.overlay", false, "Draw the performance overlay (CPU/GPU frame graph and GPU pass table, Task 10.0; read when the player starts)");
+    registry.add<bool>("perf.overlay_freeze", false, "Show fixed synthetic numbers in the performance overlay instead of the live ones (golden image, Task 10.0)");
     registry.add<bool>("render.ui_test_window", false, "Show the fixed ImGui test window in the overlay (Task 2.12b; needs render.ui)");
     registry.add<bool>("render.test_cube", false, "Draw the test cube (Task 2.7; read when the player starts)");
     registry.add<std::string>("render.test_scene", "", "Draw a named test scene instead: overlap_a, overlap_b, convention, ... spheres, transparent (Task 2.8, 5.2; read when the player starts)",
