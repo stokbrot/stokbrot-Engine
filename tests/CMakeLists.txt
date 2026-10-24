@@ -191,6 +191,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/weapon_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(weapon_scenario PROPERTIES LABELS fast TIMEOUT 300)
+    # Task 9.9: enemies patrol, perceive (sight, hearing), chase around a wall, shoot back, take cover and die
+    add_test(NAME enemy_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/enemy_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(enemy_scenario PROPERTIES LABELS fast TIMEOUT 600)
     # Task 9.6: a scripted mouse clicks through the menus, changes sensitivity and a binding, quits; a second run reads them back
     add_test(NAME menu_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/menu_scenario.py

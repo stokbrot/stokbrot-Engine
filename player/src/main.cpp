@@ -27,6 +27,7 @@
 #include "stok/platform/input_actions.hpp"
 #include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
+#include "stok/runtime/nav_runtime.hpp"
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/save_game.hpp"
@@ -198,6 +199,7 @@ int main(int argc, char **argv) {
     std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
     bool dataHotReload = false;                     // data.hot_reload
     std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is physics (Task 9.1), audio is not connected here
+    std::optional<stok::NavRuntime> nav;            // Task 9.9: navmesh from the static colliders, a crowd for the NavAgent entities
     std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
     stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
     std::optional<stok::PlayerRuntime> player;      // Task 9.2: character controller + camera rig driven by the input actions
@@ -275,6 +277,9 @@ int main(int argc, char **argv) {
         }
         if (player) {
             player->publishStats(stats);
+        }
+        if (nav) {
+            nav->publishStats(stats);
         }
         if (audio) {
             if (options.audioDump) {
@@ -431,6 +436,8 @@ int main(int argc, char **argv) {
     physicsConfig.surfaces = {"default", "stone", "metal", "flesh", "wood", "dirt"}; // Task 9.8: what a Collider's `surface` may name (impact and footstep sounds)
     physics.emplace(world, physicsConfig);
     physics->install();
+    nav.emplace(world); // Task 9.9: after the physics step, before player_move (which hands the agents' velocity to their characters)
+    nav->install();
     player.emplace(world, *physics); // Task 9.2: its systems run after the physics ones
     player->install();
     triggerForward = world.events().subscribe<stok::PhysicsTriggerEvent>([&](const stok::PhysicsTriggerEvent &event) {
@@ -469,6 +476,16 @@ int main(int argc, char **argv) {
                 }
                 return stok::game::RayHit{hit->entity == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(hit->entity), hit->point,
                                           hit->normal, hit->distance, hit->surface};
+            });
+            gameplay->setNavPathBackend([&nav](const glm::vec3 &from, const glm::vec3 &to) {
+                stok::game::NavRoute route;
+                if (nav) {
+                    stok::NavPath path = nav->findPath(from, to);
+                    route.found = path.found();
+                    route.points = std::move(path.points);
+                    route.length = path.length;
+                }
+                return route;
             });
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);

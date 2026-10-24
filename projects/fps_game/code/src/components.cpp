@@ -40,6 +40,28 @@ void registerComponents(stok::TypeRegistry &registry) {
         .field("kills", &Weapon::kills)
         .field("viewBase", &Weapon::viewBase)
         .field("viewBaseSet", &Weapon::viewBaseSet);
+    registry.registerComponent<Enemy>("fps_game.Enemy")
+        .field("route", &Enemy::route).tooltip("Waypoint route to patrol")
+        .field("state", &Enemy::state).tooltip("0 Patrol, 1 Investigate, 2 Chase, 3 Attack, 4 Cover, 5 Dead")
+        .field("waypoint", &Enemy::waypoint)
+        .field("timer", &Enemy::timer)
+        .field("sinceSeen", &Enemy::sinceSeen)
+        .field("fireCooldown", &Enemy::fireCooldown)
+        .field("hasLastKnown", &Enemy::hasLastKnown)
+        .field("lastKnown", &Enemy::lastKnown)
+        .field("searching", &Enemy::searching)
+        .field("coverSpot", &Enemy::coverSpot)
+        .field("coverUsed", &Enemy::coverUsed)
+        .field("heardShots", &Enemy::heardShots)
+        .field("lastHealth", &Enemy::lastHealth)
+        .field("sees", &Enemy::sees)
+        .field("shots", &Enemy::shots)
+        .field("hits", &Enemy::hits);
+    registry.registerComponent<Waypoint>("fps_game.Waypoint")
+        .field("route", &Waypoint::route)
+        .field("order", &Waypoint::order)
+        .field("wait", &Waypoint::wait).range(0.0, 600.0).tooltip("Seconds an enemy waits here");
+    registry.registerComponent<CoverPoint>("fps_game.CoverPoint");
     registry.registerComponent<Mover>("fps_game.Mover")
         .field("velocity", &Mover::velocity).tooltip("Meters per second");
 }

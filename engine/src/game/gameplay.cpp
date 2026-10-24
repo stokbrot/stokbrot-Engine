@@ -176,6 +176,11 @@ void Gameplay::uiSetValue(std::string_view document, std::string_view element, f
     }
 }
 
+NavRoute Gameplay::navPath(const glm::vec3 &from, const glm::vec3 &to) const {
+    ++navPaths_;
+    return navPath_ ? navPath_(from, to) : NavRoute{};
+}
+
 std::optional<RayHit> Gameplay::raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore) const {
     ++raycasts_;
     return raycast_ ? raycast_(origin, direction, maxDistance, ignore) : std::nullopt;
@@ -188,6 +193,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.events_emitted", eventsEmitted_);
     out.setCounter("game.sounds", sounds_);
     out.setCounter("game.raycasts", raycasts_);
+    out.setCounter("game.navPaths", navPaths_);
     out.setCounter("game.ui_calls", uiCalls_);
     out.setCounter("game.system_calls", systemCalls_);
     std::string log;
@@ -290,6 +296,35 @@ void triggerAnim(World &world, EntityId entity, std::string_view trigger) {
     if (AnimatorInput *input = animInput(world, entity)) {
         input->triggers.emplace_back(trigger);
     }
+}
+
+void navMoveTo(World &world, EntityId entity, const glm::vec3 &target, float speed) {
+    if (!isAlive(world, entity)) {
+        return;
+    }
+    if (NavAgent *agent = world.registry().try_get<NavAgent>(toEntity(entity))) {
+        agent->target = target;
+        agent->moveRequested = true;
+        agent->stopRequested = false;
+        if (speed >= 0.0f) {
+            agent->speed = speed;
+        }
+    }
+}
+
+void navStop(World &world, EntityId entity) {
+    if (!isAlive(world, entity)) {
+        return;
+    }
+    if (NavAgent *agent = world.registry().try_get<NavAgent>(toEntity(entity))) {
+        agent->stopRequested = true;
+        agent->moveRequested = false;
+    }
+}
+
+NavRoute navPath(World &world, const glm::vec3 &from, const glm::vec3 &to) {
+    Gameplay *g = gameplay(world);
+    return g ? g->navPath(from, to) : NavRoute{};
 }
 
 std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore) {

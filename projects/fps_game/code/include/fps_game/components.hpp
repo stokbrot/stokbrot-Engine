@@ -69,6 +69,42 @@ struct Weapon {
     bool viewBaseSet = false;
 };
 
+// Enemy AI (Task 9.9, decision 075). An enemy is an entity with Enemy, Health, CharacterController (not playerControlled), NavAgent and a Collider on
+// the "flesh" surface; the numbers are in project://data/enemy.json. States: 0 Patrol, 1 Investigate, 2 Chase, 3 Attack, 4 Cover, 5 Dead.
+struct Enemy {
+    std::string route;           // Waypoint entities with this route name are walked in `order`
+    int state = 0;
+    int waypoint = 0;            // index into the route's sorted waypoints
+    float timer = 0.0f;          // waiting at a waypoint / searching / sitting in cover, seconds left
+    float sinceSeen = 0.0f;      // seconds since the player was last seen (Chase)
+    float fireCooldown = 0.0f;
+    float repath = 0.0f;         // seconds until the chase target is refreshed
+    bool hasLastKnown = false;
+    glm::vec3 lastKnown{0.0f};   // where the player was last seen or heard
+    bool issued = false;         // a move request for the current goal is out
+    bool searching = false;      // Investigate / Cover: arrived, `timer` runs down
+    glm::vec3 coverSpot{0.0f};   // where the enemy retreats to
+    bool coverUsed = false;      // one retreat per life
+    int heardShots = 0;          // the player's Weapon::shots last counted
+    float lastHealth = -1.0f;
+    bool sees = false;           // the player is in sight now (for tests and the inspector)
+    int shots = 0;               // shots fired at the player
+    int hits = 0;                // ... that hit
+    uint32_t seed = 4242u;       // aim error draws from it
+};
+
+// A patrol stop: enemies with `route` equal to this walk to the waypoints of the route by `order` and wait `wait` seconds at each one.
+struct Waypoint {
+    std::string route;
+    int order = 0;
+    float wait = 0.0f;
+};
+
+// A place an enemy may retreat to when hurt: only one the player cannot see is used.
+struct CoverPoint {
+    int unused = 0;
+};
+
 // Describes the game's components to the engine (scene files, the inspector): "fps_game.Health".
 void registerComponents(stok::TypeRegistry &registry);
 

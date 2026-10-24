@@ -27,7 +27,8 @@ float yawOf(const glm::quat &rotation) {
     return std::atan2(-forward.x, -forward.z);
 }
 
-// The entity a rig follows: the one named `follow`, else the first CharacterController.
+// The entity a rig follows: the one named `follow`, else the first playerControlled CharacterController, else the first CharacterController
+// (enemies are characters too, Task 9.9: they must not steal the camera).
 Entity followedEntity(entt::registry &registry, const PlayerCamera &rig) {
     if (!rig.follow.empty()) {
         for (auto [entity, name] : registry.view<Name>().each()) {
@@ -38,6 +39,11 @@ Entity followedEntity(entt::registry &registry, const PlayerCamera &rig) {
         return entt::null;
     }
     const auto view = registry.view<CharacterController>();
+    for (auto [entity, controller] : view.each()) {
+        if (controller.playerControlled) {
+            return entity;
+        }
+    }
     return view.empty() ? Entity(entt::null) : *view.begin();
 }
 
@@ -181,6 +187,11 @@ void PlayerRuntime::move(double dt) {
             input.jump = actions_->tickPressed("Jump", tick_);
             stats_.jumps += input.jump ? 1 : 0;
             ++stats_.moveUpdates;
+        }
+        if (!controller.playerControlled) { // driven by the navigation (Task 9.9): the crowd wants a velocity
+            if (const NavAgent *nav = registry.try_get<NavAgent>(entity)) {
+                input.velocity = nav->velocity;
+            }
         }
         physics->updateCharacter(it->second, input, static_cast<float>(dt));
         if (const auto state = physics->characterState(it->second)) {

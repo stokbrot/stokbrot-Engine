@@ -41,6 +41,14 @@ inline constexpr EntityId NO_ENTITY = 0xFFFFFFFFu;
 using TimerId = uint32_t; // 0 = none
 using HandlerId = uint32_t; // 0 = none
 
+// A walking route over the navmesh (Task 9.9): `found` = the points lead to the target; otherwise they lead to the closest reachable spot (or are
+// empty when start or end is off the mesh).
+struct NavRoute {
+    bool found = false;
+    std::vector<glm::vec3> points;
+    float length = 0.0f;
+};
+
 struct RayHit {
     EntityId entity = NO_ENTITY; // NO_ENTITY when the hit body has no entity
     glm::vec3 point{0.0f};
@@ -58,6 +66,7 @@ struct GameEvent {
 // The services behind the functions. Create one, give it the backends, attach it to the world. The program owns it.
 class STOK_API Gameplay {
   public:
+    using NavPathBackend = std::function<NavRoute(const glm::vec3 &from, const glm::vec3 &to)>;
     using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore)>;
     using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
     using LookBackend = std::function<glm::vec2()>; // (yaw, pitch) of the player camera, radians
@@ -94,6 +103,7 @@ class STOK_API Gameplay {
     Gameplay &operator=(const Gameplay &) = delete;
 
     void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
+    void setNavPathBackend(NavPathBackend backend) { navPath_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
     void setLookKickBackend(LookKickBackend backend) { lookKick_ = std::move(backend); }
@@ -132,6 +142,7 @@ class STOK_API Gameplay {
     void uiSetText(std::string_view document, std::string_view element, std::string_view text);
     void uiSetValue(std::string_view document, std::string_view element, float fraction);
     std::optional<RayHit> raycast(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore = NO_ENTITY) const;
+    NavRoute navPath(const glm::vec3 &from, const glm::vec3 &to) const;
 
     double time() const { return time_; } // simulation seconds
     uint32_t epoch() const { return epoch_; }
@@ -159,6 +170,7 @@ class STOK_API Gameplay {
     World &world_;
     EventBus::Subscription subscription_;
     RaycastBackend raycast_;
+    NavPathBackend navPath_;
     SoundBackend sound_;
     LookBackend look_;
     LookKickBackend lookKick_;
@@ -176,6 +188,7 @@ class STOK_API Gameplay {
     uint32_t nextTimer_ = 1;
     uint32_t nextHandler_ = 1;
     mutable int64_t raycasts_ = 0;
+    mutable int64_t navPaths_ = 0;
     int64_t timersFired_ = 0;
     int64_t eventsEmitted_ = 0;
     int64_t sounds_ = 0;
@@ -205,6 +218,13 @@ STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotati
 STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance,
                                        EntityId ignore = NO_ENTITY); // `ignore`: that entity's body is not hit (a shooter's own capsule)
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+
+// Navigation (Task 9.9, decision 075): the entity needs a CharacterController (not playerControlled) and a NavAgent. navMoveTo starts the walk on
+// the next tick (`speed` < 0 keeps the agent's), navStop ends it; the agent's NavAgent.state / pathStatus say how it goes. navPath asks for a
+// route now (needs the program's navigation backend; empty and not found without it).
+STOK_API void navMoveTo(World &world, EntityId entity, const glm::vec3 &target, float speed = -1.0f);
+STOK_API void navStop(World &world, EntityId entity);
+STOK_API NavRoute navPath(World &world, const glm::vec3 &from, const glm::vec3 &to);
 
 // The game UI (Task 9.5, decision 071): a document is project://ui/<name>.rml, an element is found by its id. uiSetText replaces the element's
 // text, uiSetValue (0..1) sets its width to that share of its parent (health bars). Values are remembered, so they may be set before the

@@ -312,7 +312,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with_module = run(*common, "--project", str(module_dir / "ModuleProject.stokproj"), "--frames", "4")
     c = counters(stats)
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
-          and c.get("game.module.components") == 6 and c.get("game.module.systems") == 9 and c.get("game.module.refused") == 0, str(c))
+          and c.get("game.module.components") == 9 and c.get("game.module.systems") == 10 and c.get("game.module.refused") == 0, str(c))
 
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

@@ -13,5 +13,6 @@ void registerHudSystems(stok::SystemRegistrar &systems);
 void registerMenuSystems(stok::SystemRegistrar &systems); // Task 9.6
 // The weapon (Task 9.8): hitscan from the camera, fire rate, spread, recoil, reload, damage to Health, view-model motion, impact feedback.
 void registerWeaponSystems(stok::SystemRegistrar &systems);
+void registerEnemySystems(stok::SystemRegistrar &systems); // Task 9.9
 
 } // namespace fps_game

@@ -27,7 +27,7 @@ ALLOWED = {
     "render": {"core", "platform", "gpu", "render"},  # the renderer never sees scene/ECS
     "asset": {"core", "platform", "gpu", "render", "asset"},  # decision 023; only editor/player/cooker use it
     "scene": {"core", "scene"},  # the ECS world, components, reflection, scene files; never the GPU (decision 026)
-    "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "anim", "physics", "audio", "runtime"},  # glue: extraction, asset resolution (decision 026), model animation (054), physics bodies (067)
+    "runtime": {"core", "platform", "gpu", "render", "asset", "scene", "anim", "physics", "audio", "nav", "runtime"},  # glue: extraction, asset resolution (decision 026), model animation (054), physics bodies (067), navigation agents (075)
     "physics": {"core", "physics"},
     "audio": {"core", "audio"},
     "nav": {"core", "nav"},
@@ -208,6 +208,7 @@ SELF_TEST_CASES = {
     "render includes scene": ("engine/src/render/a.cpp", '#include <stok/scene/ok.hpp>\n', 1),
     "scene includes physics": ("engine/src/scene/a.cpp", '#include "stok/physics/x.hpp"\n', 1),
     "runtime includes physics": ("engine/src/runtime/a.cpp", '#include "stok/physics/x.hpp"\n', 0),
+    "runtime includes nav": ("engine/src/runtime/a.cpp", '#include "stok/nav/x.hpp"\n', 0),
     "physics includes runtime": ("engine/src/physics/a.cpp", '#include "stok/runtime/x.hpp"\n', 1),
     "scene includes core": ("engine/src/scene/a.cpp", '#include "stok/core/ok.hpp"\n', 0),
     "render includes scene private mirror": ("engine/src/render/a.cpp", '#include "scene/b.hpp"\n#include "../scene/b.hpp"\n', 2),

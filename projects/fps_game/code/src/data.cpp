@@ -33,6 +33,25 @@ void registerData(stok::TypeRegistry &registry) {
         .field("recoilPitch", &WeaponData::recoilPitch).range(0.0, 1.0)
         .field("recoilYaw", &WeaponData::recoilYaw).range(0.0, 1.0)
         .field("recoilRecovery", &WeaponData::recoilRecovery).range(0.0, 10.0);
+    stok::registerStruct<EnemyData>(registry, "fps_game.EnemyData")
+        .field("patrolSpeed", &EnemyData::patrolSpeed).range(0.0, 50.0)
+        .field("chaseSpeed", &EnemyData::chaseSpeed).range(0.0, 50.0)
+        .field("viewDistance", &EnemyData::viewDistance).range(0.0, 1000.0)
+        .field("viewHalfAngle", &EnemyData::viewHalfAngle).range(0.0, 3.2)
+        .field("eyeHeight", &EnemyData::eyeHeight).range(0.0, 5.0)
+        .field("hearingRadius", &EnemyData::hearingRadius).range(0.0, 1000.0)
+        .field("loseSightTime", &EnemyData::loseSightTime).range(0.0, 600.0)
+        .field("searchTime", &EnemyData::searchTime).range(0.0, 600.0)
+        .field("attackRange", &EnemyData::attackRange).range(0.0, 1000.0)
+        .field("fireRate", &EnemyData::fireRate).range(0.1, 100.0)
+        .field("damage", &EnemyData::damage).range(0.0, 10000.0)
+        .field("aimError", &EnemyData::aimError).range(0.0, 1.0)
+        .field("reactionTime", &EnemyData::reactionTime).range(0.0, 60.0)
+        .field("coverBelow", &EnemyData::coverBelow).range(0.0, 1.0)
+        .field("coverTime", &EnemyData::coverTime).range(0.0, 600.0)
+        .field("turnRate", &EnemyData::turnRate).range(0.1, 100.0)
+        .field("repathInterval", &EnemyData::repathInterval).range(0.05, 60.0)
+        .field("corpseSeconds", &EnemyData::corpseSeconds).range(0.0, 600.0);
     stok::registerStruct<AlarmSequence>(registry, "fps_game.AlarmSequence")
         .structList("steps", &AlarmSequence::steps, "fps_game.AlarmStep");
 }

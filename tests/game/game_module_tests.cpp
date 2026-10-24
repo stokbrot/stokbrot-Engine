@@ -98,12 +98,12 @@ TEST_CASE("GameModule: the fps_game module registers its component and its syste
 
     stok::TypeRegistry types;
     CHECK(module->registerTypes(types, &error));
-    CHECK(module->componentCount() == 6); // Health, Door, Trigger, Mover, RayProbe, Weapon
+    CHECK(module->componentCount() == 9); // Health, Door, Trigger, Mover, RayProbe, Weapon, Enemy, Waypoint, CoverPoint
     CHECK(types.find("fps_game.Health") != nullptr);
 
     stok::World world;
     CHECK(module->registerSystems(world, &error));
-    REQUIRE(module->systemCount() == 9); // level_handlers, movers, triggers, doors, ray_probes, hud, menu, weapon, clamp_health
+    REQUIRE(module->systemCount() == 10); // level_handlers, movers, triggers, doors, ray_probes, hud, menu, weapon, enemy_ai, clamp_health
     CHECK(module->systems().back().first == stok::Stage::PostSimulation);
     CHECK(module->systems().back().second == "fps_game.clamp_health");
 

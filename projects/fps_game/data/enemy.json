@@ -1,0 +1,21 @@
+{
+  "$type": "fps_game.EnemyData",
+  "patrolSpeed": 1.5,
+  "chaseSpeed": 4.0,
+  "viewDistance": 25.0,
+  "viewHalfAngle": 0.9,
+  "eyeHeight": 1.6,
+  "hearingRadius": 30.0,
+  "loseSightTime": 4.0,
+  "searchTime": 3.0,
+  "attackRange": 15.0,
+  "fireRate": 2.0,
+  "damage": 8.0,
+  "aimError": 0.05,
+  "reactionTime": 0.3,
+  "coverBelow": 0.4,
+  "coverTime": 3.0,
+  "turnRate": 6.0,
+  "repathInterval": 0.4,
+  "corpseSeconds": 4.0
+}

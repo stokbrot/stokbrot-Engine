@@ -288,9 +288,17 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("stepHeight", &CharacterController::stepHeight).range(0.0, 2.0).step(0.05)
         .field("maxSlopeDegrees", &CharacterController::maxSlopeDegrees).range(0.0, 89.0)
         .field("playerControlled", &CharacterController::playerControlled).tooltip("Moved by the input actions Move, Jump, Crouch, Run");
+    registry.registerComponent<NavAgent>("NavAgent")
+        .field("speed", &NavAgent::speed).range(0.0, 100.0).step(0.1).tooltip("Metres per second along the path")
+        .field("target", &NavAgent::target)
+        .field("moveRequested", &NavAgent::moveRequested).tooltip("Set by the game: start walking to target")
+        .field("stopRequested", &NavAgent::stopRequested)
+        .field("velocity", &NavAgent::velocity).tooltip("Output: wanted horizontal velocity")
+        .field("state", &NavAgent::state).tooltip("Output: 0 Idle, 1 Moving, 2 Arrived, 3 Unreachable, 4 Stuck, 5 OffMesh")
+        .field("pathStatus", &NavAgent::pathStatus).tooltip("Output: 0 Found, 1 Partial, 2 StartOffMesh, 3 EndOffMesh, 4 Failed");
     registry.registerComponent<PlayerCamera>("PlayerCamera")
         .field("mode", &PlayerCamera::mode).enumNames({"FirstPerson", "ThirdPerson"})
-        .field("follow", &PlayerCamera::follow).tooltip("Name of the entity to follow; empty = the first CharacterController")
+        .field("follow", &PlayerCamera::follow).tooltip("Name of the entity to follow; empty = the first playerControlled CharacterController")
         .field("armLength", &PlayerCamera::armLength).range(0.1, 50.0).step(0.1).tooltip("Third person")
         .field("shoulderOffset", &PlayerCamera::shoulderOffset).range(-5.0, 5.0).step(0.1).tooltip("Third person: metres to the right");
     registry.registerComponent<AnimatorComponent>("Animator")

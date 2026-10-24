@@ -57,6 +57,28 @@ struct WeaponData {
     float recoilRecovery = 0.15f; // radians per second the camera comes back to where it was aimed
 };
 
+// The enemies (Task 9.9): project://data/enemy.json, "$type": "fps_game.EnemyData". Reloaded while the game runs.
+struct EnemyData {
+    float patrolSpeed = 1.5f;     // m/s
+    float chaseSpeed = 4.0f;
+    float viewDistance = 25.0f;   // meters
+    float viewHalfAngle = 0.9f;   // radians, the cone of a patrolling or searching enemy (an alerted one sees all around)
+    float eyeHeight = 1.6f;
+    float hearingRadius = 30.0f;  // a shot of the player within this distance alerts the enemy
+    float loseSightTime = 4.0f;   // seconds of chasing a lost player before searching
+    float searchTime = 3.0f;      // seconds spent looking around where the player was last known
+    float attackRange = 15.0f;    // meters: closer than this and in sight, the enemy stands and shoots
+    float fireRate = 2.0f;        // shots per second
+    float damage = 8.0f;          // hit points per hit
+    float aimError = 0.05f;       // half angle of the cone a shot may deviate in, radians
+    float reactionTime = 0.3f;    // seconds between seeing the player and the first shot
+    float coverBelow = 0.4f;      // health fraction under which the enemy retreats to cover once
+    float coverTime = 3.0f;       // seconds in cover
+    float turnRate = 6.0f;        // radians per second
+    float repathInterval = 0.4f;  // seconds between refreshes of the chase target
+    float corpseSeconds = 4.0f;   // a dead enemy is removed after this
+};
+
 // What the HUD shows besides the health (Task 9.5): project://data/hud.json, "$type": "fps_game.HudText". The weapon (Task 9.8) takes the ammo over.
 struct HudText {
     std::string objective = "Find the exit";

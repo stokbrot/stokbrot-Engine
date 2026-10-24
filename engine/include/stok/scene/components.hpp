@@ -127,13 +127,27 @@ struct CharacterController {
     bool playerControlled = false;
 };
 
+// Task 9.9 (decision 075). Next to a CharacterController that is not playerControlled: the NavRuntime walks it over the navmesh. The game writes
+// `target` + `moveRequested` (or `stopRequested`); the system answers with `velocity` (m/s, horizontal, handed to the character by player_move),
+// `state` (NavAgentState: 0 Idle, 1 Moving, 2 Arrived, 3 Unreachable, 4 Stuck, 5 OffMesh) and `pathStatus` of the last request
+// (NavPathStatus: 0 Found, 1 Partial, 2 StartOffMesh, 3 EndOffMesh, 4 Failed). `speed` scales the velocity, so it may change at any time.
+struct NavAgent {
+    float speed = 3.5f;
+    glm::vec3 target{0.0f};
+    bool moveRequested = false;
+    bool stopRequested = false;
+    glm::vec3 velocity{0.0f};
+    int32_t state = 0;
+    int32_t pathStatus = 0;
+};
+
 enum class PlayerCameraMode : uint8_t { FirstPerson, ThirdPerson };
-// Next to a CameraComponent (named PlayerCamera: stok::CameraRig is the rig maths in core): the camera follows the first CharacterController entity (or the entity named `follow`) with mouse look. The
+// Next to a CameraComponent (named PlayerCamera: stok::CameraRig is the rig maths in core): the camera follows the first playerControlled CharacterController entity, else the first one (or the entity named `follow`) with mouse look. The
 // player drives yaw and pitch from the Look action (cvars input.mouse_sensitivity, input.invert_y) and sets the CameraComponent's fovY from
 // the cvar camera.fov; viewModelFovY is left alone. A scene with a PlayerCamera does not get the fly camera.
 struct PlayerCamera {
     PlayerCameraMode mode = PlayerCameraMode::FirstPerson;
-    std::string follow;         // entity name; empty = the first CharacterController
+    std::string follow;         // entity name; empty = the first playerControlled CharacterController
     float armLength = 3.0f;     // third person
     float shoulderOffset = 0.0f; // third person, metres to the right
 };
