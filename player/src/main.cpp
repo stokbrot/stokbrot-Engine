@@ -1127,6 +1127,9 @@ int main(int argc, char **argv) {
 
     using Clock = std::chrono::steady_clock;
     int64_t renderedFrames = 0; // frames that simulated and drew; --frames counts these
+    auto frameDeadline = std::chrono::steady_clock::now(); // render.max_fps
+    auto lastRelease = frameDeadline;
+    std::vector<double> limiterIntervalsUs; // time between two releases of the limiter, for the stats
     int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
     auto lastFrameTime = Clock::now();
     const auto loopStart = lastFrameTime;
@@ -1384,8 +1387,31 @@ int main(int argc, char **argv) {
             perf.clear(); // the results cover the frames after the warmup
         }
 
+        // Task 10.10: render.max_fps holds a real-time run to a frame period. The deadline moves by whole periods (no drift); after a long frame it
+        // restarts from now instead of racing to catch up. Sleep until 1.5 ms before the deadline (Windows sleeps are coarse), spin the rest.
+        const double maxFps = std::get<double>(cvars.info("render.max_fps")->value);
+        const bool limited = fixedDtNanoseconds == 0 && maxFps > 0.0;
+        if (limited) {
+            const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e9 / maxFps));
+            const auto now = std::chrono::steady_clock::now();
+            frameDeadline += period;
+            if (frameDeadline < now) {
+                frameDeadline = now;
+            } else {
+                STOK_PROFILE_ZONE("frame limiter");
+                if (frameDeadline - now > std::chrono::microseconds(1500)) {
+                    std::this_thread::sleep_until(frameDeadline - std::chrono::microseconds(1500));
+                }
+                while (std::chrono::steady_clock::now() < frameDeadline) {
+                    std::this_thread::yield();
+                }
+            }
+            const auto released = std::chrono::steady_clock::now();
+            limiterIntervalsUs.push_back(std::chrono::duration<double, std::micro>(released - lastRelease).count());
+            lastRelease = released;
+        }
         // A run that does not present has no vsync to wait for, so do not spin a whole core; a fixed-dt run goes as fast as it can.
-        if (fixedDtNanoseconds == 0 && !presenting) { // a presenting run is paced by the present mode (vsync with fifo)
+        if (fixedDtNanoseconds == 0 && !presenting && !limited) { // a presenting run is paced by the present mode (vsync with fifo)
             if (const int64_t sleepMs = intCVar("app.frame_sleep_ms"); sleepMs > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
             }
@@ -1407,6 +1433,14 @@ int main(int argc, char **argv) {
         }
         std::printf("benchmark %s: %lld frames, cpu p50 %.3f ms, gpu p50 %.3f ms -> %s\n", benchmark->name.c_str(), static_cast<long long>(perf.size()),
                     perf.cpu().p50, perf.gpu().p50, benchOut.string().c_str());
+    }
+    if (limiterIntervalsUs.size() > 2) { // Task 10.10: the first interval includes the start-up
+        limiterIntervalsUs.erase(limiterIntervalsUs.begin());
+        std::sort(limiterIntervalsUs.begin(), limiterIntervalsUs.end());
+        const auto at = [&](double q) { return static_cast<int64_t>(limiterIntervalsUs[static_cast<size_t>(q * static_cast<double>(limiterIntervalsUs.size() - 1))]); };
+        stats.setCounter("render.limiter.p50Us", at(0.5));
+        stats.setCounter("render.limiter.p95Us", at(0.95));
+        stats.setCounter("render.limiter.maxUs", at(1.0));
     }
     stats.setCounter("sim.wallNanoseconds", loopWallNanoseconds);
     stats.setCounter("sim.simulatedNanoseconds", simulated.simulatedNanoseconds);

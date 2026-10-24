@@ -51,6 +51,12 @@ void registerCoreCVars(CVarRegistry &registry) {
     ranged("sim.max_frame_time_ms", 250, "Longest frame time that is simulated, in ms; longer frames are clamped (read at startup)",
            CVAR_READ_ONLY, 1, 5000);
     ranged("app.background_sleep_ms", 50, "Sleep per loop iteration while the window is minimized or unfocused, in ms", CVAR_NONE, 0, 1000);
+    registry.add<double>("render.max_fps", 0.0,
+                         "Frame limiter in real-time runs, frames per second; 0 = off (a presenting run is then paced by gpu.present_mode). Task 10.10: sleeps, then spins the last 1.5 ms",
+                         CVAR_NONE, [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v == 0.0 || (v >= 10.0 && v <= 1000.0)) ? std::string() : "must be 0 or between 10 and 1000, got " + std::to_string(v);
+                         });
     ranged("app.frame_sleep_ms", 1,
            "Sleep after every real-time frame that is not presented to a window (headless runs), in ms; a presenting run is paced by gpu.present_mode", CVAR_NONE, 0, 100);
 

@@ -176,6 +176,10 @@ The numbers are tested (stairs, slopes, jump height, crouch). What no test can s
 
 The mixing is tested with numbers; what only ears can judge. Run `build\devin\stok_player.exe --audio-demo 12` with headphones (it plays on the default device, no window): does the hum circle you (front, right, behind, left, twice) with the pan and volume you expect, do the footsteps alternate left and right with audible variation (three sounds, small pitch and volume changes), is there any crackle or click (a click at the hum's loop point or when a footstep starts would be a bug), is the loudness comfortable? Also unplug the headphones during a run: it should keep going or fail with a clear message, not hang.
 
+### 10. After Phase 10 (performance gate)
+
+Play the export (or `buildeleasein\stok_player.exe --project projects/fps_game`) in a real window with `--set perf.overlay=1` and judge smoothness: is it steady, does anything hitch when you turn fast or enter a new room? Try `--set render.max_fps=60` and `--set gpu.present_mode=mailbox`. Optionally run `--benchmark level` on a second PC to get min-spec numbers. Not built and left to this gate (decisions 087, 088, 090): parallel command recording and a render thread, texture streaming, `render.frames_in_flight`, `render.low_latency` and the input-to-photon estimate; build them only if you see CPU-bound frames, texture memory trouble or latency you can feel. Meshlets (`render.meshlets=1`, decision 086) are opt-in and measured slower on the current scenes.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

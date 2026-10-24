@@ -1,0 +1,5 @@
+# 090 Frame limiter (Task 10.10)
+
+- Cvar `render.max_fps` (0 = off, else 10..1000): the player holds a real-time run to the period. The deadline advances by whole periods (no drift) and restarts from now after a long frame; it sleeps until 1.5 ms before the deadline and spins/yields the rest. It replaces `app.frame_sleep_ms` while active and is ignored with `--fixed-dt`. Stats `render.limiter.p50Us/p95Us/maxUs` (intervals between releases, first one dropped).
+- Release headless measurements: 60 fps p50 16666 / p95 16949 us (target 16667), 144 fps 6944 / 7002 us, 240 fps 4166 / 4166 us; `player_smoke` asserts p50 and p95 within 0.5 ms at 60 and 200 fps.
+- Not built: `render.frames_in_flight` (the frame count is the compile-time constant `GpuDevice::FRAMES_IN_FLIGHT`, with per-slot buffers everywhere), `render.low_latency` (VK_KHR_present_wait / VK_NV_low_latency2 are only testable on a presenting run with a latency analyzer), the input-to-photon overlay estimate and the fps_game menu entries. They are listed in HUMAN_CHECKS for the gate; `gpu.present_mode` (mailbox/immediate) already covers the main latency lever.

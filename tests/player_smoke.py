@@ -366,6 +366,16 @@ with tempfile.TemporaryDirectory() as tmp:
           r.returncode == EXIT_OK and c.get("sim.frames") == 60 and 70 <= c.get("sim.ticks", 0) <= wall * 60 + 1,
           f"ticks={c.get('sim.ticks')} wall={wall:.2f}s {r.stderr}")
     check("a real-time headless run never counts frames as skipped", c.get("sim.skippedFrames") == 0, c)
+
+    # Task 10.10: the frame limiter holds the interval between frames to the period (p95 within 0.5 ms; the test frames are tiny, so the work fits)
+    for fps in (60, 200):
+        r, c, info = sim("--frames", "120", "--set", f"render.max_fps={fps}")
+        period_us = 1_000_000 / fps
+        check(f"render.max_fps={fps}: the frame interval p50 and p95 are within 0.5 ms of {period_us:.0f} us",
+              r.returncode == EXIT_OK and abs(c.get("render.limiter.p50Us", 0) - period_us) < 500 and abs(c.get("render.limiter.p95Us", 0) - period_us) < 500,
+              f"{c.get('render.limiter.p50Us')} {c.get('render.limiter.p95Us')} {c.get('render.limiter.maxUs')} {r.stderr}")
+    r = run("--frames", "1", "--set", "render.max_fps=5")
+    check("render.max_fps below 10 is refused", r.returncode == EXIT_USAGE and "render.max_fps" in r.stderr, r.stderr)
     # the exact check of the timing, free of process start-up time: the player reports its own loop duration
     simulated_ns, wall_ns, ticks = c.get("sim.simulatedNanoseconds", 0), c.get("sim.wallNanoseconds", 0), c.get("sim.ticks", -1)
     check("real time: ticks are exactly floor(simulated time x 60 Hz)", ticks == simulated_ns * 60 // 1_000_000_000,
