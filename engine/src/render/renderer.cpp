@@ -427,6 +427,7 @@ struct Renderer::Impl {
     bool meshletsThisFrame = false;  // the indirect draws go through the task and mesh stages
     bool meshletsOk = true;          // every culled draw of the frame has meshlets
     bool meshletPipelinesFailed = false;
+    int64_t pipelinesAtFrameStart = 0; // Task 10.9: gpu.pipelines when the last renderFrame began; the stat is the difference
     bool occlusionThisFrame = false; // the culling runs in two phases around a second depth pre-pass
     bool captureVisibleThisFrame = false;
     std::vector<uint8_t> cpuVisible; // captured frames: 1 per position in RenderList::draws that the CPU path recorded
@@ -2159,6 +2160,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     impl_->lightsSubmitted += static_cast<int64_t>(view.list.lights.size());
     STOK_PROFILE_ZONE("Renderer renderFrame");
     GpuDevice &device = *impl_->device;
+    impl_->pipelinesAtFrameStart = device.pipelineStats().created;
     device.beginFrame();
     GpuDevice::Impl &gpu = gpuInternal(device);
     const VkCommandBuffer commands = gpu.frames[gpu.currentSlot].commands;
@@ -4293,6 +4295,8 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.lod.triangles", impl_->lodTriangles);
     stats.setCounter("render.lod.triangles0", impl_->lodTriangles0);
     stats.setCounter("render.lod.reduced", impl_->lodReduced);
+    // Task 10.9: every pipeline is made at startup (cache:// warms it); only the lazy meshlet pipelines can appear here, once
+    stats.setCounter("render.pipelines.createdInFrame", impl_->device->pipelineStats().created - impl_->pipelinesAtFrameStart);
     stats.setCounter("render.meshlets", impl_->meshletsThisFrame ? 1 : 0);
     stats.setCounter("render.meshlets.count", impl_->meshlets.meshletCount());
     stats.setCounter("render.meshlets.bytes", static_cast<int64_t>(impl_->meshlets.bytes()));

@@ -1,0 +1,5 @@
+# 089 Pipeline pre-creation: already at startup, now measured (Task 10.9)
+
+- Every renderer pipeline (34 in the player: lit/EQUAL/depth/shadow/sky/UI/debug/compute passes) is created in `Renderer::create` from one `VkPipelineCache` that is loaded from and saved to `cache://` (Task 2.6). The material variants are fixed by the renderer (opaque, mask-less EQUAL, blend, double-sided), not by cooked materials, so nothing is created at asset load either; creating on worker threads would save the 4 ms (25 ms with a cold cache) of startup.
+- New stat `render.pipelines.createdInFrame` (pipelines created during the last `renderFrame`): 0 on every frame of the `level` benchmark and in the test `GpuScene: no frame creates a pipeline ...`. The only exception is by design: the four meshlet pipelines (decision 086) are created on the first frame with `render.meshlets` on.
+- Not built: worker-thread creation and a cache shipped in the export (the cache regenerates on the first run, 25 ms once). Revisit if startup time becomes a measured problem.

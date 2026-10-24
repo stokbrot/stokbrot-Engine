@@ -353,6 +353,19 @@ TEST_CASE("GpuScene: meshlets draw the same image as the indexed indirect draws 
     INFO("without VK_EXT_mesh_shader the test only checks the fallback (render.meshlets stays 0), frames with meshlets: " << meshletFrames);
 }
 
+TEST_CASE("GpuScene: no frame creates a pipeline once the renderer exists") {
+    CleanRun clean;
+    Scene scene(160, 120);
+    std::string error;
+    TestScene test;
+    REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "occluder_city", &test, &error), error);
+    for (int frame = 0; frame < 5; ++frame) {
+        const RenderView view = viewOf(test.camera, scene.width, scene.height, test.draws, test.lights);
+        scene.renderer->renderFrame(view, true);
+        CHECK_MESSAGE(scene.stats()["render.pipelines.createdInFrame"].get<int64_t>() == 0, "frame " << frame);
+    }
+}
+
 TEST_CASE("GpuScene: level of detail drops triangles with distance, force 0 is the old image and the far image stays close") {
     CleanRun clean;
     Scene scene(160, 120);
