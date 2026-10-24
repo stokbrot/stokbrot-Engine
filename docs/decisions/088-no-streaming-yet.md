@@ -1,0 +1,5 @@
+# 088 Async transfer and mip streaming: measured, not built (Task 10.8)
+
+- Release, `level` benchmark on the 3060 Ti: all uploads of the run are 34 copies, 15.3 MB, 15 ms in total (`gpu.uploads`, `gpu.upload.bytes`, `gpu.upload.ms`); all textures together are 11.2 MB on the GPU (`asset.textures.gpu_bytes`) out of 207 MB used. The asset manager already spreads uploads over frames with a per-update byte budget (`asset.upload.*`).
+- A dedicated transfer queue with timeline semaphores could save at most those 15 ms of load time, and mip streaming (`asset.stream_budget_mb`) has nothing to save with 11 MB of textures. The one-time frame hitch in the benchmark (max 36 ms) comes from pipeline creation (`gpu.pipelines.createMs` 25), which Task 10.9 addresses.
+- The upload call stays synchronous behind `GpuDevice::uploadToBuffer`. Revisit when content has hundreds of MB of textures (the playtest gate or the art budget of Phase 11 will show it); the entry point does not change when the queue is added.
