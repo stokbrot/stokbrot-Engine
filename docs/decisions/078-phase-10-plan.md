@@ -1,0 +1,5 @@
+# 078 Phase 10 plan: measure first, fix the shader, then the full GPU-driven roadmap
+
+- Baseline 2026-10-24 (release export, RTX 3060 Ti, fps level at 1080p): 28.4 ms GPU per frame, 27.7 ms of it the lit scene pass, scaling with pixels and not with lights or shadows; CPU ~2 ms; no frustum culling. Suspect: `pbr.slang` copies `SceneGpu` (~2.5 KB with 36 matrices), `DrawGpu` and `LightGpu` by value per fragment through buffer device addresses.
+- User decisions: keep the full roadmap list (mega-buffers, GPU culling, Hi-Z, LOD, meshlets, threading, streaming, pipeline warm-up, latency), with a perf harness (10.0) and the shader fix (10.1) first; no fixed budget ("as fast as we can get"); perf tooling lives in the engine (recorder, overlay, `--benchmark`) and the editor (Performance panel); the Phase 9 playtest runs in parallel and may reorder tasks.
+- Rules: every task reports before/after from the 10.0 benchmark (median of 3, release, headless); each optimisation keeps the old path behind a cvar with a golden or set comparison until the phase ends; threading is checked with ASan, validation and repeated runs (no TSan with MSVC).
