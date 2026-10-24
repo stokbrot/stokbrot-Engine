@@ -229,6 +229,7 @@ TEST_CASE("GpuScene: frustum culling skips draws outside the view and never chan
         for (int mode = 0; mode < 2; ++mode) {
             RenderView view = viewOf(test.camera, scene.width, scene.height, draws, test.lights);
             view.cull = mode == 0;
+            view.gpuCull = false; // this case checks the CPU path (the GPU path has its own case below)
             view.debugView = debug;
             for (int frame = 0; frame < 3; ++frame) {
                 scene.renderer->renderFrame(view, frame == 2);
@@ -243,5 +244,51 @@ TEST_CASE("GpuScene: frustum culling skips draws outside the view and never chan
         CHECK(culled[1] == 0);
         CHECK(visible[0] + culled[0] == static_cast<int64_t>(draws.size()));
         CHECK(visible[1] == static_cast<int64_t>(draws.size()));
+    }
+}
+
+TEST_CASE("GpuScene: GPU culling draws the same instances and the same image as the CPU path along a camera sweep") {
+    CleanRun clean;
+    Scene scene(128, 128);
+    for (const char *name : {"spheres", "transparent"}) {
+        std::string error;
+        TestScene test;
+        REQUIRE_MESSAGE(buildTestScene(*scene.renderer, name, &test, &error), error);
+        std::vector<MeshDraw> draws;
+        for (int x = -4; x <= 4; ++x) { // a grid of copies around the scene, so the camera turns across the edge of many boxes
+            for (int z = -4; z <= 4; ++z) {
+                for (const MeshDraw &source : test.draws) {
+                    MeshDraw copy = source;
+                    copy.model[12] += static_cast<float>(x) * 7.0f;
+                    copy.model[14] += static_cast<float>(z) * 7.0f;
+                    draws.push_back(copy);
+                }
+            }
+        }
+        int64_t gpuInstances = 0;
+        for (int step = 0; step < 8; ++step) {
+            Camera camera = test.camera;
+            const float angle = static_cast<float>(step) * 0.8f;
+            camera.target = camera.position + glm::vec3(std::sin(angle), 0.1f * static_cast<float>(step % 3) - 0.1f, -std::cos(angle));
+            std::vector<float> images[2];
+            std::vector<uint8_t> visible[2];
+            for (int mode = 0; mode < 2; ++mode) {
+                RenderView view = viewOf(camera, scene.width, scene.height, draws, test.lights);
+                view.gpuCull = mode == 0;
+                view.captureVisible = true;
+                for (int frame = 0; frame < 3; ++frame) {
+                    scene.renderer->renderFrame(view, frame == 2);
+                }
+                images[mode] = scene.hdr();
+                REQUIRE_MESSAGE(scene.renderer->readLastVisible(&visible[mode], &error), error);
+                if (mode == 0) {
+                    gpuInstances += scene.stats()["render.gpuCull.instances"].get<int64_t>();
+                }
+            }
+            CHECK_MESSAGE(visible[0] == visible[1], name << ", step " << step << ": the visible sets differ");
+            CHECK_MESSAGE(images[0] == images[1], name << ", step " << step << ": the image changed with render.gpu_cull");
+            CHECK(std::count(visible[0].begin(), visible[0].end(), uint8_t{1}) < static_cast<int64_t>(draws.size()));
+        }
+        CHECK_MESSAGE(gpuInstances > 0, name << ": nothing went through the GPU path");
     }
 }

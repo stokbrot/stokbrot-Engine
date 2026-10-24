@@ -218,6 +218,7 @@ TEST_CASE("Prepass: draws, pass timing and the switch show up in the stats") {
     REQUIRE_MESSAGE(buildTestScene(*scene.renderer, "transparent", &test, &error), error);
     REQUIRE(test.draws.size() == 4); // the wall and three blend panes: only the wall is opaque
     RenderView view = viewOf(test.camera, 64, 64, test.draws, test.lights);
+    view.gpuCull = false; // the pre-pass draws counted here are the direct ones
     for (int frame = 0; frame < 3; ++frame) {
         scene.renderer->renderFrame(view, false);
     }

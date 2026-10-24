@@ -6,7 +6,7 @@
 
 [shader("fragment")]
 float4 fsMain(VsOut input) : SV_Target {
-    DrawGpu *draw = &pc.draws[pc.drawIndex];
+    DrawGpu *draw = &pc.draws[input.drawId];
     MaterialGpu *material = &pc.materials[draw->material];
     const float4 texel = textures[NonUniformResourceIndex(material->textures0.x)].Sample(colorSampler, input.uv);
     if ((material->info.x & 1u) != 0 && material->baseColor.a * texel.a < float(material->info.y) / 255.0) {

@@ -151,7 +151,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if ((pc.viewFlags & 2u) != 0) {
         pc.overdraw->add(1);
     }
-    DrawGpu *draw = &pc.draws[pc.drawIndex];
+    DrawGpu *draw = &pc.draws[input.drawId];
     MaterialGpu *material = &pc.materials[draw->material];
     SceneGpu *scene = pc.scene;
 

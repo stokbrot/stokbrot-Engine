@@ -1,0 +1,69 @@
+// The GPU records shared by the mesh shaders (lib/mesh_common.slang) and the culling compute shader (cull.slang). They mirror the structs of
+// the same name in engine/src/render/renderer.cpp and render/gpu_culling.hpp (sizes asserted there).
+
+struct DrawGpu {
+    column_major float4x4 model;         // column-major like GLM; the vertex stage multiplies it with SceneGpu.viewProj (Task 10.2)
+    column_major float4x4 previousModel;
+    float4 normalMatrix0;      // inverse transpose of the model's 3x3, one column per vector (w unused)
+    float4 normalMatrix1;
+    float4 normalMatrix2;
+    uint material;             // index into the material buffer
+    uint flags;                // bit 0: axis colours (test aid), bit 1: view-model (uses SceneGpu.viewModelViewProj)
+    uint pickId;               // Task 6.5: DebugView::EntityId
+    uint pad1;
+};
+
+struct MaterialGpu {
+    float4 baseColor;
+    float4 emissive;           // xyz: emissive factor
+    float4 surface;            // x: metallic, y: roughness
+    uint4 info;                // x: flags (bit 0: alpha mask, bit 1: blend, bit 2: double sided), y: alpha cutoff in 1/255 steps
+    uint4 textures0;           // slots in the bindless table: base colour, normal, metallic-roughness, occlusion
+    uint4 textures1;           // x: emissive
+};
+
+static const uint LIGHT_DIRECTIONAL = 0;
+static const uint LIGHT_POINT = 1;
+static const uint LIGHT_SPOT = 2;
+
+struct LightGpu {
+    float4 positionRange;      // xyz: world position (point, spot), w: range in metres (0 = no cut-off)
+    float4 direction;          // xyz: the way the light travels (directional, spot)
+    float4 radiance;           // xyz: colour * intensity: lux for a directional light, candela for point and spot
+    float4 spot;               // x: angle scale, y: angle offset (glTF KHR_lights_punctual)
+    uint4 info;                // x: LIGHT_*, y: 1 = shadowed by the cascades of the scene record (Task 5.5), 2 = by tiles of the shadow atlas (Task 5.6),
+                               // z: first atlas tile, w: number of atlas tiles (1 spot, 6 point)
+};
+
+struct SceneGpu {
+    float4 cameraExposure;     // xyz: camera position in world space, w: exposure (linear multiplier applied to the lit colour)
+    float4 ambient;            // xyz: constant ambient radiance (used while iblParams.y is 0)
+    uint4 counts;              // x: number of lights
+    // Task 5.5, cascaded shadow maps of the shadowed directional light (engine/include/stok/render/shadow_cascades.hpp)
+    float4 cameraForward;      // xyz: the camera's forward axis, w: where the shadows end (camera depth in metres, 0 = no shadows)
+    float4 shadowParams;       // x: normal offset in texels, y: depth bias in metres, z: PCF radius in taps, w: 1 / map size
+    float4 cascadeSplits;      // camera depth where cascade i ends
+    float4 cascadeTexel;       // world size of one texel of cascade i
+    float4 cascadeDepthRange;  // metres between depth 0 and depth 1 of cascade i
+    column_major float4x4 cascadeViewProj[4]; // world -> shadow clip
+    // Task 5.6, the shadow atlas of spot and point lights (engine/include/stok/render/shadow_atlas.hpp)
+    float4 atlasParams;        // x: tiles per row, y: 1 / tiles per row, z: 1 / atlas size in texels, w: tile size in texels
+    // Task 5.7, image-based lighting (engine/src/render/environment.hpp)
+    float4 iblParams;          // x: intensity, y: 1 = light from the environment maps (0: the constant ambient above), z: last specular mip
+    column_major float4x4 atlasViewProj[32]; // per tile: world -> shadow clip; tile i sits at cell (i % tilesPerRow, i / tilesPerRow)
+    column_major float4x4 viewProj;          // Task 10.2: the camera's viewProjection (world -> clip), written for every view
+    column_major float4x4 viewModelViewProj; // the view-model's own (draws with flag bit 1)
+};
+
+// Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)
+struct CullSource {
+    float4 boundsCenter;       // the mesh's box in object space: centre
+    float4 boundsExtent;       // half size
+    float *vertices;           // the mesh's vertices (the vertex stage pulls from here when the draw comes from the indirect buffer)
+    uint indexCount;
+    uint firstIndex;           // counted from the start of the index buffer bound for the bucket
+    int vertexOffset;
+    uint bucket;               // which indirect list the draw goes to, ~0 = the slot is not culled by the GPU
+    uint pad0;
+    uint pad1;
+};

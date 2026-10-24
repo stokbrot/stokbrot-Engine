@@ -911,6 +911,7 @@ int main(int argc, char **argv) {
         renderView.depthPrepass = std::get<bool>(cvars.info("render.depth_prepass")->value);
         renderView.gpuScene = std::get<bool>(cvars.info("render.gpu_scene")->value);
         renderView.cull = std::get<bool>(cvars.info("render.cull")->value);
+        renderView.gpuCull = std::get<bool>(cvars.info("render.gpu_cull")->value);
         renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),
                              .distance = static_cast<float>(std::get<double>(cvars.info("render.shadow.distance")->value)),
                              .splitLambda = static_cast<float>(std::get<double>(cvars.info("render.shadow.lambda")->value)),

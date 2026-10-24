@@ -61,8 +61,10 @@ const FeatureEntry REQUIRED_FEATURES[] = {
     STOK_GPU_FEATURE(core.features, depthBiasClamp, "1.0"),                 // 5.4a shadow depth bias with a clamp
     STOK_GPU_FEATURE(core.features, imageCubeArray, "1.0"),                 // 5.4a cube array views (point shadows, IBL probes)
     STOK_GPU_FEATURE(core.features, shaderStorageImageExtendedFormats, "1.0"), // 5.4a storage images in rg16f, r16f, ... (post, IBL)
+    STOK_GPU_FEATURE(core.features, multiDrawIndirect, "1.0"),              // 10.3b one indirect call draws a whole list
     STOK_GPU_FEATURE(v11, shaderDrawParameters, "1.1"),                     // 2.7 base vertex/instance in shaders
     STOK_GPU_FEATURE(v12, bufferDeviceAddress, "1.2"),                      // 2.7 vertex pulling
+    STOK_GPU_FEATURE(v12, drawIndirectCount, "1.2"),                        // 10.3b the GPU decides how many draws of the list run
     STOK_GPU_FEATURE(v12, scalarBlockLayout, "1.2"),                        // 2.7 C++-like buffer layout
     STOK_GPU_FEATURE(v12, timelineSemaphore, "1.2"),                        // 2.3 frame sync
     STOK_GPU_FEATURE(v12, descriptorIndexing, "1.2"),                       // 2.10 bindless

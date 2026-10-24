@@ -6,6 +6,7 @@
 #include "render/environment.hpp"
 #include "render/post.hpp"
 #include "render/geometry_arena.hpp"
+#include "render/gpu_culling.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
 #include "stok/core/cvar.hpp"
@@ -399,6 +400,19 @@ struct Renderer::Impl {
     Post post;
     Skinning skinning; // Task 7.8c
     GeometryArena arena; // Task 10.2: all vertices and indices
+    // Task 10.3b: GPU culling. A bucket is one indirect list: the draws of the meshes of one arena chunk (one index buffer) and one cull side.
+    GpuCulling culling;
+    struct IndirectBucket {
+        VkBuffer indexBuffer = VK_NULL_HANDLE;
+        bool doubleSided = false;
+        uint32_t capacity = 0; // instances that can land in it
+    };
+    std::vector<IndirectBucket> buckets;
+    bool gpuCullThisFrame = false;
+    bool captureVisibleThisFrame = false;
+    std::vector<uint8_t> cpuVisible; // captured frames: 1 per position in RenderList::draws that the CPU path recorded
+    uint32_t preparedSlot = 0;       // the frame slot of the last prepareDraws
+    int64_t gpuCullInstances = 0;    // the last frame's instances tested on the GPU
     RgState bloomState;
     RgState histogramState;
     RgState exposureState;
@@ -435,6 +449,7 @@ constexpr uint32_t PUSH_CONSTANT_BYTES = 128;
 // mesh's vertices, of the scene record and the lights (both in the scene buffer), and which draw of the draw buffer this is.
 constexpr uint32_t MESH_VIEW_FLAG_NORMALS = 1u << 0;
 constexpr uint32_t MESH_VIEW_FLAG_COUNT_OVERDRAW = 1u << 1; // Task 5.3
+constexpr uint32_t MESH_VIEW_FLAG_INDIRECT = 1u << 8;       // Task 10.3b: the draw comes from an indirect list (firstInstance = the instance slot)
 struct MeshPushConstants {
     uint64_t drawAddress;
     uint64_t materialAddress;
@@ -442,10 +457,11 @@ struct MeshPushConstants {
     uint64_t sceneAddress;
     uint64_t lightAddress;
     uint64_t overdrawAddress; // Task 5.3: the fragment counter (0 when not counting)
+    uint64_t sourceAddress;   // Task 10.3b: the CullSource table, read when viewFlags has MESH_VIEW_FLAG_INDIRECT (0 otherwise)
     uint32_t drawIndex;
     uint32_t viewFlags; // MESH_VIEW_FLAG_*
 };
-static_assert(sizeof(MeshPushConstants) == 56);
+static_assert(sizeof(MeshPushConstants) == 64);
 static_assert(sizeof(MeshPushConstants) <= PUSH_CONSTANT_BYTES);
 
 // out = a * b, all column-major 4x4
@@ -1397,6 +1413,9 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         return false;
     }
     arena.create(*device);
+    if (!culling.create(*device, *vfs, error)) {
+        return false;
+    }
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1490,6 +1509,7 @@ void Renderer::Impl::destroyPipelines() {
     environment.destroy();
     post.destroy();
     skinning.destroy();
+    culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
         atlasView = VK_NULL_HANDLE;
@@ -2140,6 +2160,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // Task 7.8c: the skinning pre-pass writes the deformed vertices the later passes pull from (its barrier is recorded by Skinning::record)
     const bool skins = impl_->skinning.any();
     const RgPass skinPass = skins ? graph.addPass("skin", true) : 0;
+    // Task 10.3b: the culling pass builds the indirect draw lists of the depth pre-pass and the lit pass (its barriers are recorded by GpuCulling::record)
+    const bool gpuCulls = impl_->gpuCullThisFrame;
+    const RgPass cullPass = gpuCulls ? graph.addPass("cull", true) : 0;
     const bool iblRuns = impl_->iblThisFrame;
     const RgPass iblPass = iblRuns ? graph.addPass("ibl", true) : 0;
     if (iblRuns) {
@@ -2249,6 +2272,45 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         emit();
         impl_->skinning.record(commands);
         device.endPass();
+    };
+
+    const auto recordCull = [&] {
+        device.beginPass("cull");
+        STOK_PROFILE_ZONE("cull pass");
+        emit();
+        const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        impl_->culling.record(commands, frameData.drawAddress, frameData.sceneAddress);
+        device.endPass();
+    };
+
+    // Task 10.3b: draws every bucket with one indirect call (the compute pass wrote the commands and how many of them there are)
+    const auto drawIndirectBuckets = [&](bool depthOnly, const VkViewport &viewport, const VkRect2D &scissor, uint32_t viewFlags) {
+        STOK_PROFILE_ZONE("indirect draws");
+        const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        for (uint32_t bucketIndex = 0; bucketIndex < impl_->buckets.size(); ++bucketIndex) {
+            const Impl::IndirectBucket &bucket = impl_->buckets[bucketIndex];
+            const int doubleSided = bucket.doubleSided ? 1 : 0;
+            const VkPipeline pipeline = depthOnly ? impl_->depthPipelines[doubleSided]
+                                                  : (impl_->prepassThisFrame ? impl_->litEqualPipelines[doubleSided] : impl_->litPipelines[0][doubleSided]);
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            vkCmdSetViewport(commands, 0, 1, &viewport);
+            vkCmdSetScissor(commands, 0, 1, &scissor);
+            MeshPushConstants constants{};
+            constants.drawAddress = frameData.drawAddress;
+            constants.materialAddress = frameData.materialAddress;
+            constants.sceneAddress = frameData.sceneAddress;
+            if (!depthOnly) {
+                constants.lightAddress = frameData.sceneAddress + sizeof(SceneGpu);
+                constants.overdrawAddress = impl_->countingThisFrame ? frameData.overdrawAddress : 0;
+            }
+            constants.sourceAddress = impl_->culling.sourceAddress();
+            constants.viewFlags = viewFlags | MESH_VIEW_FLAG_INDIRECT;
+            vkCmdPushConstants(commands, impl_->quadLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(constants), &constants);
+            vkCmdBindIndexBuffer(commands, bucket.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirectCount(commands, impl_->culling.commandBuffer(), impl_->culling.commandOffset(bucketIndex), impl_->culling.counterBuffer(),
+                                          GpuCulling::counterOffset(bucketIndex), bucket.capacity, GpuCulling::COMMAND_BYTES);
+            ++impl_->drawCalls;
+        }
     };
 
     const auto recordIbl = [&] {
@@ -2387,6 +2449,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         VkPipeline bound = VK_NULL_HANDLE;
         uint32_t drawIndex = 0;
         VkBuffer boundIndex = VK_NULL_HANDLE;
+        drawIndirectBuckets(true, viewport, scissor, 0);
         for (const PreparedDraw &draw : impl_->prepared) {
             ++drawIndex;
             if (draw.depthPipeline == VK_NULL_HANDLE) {
@@ -2477,7 +2540,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 vkCmdDraw(commands, 3, 1, 0, 0);
                 ++impl_->drawCalls;
             }
-            if (!impl_->prepared.empty()) {
+            if (!impl_->prepared.empty() || !impl_->buckets.empty()) {
                 STOK_PROFILE_ZONE("draw meshes");
                 const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
                 const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
@@ -2491,6 +2554,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 viewModelViewport.minDepth = 1.0f - impl_->viewModelDepthRange;
                 viewModelViewport.maxDepth = 1.0f;
                 VkBuffer boundIndex = VK_NULL_HANDLE;
+                if (impl_->gpuCullThisFrame) {
+                    drawIndirectBuckets(false, viewport, scissor,
+                                        (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) | (view.debugView == DebugView::Wireframe ? 4u : 0u) |
+                                            (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
+                                            (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u));
+                }
                 for (const PreparedDraw &draw : impl_->prepared) {
                     const bool viewModelDraw = drawIndex >= impl_->viewModelBase;
                     const VkViewport &drawViewport = viewModelDraw ? viewModelViewport : viewport;
@@ -2722,6 +2791,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         const RgPass id = passPlan.pass;
         if (skins && id == skinPass) {
             recordSkin();
+        } else if (gpuCulls && id == cullPass) {
+            recordCull();
         } else if (iblRuns && id == iblPass) {
             recordIbl();
         } else if (shadows && id == shadowPass) {
@@ -3026,6 +3097,21 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     FrameData &frame = frameData[gpu.currentSlot];
     skinning.begin(gpu.currentSlot);
     arena.collect();
+    // Task 10.3b: the GPU does the culling of the opaque and masked static draws of lit views (decided here: the candidate loop below fills the table)
+    const bool gpuCullWanted = culling.created() && view.gpuCull && view.cull && view.gpuScene && !unlitDebugView(view.debugView) &&
+                               view.debugView != DebugView::Overdraw;
+    buckets.clear();
+    gpuCullThisFrame = false;
+    gpuCullInstances = 0;
+    captureVisibleThisFrame = view.captureVisible;
+    preparedSlot = gpu.currentSlot;
+    cpuVisible.clear();
+    if (view.captureVisible) {
+        cpuVisible.assign(view.list.draws.size(), 0);
+    }
+    if (culling.created()) {
+        culling.begin(gpu.currentSlot, gpuCullWanted ? static_cast<uint32_t>(view.list.draws.size()) : 0u);
+    }
     if (frame.overdrawPending) { // the frame that used this slot is finished (beginFrame waited for it)
         {
             std::lock_guard lock(gpu.resourceMutex);
@@ -3350,9 +3436,40 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             STOK_VERIFY(material != nullptr, "MeshDraw holds a destroyed material handle");
             materialIndex = material->index;
         }
+        if (gpuCullWanted && !viewModelDraw && draw.skinMatrices == nullptr && (materialRecords[materialIndex].info[0] & MATERIAL_FLAG_BLEND) == 0) {
+            // the compute pass tests it and draws it from an indirect list (when the bucket table has room)
+            const VkBuffer indexBuffer = arena.buffer(mesh->geometry);
+            const bool doubleSided = (materialRecords[materialIndex].info[0] & MATERIAL_FLAG_DOUBLE_SIDED) != 0;
+            uint32_t bucket = 0;
+            while (bucket < buckets.size() && (buckets[bucket].indexBuffer != indexBuffer || buckets[bucket].doubleSided != doubleSided)) {
+                ++bucket;
+            }
+            if (bucket == buckets.size() && buckets.size() < GpuCulling::MAX_BUCKETS) {
+                buckets.push_back({indexBuffer, doubleSided, 0});
+            }
+            if (bucket < buckets.size()) {
+                CullSource source{};
+                for (int axis = 0; axis < 3; ++axis) {
+                    source.boundsCenter[axis] = 0.5f * (mesh->boundsMin[axis] + mesh->boundsMax[axis]);
+                    source.boundsExtent[axis] = 0.5f * (mesh->boundsMax[axis] - mesh->boundsMin[axis]);
+                }
+                source.vertices = mesh->vertexAddress;
+                source.indexCount = drawCount;
+                source.firstIndex = draw.firstIndex + mesh->indexBase;
+                source.vertexOffset = draw.vertexOffset;
+                source.bucket = bucket;
+                culling.set(static_cast<uint32_t>(&draw - view.list.draws.data()), source);
+                ++buckets[bucket].capacity;
+                ++gpuCullInstances;
+                continue;
+            }
+        }
         if (view.cull && !viewModelDraw && draw.skinMatrices == nullptr && outsideFrustum(draw, *mesh)) {
             ++drawsCulled;
             continue;
+        }
+        if (view.captureVisible) {
+            cpuVisible[static_cast<size_t>(&draw - view.list.draws.data())] = 1;
         }
         PreparedDraw entry;
         entry.mesh = mesh;
@@ -3393,7 +3510,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
 
     drawsOpaque = drawsBlend = 0;
     // Task 5.3: with the pre-pass the opaque and masked draws are drawn depth-only first and then lit with EQUAL; blend draws are never in it
-    prepassThisFrame = lit && !overdrawView && view.depthPrepass && std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; });
+    prepassThisFrame = lit && !overdrawView && view.depthPrepass &&
+                       (gpuCullInstances > 0 || std::any_of(candidates.begin(), candidates.end(), [](const Candidate &c) { return !c.blend; }));
     const auto appendCandidate = [&](const Candidate &candidate, bool viewModel) {
         PreparedDraw entry = candidate.entry;
         const int doubleSided = candidate.doubleSided ? 1 : 0;
@@ -3424,6 +3542,15 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         appendCandidate(candidate, true);
     }
     shadowDrawBase = static_cast<uint32_t>(prepared.size());
+    if (gpuCullInstances > 0) {
+        uint32_t capacities[GpuCulling::MAX_BUCKETS];
+        for (size_t i = 0; i < buckets.size(); ++i) {
+            capacities[i] = buckets[i].capacity;
+        }
+        culling.finish(capacities, static_cast<uint32_t>(buckets.size()), view.captureVisible);
+        gpuCullThisFrame = true;
+        drawsOpaque += gpuCullInstances; // (drawn if visible)
+    }
     if (!gpuScene) { // the casters follow the colour draws; with render.gpu_scene they use the records of the instances
         for (size_t i = 0; i < casterSources.size(); ++i) {
             const MeshDraw &draw = *casterSources[i].draw;
@@ -3789,6 +3916,23 @@ bool Renderer::readLastCapture(ImageRgba8 *out, std::string *error) {
     return true;
 }
 
+bool Renderer::readLastVisible(std::vector<uint8_t> *flags, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer readLastVisible");
+    STOK_ASSERT(flags != nullptr, "readLastVisible needs an output vector");
+    if (!impl_->captureVisibleThisFrame) {
+        return fail(error, "the last frame was not rendered with RenderView::captureVisible");
+    }
+    impl_->device->waitIdle();
+    *flags = impl_->cpuVisible;
+    std::vector<uint8_t> gpuFlags;
+    if (impl_->gpuCullThisFrame && impl_->culling.readFlags(impl_->preparedSlot, &gpuFlags)) {
+        for (size_t i = 0; i < flags->size() && i < gpuFlags.size(); ++i) {
+            (*flags)[i] |= gpuFlags[i];
+        }
+    }
+    return true;
+}
+
 bool Renderer::readLastHdrCapture(std::vector<float> *rgba, std::string *error) {
     STOK_PROFILE_ZONE("Renderer readLastHdrCapture");
     STOK_ASSERT(rgba != nullptr, "readLastHdrCapture needs an output vector");
@@ -3878,6 +4022,10 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.meshArena.usedBytes", impl_->arena.usedBytes());
     stats.setCounter("render.meshArena.blocks", impl_->arena.blocks());
     stats.setCounter("render.visible", impl_->drawsVisible);
+    stats.setCounter("render.gpuCull.instances", impl_->gpuCullInstances); // tested on the GPU this frame
+    stats.setCounter("render.gpuCull.visible", impl_->culling.created() ? impl_->culling.lastVisible() : 0); // drawn by the last finished frame of this slot
+    stats.setCounter("render.gpuCull.buckets", static_cast<int64_t>(impl_->buckets.size()));
+    stats.setCounter("render.gpuCull.bytes", static_cast<int64_t>(impl_->culling.bytes()));
     stats.setCounter("render.culled", impl_->drawsCulled);
     stats.setCounter("render.instances.total", impl_->instancesTotal);
     stats.setCounter("render.instances.updated", impl_->instancesUpdated);
@@ -4156,6 +4304,7 @@ void registerRenderCVars(CVarRegistry &registry) {
                          });
     vec3("render.ambient", "0.2 0.2 0.25", "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the player starts)");
     registry.add<bool>("render.depth_prepass", true, "Draw opaque meshes depth-only first, then shade each pixel once (Task 5.3; the image is identical; read when the player starts)");
+    registry.add<bool>("render.gpu_cull", true, "Cull the opaque and masked static draws on the GPU and draw them from indirect lists (Task 10.3b; off: the CPU path, the image is identical; read when the player starts)");
     registry.add<bool>("render.cull", true, "Skip colour-pass draws outside the camera frustum (Task 10.3; off: record every draw, the image is identical; read when the player starts)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

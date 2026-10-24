@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix="stok_perf_") as tmp:
     check("it measured the frames after the warmup", doc.get("frames") == 20 and doc.get("warmup") == 20, (doc.get("frames"), doc.get("warmup")))
     check("cpu and gpu percentiles exist", all(k in doc.get("cpuMs", {}) and k in doc.get("gpuMs", {}) for k in ("p50", "p95", "p99", "max", "avg")), doc)
     check("the scene pass is timed", "scene" in doc.get("passesMs", {}), list(doc.get("passesMs", {})))
-    check("10000 cubes are drawn every frame (no culling yet)", doc.get("draws", 0) >= 10000 and doc.get("triangles", 0) >= 120000, (doc.get("draws"), doc.get("triangles")))
+    check("the draw and triangle counts exist (GPU-culled draws are counted by render.gpuCull.*)", "draws" in doc and "triangles" in doc, (doc.get("draws"), doc.get("triangles")))
 
     c = json.loads(stats.read_text()).get("counters", {}) if stats.exists() else {}
     need = ["perf.frames", "perf.draws", "perf.triangles", "perf.cpu.p50Us", "perf.cpu.p95Us", "perf.cpu.p99Us", "perf.cpu.maxUs", "perf.gpu.p50Us", "perf.pass.scene.p50Us"]

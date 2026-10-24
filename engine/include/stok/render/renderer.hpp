@@ -334,6 +334,12 @@ struct RenderView {
     // are not recorded (stats render.visible / render.culled). Skinned and view-model draws are never culled, and neither are shadow casters
     // (a caster outside the view can shadow into it). Off: every draw is recorded. The image is identical.
     bool cull = true;
+    // Task 10.3b (render.gpu_cull): the culling above runs on the GPU for the opaque and masked static draws of lit views (render.gpu_scene on): a
+    // compute pass tests every instance and builds indirect draw lists, so the CPU neither tests nor records those draws (stats render.gpuCull.*).
+    // Off: the CPU path of Task 10.3a. The image is identical.
+    bool gpuCull = true;
+    // Task 10.3b: keep which instances (positions in RenderList::draws) were drawn, for Renderer::readLastVisible (tests; costs a copy per frame).
+    bool captureVisible = false;
     // Task 5.3: count the lit fragment invocations on the GPU (stats render.overdraw.fragments; shows up two frames later, when the frame
     // slot is reused). Costs an atomic per fragment, so it is off by default.
     bool countOverdraw = false;
@@ -409,6 +415,9 @@ class STOK_API Renderer {
     // The same frame before the blit to the 8-bit target (Task 2.11): width() * height() * 4 linear floats (R, G, B, A, row 0 at
     // the top), as drawn into the RGBA16F scene target, so values above 1.0 are still there. Waits until the GPU is idle.
     bool readLastHdrCapture(std::vector<float> *rgba, std::string *error);
+    // Task 10.3b: which draws of the last frame rendered with RenderView::captureVisible reached the colour pass (one byte per position in
+    // RenderList::draws: 1 = recorded or, with render.gpu_cull, passed the GPU test; shadow-only and hidden draws are 0). Waits until the GPU is idle.
+    bool readLastVisible(std::vector<uint8_t> *flags, std::string *error);
     // Task 5.7: one mip level of a precomputed environment map (see EnvironmentMap), as linear floats; `size` gets its side in texels. Waits until the
     // GPU is idle. False and a message if the maps were never computed (no lit frame with an environment yet) or the mip does not exist.
     bool readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error);
