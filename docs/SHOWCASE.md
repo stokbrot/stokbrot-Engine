@@ -6,7 +6,10 @@ PBR sample spheres on a plinth and five bouncing physics balls (motion for TAA).
 
 ## Look at it yourself
 
+The player only loads cooked assets (`cache://cooked`). Cook once, otherwise every model and texture falls back to the checker/cube and the scene looks untextured:
+
 ```
+build\dev\bin\stok_cooker.exe cook --project projects/showcase
 build\dev\bin\stok_player.exe --project projects/showcase
 ```
 
