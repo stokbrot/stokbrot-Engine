@@ -1,0 +1,19 @@
+{
+  "$type": "stok.ParticleEffect",
+  "additive": true,
+  "burst": 6,
+  "lifetimeMin": 0.06,
+  "lifetimeMax": 0.06,
+  "speedMin": 1.0,
+  "speedMax": 4.0,
+  "coneAngle": 0.35,
+  "radius": 0.02,
+  "sizeStart": 0.22,
+  "sizeEnd": 0.05,
+  "color0": [8.0, 4.5, 1.2, 1.0],
+  "color1": [3.0, 0.8, 0.1, 0.0],
+  "gravity": [0.0, 0.0, 0.0],
+  "drag": 2.0,
+  "softness": 0.0,
+  "spin": 3.0
+}

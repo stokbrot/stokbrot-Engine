@@ -64,6 +64,8 @@ class STOK_API DataStore {
     void suspend();
     void resume();
 
+    // The names (file names without extension) of the files that are loaded, in alphabetical order.
+    std::vector<std::string> names() const;
     size_t fileCount() const { return entries_.size(); }
     int64_t reloadAttempts() const { return reloads_ + failures_; } // changed files read since the start, good or bad (plus first reads that failed)
     size_t loadedCount() const;

@@ -59,6 +59,17 @@ bool Gameplay::registerSystems() {
 void Gameplay::tick(double dt) {
     STOK_PROFILE_ZONE("Gameplay::tick");
     time_ += dt;
+    for (auto it = effects_.begin(); it != effects_.end();) {
+        if (it->until <= time_ || !isAlive(world_, it->entity)) {
+            if (isAlive(world_, it->entity)) {
+                world_.destroy(toEntity(it->entity));
+                ++effectsExpired_;
+            }
+            it = effects_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     // a timer may make or cancel timers: fire by id, one at a time, earliest first
     for (;;) {
         Timer *next = nullptr;
@@ -189,6 +200,31 @@ EntityId Gameplay::spawnDecal(const glm::vec3 &position, const glm::vec3 &normal
     return id;
 }
 
+EntityId Gameplay::spawnEffect(std::string_view name, const glm::vec3 &position, const glm::vec3 &direction, float seconds) {
+    STOK_PROFILE_ZONE("spawnEffect");
+    constexpr size_t MAX_EFFECTS = 128;
+    const float length = glm::length(direction);
+    const glm::vec3 z = length > 1e-6f ? direction / length : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 up = std::abs(z.y) > 0.9f ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 x = glm::normalize(glm::cross(up, z));
+    const glm::vec3 y = glm::cross(z, x);
+    const glm::quat rotation = glm::normalize(glm::quat_cast(glm::mat3(x, y, z)));
+    while (effects_.size() >= MAX_EFFECTS) {
+        if (isAlive(world_, effects_.front().entity)) {
+            world_.destroy(toEntity(effects_.front().entity));
+        }
+        effects_.pop_front();
+    }
+    const EntityId id = spawn(world_, "effect", position);
+    entt::registry &reg = world_.registry();
+    reg.get<Transform>(toEntity(id)).rotation = rotation;
+    ParticleEmitter &emitter = reg.emplace<ParticleEmitter>(toEntity(id));
+    emitter.effect = std::string(name);
+    emitter.serial = ++effectSerial_;
+    effects_.push_back({id, time_ + std::max(seconds, 0.0f)});
+    return id;
+}
+
 void Gameplay::uiShow(std::string_view document) {
     ++uiCalls_;
     if (ui_.show) {
@@ -237,6 +273,8 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.decals", decalSerial_);
     out.setCounter("game.decals.live", static_cast<int64_t>(decals_.size()));
     out.setCounter("game.decals.reused", decalsReused_);
+    out.setCounter("game.effects", effectSerial_);
+    out.setCounter("game.effects.live", static_cast<int64_t>(effects_.size()));
     out.setCounter("game.navPaths", navPaths_);
     out.setCounter("game.ui_calls", uiCalls_);
     out.setCounter("game.system_calls", systemCalls_);
@@ -432,6 +470,11 @@ void playSound(World &world, std::string_view name, const glm::vec3 &position) {
 EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size) {
     Gameplay *g = gameplay(world);
     return g ? g->spawnDecal(position, normal, size) : NO_ENTITY;
+}
+
+EntityId spawnEffect(World &world, std::string_view name, const glm::vec3 &position, const glm::vec3 &direction, float seconds) {
+    Gameplay *g = gameplay(world);
+    return g ? g->spawnEffect(name, position, direction, seconds) : NO_ENTITY;
 }
 
 void uiShow(World &world, std::string_view document) {

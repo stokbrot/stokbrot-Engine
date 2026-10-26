@@ -60,8 +60,10 @@ void fire(stok::World &world, Weapon &weapon, const WeaponData &data, game::Enti
                                    up * (randomSigned(weapon.seed) * std::tan(data.spread)));
     }
     game::playSound(world, "weapon.fire", origin);
+    game::spawnEffect(world, "muzzle_flash", origin + direction * 0.6f, direction, 0.1f); // Task 11.6: a short additive burst at the muzzle
     if (const auto hit = game::raycast(world, origin, direction, data.range, shooter)) {
         impactFeedback(world, *hit);
+        game::spawnEffect(world, "impact_sparks", hit->point + hit->normal * 0.02f, hit->normal, 0.1f); // Task 11.6: sparks off the surface
         const bool living = game::alive(world, hit->entity) && world.registry().try_get<Health>(static_cast<stok::Entity>(hit->entity)) != nullptr;
         if (!living) {
             game::spawnDecal(world, hit->point, hit->normal, 0.25f); // Task 11.5: a bullet hole stays on walls and floors (a body that moves keeps none)

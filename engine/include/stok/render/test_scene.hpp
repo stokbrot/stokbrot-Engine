@@ -47,6 +47,8 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   motion       (Task 11.1) a ground, a still box and a box that moved 0.1 m to the right since the last frame (previousModel), seen by a camera
 //                that turned a little to the left: the motion vectors are the camera motion everywhere except on the moving box.
 //   taa          (Task 11.2) thin leaning poles, a fence of thin slats and fine stripes on a wall: what aliases without anti-aliasing.
+//   particles    (Task 11.6) the decals scene's ground, wall and pillar with three emitters: rising smoke, a burst of sparks off the wall, a flame.
+//   many_particles (Task 11.6) the benchmark: ten big soft smoke emitters that fill the pool (render.particles.max).
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,
@@ -63,6 +65,9 @@ struct TestScene {
     std::vector<RenderLight> lights;
     // Task 11.5: the decals of the scene (oldest first); the player passes them on when render.decals is on
     std::vector<RenderDecal> decals;
+    // Task 11.6: the particle emitters of the scene and the effects they use (buildTestScene already handed the effects to the renderer)
+    std::vector<ParticleEffect> particleEffects;
+    std::vector<RenderParticleEmitter> particles;
     float ambient[3] = {0.0f, 0.0f, 0.0f};
     bool ownLighting = false;
     // Task 5.9: the owner of the view (RenderList::owner; draws with MeshDraw::owner = this are the owner's) and the field of view of the

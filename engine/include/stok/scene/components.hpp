@@ -95,6 +95,14 @@ struct Decal {
     int64_t serial = 0;                  // spawn order (the facade counter); lower = older
 };
 
+// A GPU particle emitter (Task 11.6, decision 097): the entity's transform places it, the effect points along local +Z. `effect` is the name of a
+// project://particles/<name>.json; an unknown name emits nothing. The burst of the effect fires when the entity first shows up in a frame.
+struct ParticleEmitter {
+    std::string effect;
+    float rateScale = 1.0f; // multiplies the effect's rate
+    int64_t serial = 0;     // identity of one spawned effect (the facade counter; 0 = the entity's own id): a new serial fires the burst again
+};
+
 // Physics components (Task 9.1, decision 067). The `runtime` module (PhysicsRuntime) turns them into bodies of the physics world; this module only
 // holds the data. A Collider alone is a static body (a trigger one is kinematic, in the "trigger" layer); a RigidBody next to it says how it moves.
 enum class BodyKind : uint8_t { Static, Kinematic, Dynamic };

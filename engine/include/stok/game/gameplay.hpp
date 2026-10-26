@@ -142,6 +142,10 @@ class STOK_API Gameplay {
     // Task 11.5 (decision 096): the decal pool. At most `limit` decals live; the next one reuses the oldest (the program sets the limit from
     // render.decals.max). Returns the entity (a reused one is moved, so a handle to an old decal may now point at the new one).
     EntityId spawnDecal(const glm::vec3 &position, const glm::vec3 &normal, float size);
+    // Task 11.6 (decision 097): plays the particle effect `name` (project://particles/<name>.json) at `position`, pointing along `direction` (the effect's
+    // local +Z; a surface normal for impact sparks, the barrel direction for a muzzle flash). The emitter entity is removed after `seconds` (the particles
+    // already in flight keep flying); at most 128 effects are alive, the oldest goes first. An unknown name emits nothing (the renderer ignores it).
+    EntityId spawnEffect(std::string_view name, const glm::vec3 &position, const glm::vec3 &direction, float seconds);
     void setDecalLimit(size_t limit) { decalLimit_ = std::max<size_t>(limit, 1); }
     size_t decalLimit() const { return decalLimit_; }
     void uiShow(std::string_view document);
@@ -157,7 +161,7 @@ class STOK_API Gameplay {
     const std::vector<std::string> &soundLog() const { return soundLog_; }
 
     // game.timers, game.handlers, game.events_emitted, game.timers_fired, game.sounds, game.raycasts, game.decals (spawned so far), game.decals.live,
-    // game.decals.reused; run value game.sound_log ("name@time,...").
+    // game.decals.reused, game.effects (spawned so far), game.effects.live; run value game.sound_log ("name@time,...").
     void publishStats(FrameStats &out) const;
 
   private:
@@ -195,6 +199,13 @@ class STOK_API Gameplay {
     size_t decalLimit_ = 256;
     int64_t decalSerial_ = 0;
     int64_t decalsReused_ = 0;
+    struct Effect {
+        EntityId entity = NO_ENTITY;
+        double until = 0.0;
+    };
+    std::deque<Effect> effects_; // oldest first
+    int64_t effectSerial_ = 0;
+    int64_t effectsExpired_ = 0;
     double time_ = 0.0;
     uint32_t epoch_ = 0;
     uint32_t nextTimer_ = 1;
@@ -233,6 +244,10 @@ STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &po
 // Task 11.5: sticks a decal (the built-in bullet hole, `size` metres wide) on a surface: `normal` is the surface normal at `position` (RayHit::point and
 // ::normal). At most render.decals.max decals live, the oldest is reused. NO_ENTITY without gameplay services attached.
 STOK_API EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size = 0.25f);
+// Task 11.6: plays a particle effect (a muzzle flash, impact sparks) from project://particles/<name>.json at `position`, pointing along `direction`.
+// `seconds` is how long the emitter exists (a burst-only effect needs a moment, a continuous one stops when it is gone); the particles already
+// flying finish. NO_ENTITY without gameplay services attached.
+STOK_API EntityId spawnEffect(World &world, std::string_view name, const glm::vec3 &position, const glm::vec3 &direction, float seconds = 0.2f);
 
 // Navigation (Task 9.9, decision 075): the entity needs a CharacterController (not playerControlled) and a NavAgent. navMoveTo starts the walk on
 // the next tick (`speed` < 0 keeps the agent's), navStop ends it; the agent's NavAgent.state / pathStatus say how it goes. navPath asks for a

@@ -209,12 +209,13 @@ struct QuadDraw {
 // value (no exposure, no post chain, no sky) and keep every other lit view setting. RenderScale (Task 11.3) is a checkerboard of the internal pixels at the
 // output size (it renders at RenderView::renderScale like a normal view). Clusters (Task 11.4) tints each pixel by the number of lights in its cluster
 // (blue 1 to red 32, dark grey none); it turns the clustered lights on. Decals (Task 11.5) tints each pixel by the number of decals that touch it (blue 1
-// to red 4, dark grey none).
+// to red 4, dark grey none). Particles (Task 11.6) is the lit scene (raw) with every particle quad added in a flat orange: overdraw of the particles
+// shows as a brighter spot (it runs the particle passes even with render.particles off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -274,6 +275,41 @@ struct RenderDecal {
 inline constexpr uint32_t MAX_DECALS = 1024;             // decals shaded per frame at most (the newest; RenderView::decalLimit lowers it)
 inline constexpr uint32_t MAX_DECALS_PER_CLUSTER = 16;
 
+// Task 11.6 (decision 097): a GPU particle effect, the data of one project://particles/<name>.json. Particles spawn at an emitter in a cone around its
+// local +Z axis (coneAngle is the half angle) inside a ball of `radius`, with a speed and a lifetime picked at random in their ranges, and fly with
+// gravity and drag. Size and colour run from the first value (birth) to the second (death) linearly; the colour is linear HDR rgb and opacity.
+// `additive` adds the colour (flames, sparks, flashes), otherwise it is alpha blended. softness is the distance (m) over which a particle fades out
+// where it meets a surface (0 = a hard cut at the surface). stretch > 0 draws a streak along the velocity instead of a billboard, longer by `stretch`
+// metres per m/s of speed. `rate` particles per second are emitted all the time, `burst` once when the emitter appears.
+struct ParticleEffect {
+    std::string name;
+    bool additive = false;
+    float rate = 0.0f;
+    uint32_t burst = 0;
+    float lifetime[2] = {1.0f, 1.0f}; // seconds; equal values make the alive count exact (stats render.particles.expected)
+    float speed[2] = {1.0f, 1.0f};
+    float coneAngle = 0.5f;
+    float radius = 0.0f;
+    float size[2] = {0.1f, 0.1f}; // metres across
+    float color0[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float color1[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float gravity[3] = {0.0f, -9.81f, 0.0f};
+    float drag = 0.0f;
+    float softness = 0.2f;
+    float spin = 0.0f; // rad/s, the sign is random per particle
+    float stretch = 0.0f;
+};
+// An emitter in the world: `id` identifies it from frame to frame (an id that was not in the last frame's list is new and fires its burst; one that is
+// gone stops), `effect` indexes Renderer::setParticleEffects, `model` places it (object -> world, column-major; the effect points along local +Z).
+struct RenderParticleEmitter {
+    uint32_t id = 0;
+    uint32_t effect = 0;
+    float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    float rateScale = 1.0f;
+};
+inline constexpr uint32_t MAX_PARTICLE_EFFECTS = 64;
+inline constexpr uint32_t MAX_PARTICLE_EMITTERS = 256;
+
 struct RenderList {
     RenderCamera camera;
     uint32_t owner = 0;        // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw is owner-only or hidden from it
@@ -285,6 +321,7 @@ struct RenderList {
     std::span<const MeshDraw> draws;
     std::span<const RenderLight> lights;
     std::span<const RenderDecal> decals; // Task 11.5: oldest first; with more than RenderView::decalLimit the newest are kept
+    std::span<const RenderParticleEmitter> particles; // Task 11.6: at most MAX_PARTICLE_EMITTERS are read
 };
 
 // Task 5.5: the sun's cascaded shadow maps. The first directional light with RenderLight::castsShadows is shadowed; the casters are the draws with
@@ -413,6 +450,13 @@ struct RenderView {
     // pass runs even without `clustered`; stats render.decals.*). Lit views with a perspective camera only; the debug view Decals turns it on.
     bool decals = false;
     uint32_t decalLimit = 256;
+    // Task 11.6 (render.particles, render.particles.max, decision 097): RenderList::particles are simulated and drawn on the GPU (passes particles_sim
+    // and particles, after the opaque scene; stats render.particles.*). The pool holds particleCapacity particles (64 .. 131072) and is made when
+    // the first emitter appears. The simulation advances by particleDeltaSeconds per rendered frame. Lit views with a perspective camera only; the
+    // debug view Particles turns it on.
+    bool particles = false;
+    uint32_t particleCapacity = 16384;
+    float particleDeltaSeconds = 1.0f / 60.0f;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;
@@ -483,6 +527,10 @@ class STOK_API Renderer {
     // creates, updates or destroys a material.
     const MaterialDesc *materialDesc(MaterialHandle material) const;
     int64_t materialCount() const; // live materials (the built-in default material is not counted)
+
+    // Task 11.6: the particle effects RenderParticleEmitter::effect indexes (at most MAX_PARTICLE_EFFECTS; the rest is ignored). Replaces the table at
+    // once; the particles in flight keep flying with the new numbers. Main thread only.
+    void setParticleEffects(std::span<const ParticleEffect> effects);
 
     // Runs one GPU frame (beginFrame ... endFrame) that draws `view` into the target. With `captureForReadback` the target
     // is also copied to the readback buffer, replacing the previous capture. Main thread only.

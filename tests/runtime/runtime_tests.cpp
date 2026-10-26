@@ -209,3 +209,33 @@ TEST_CASE("Runtime: lights, the active camera and the model references") {
     f.world.runFrame(0.016, 0.0);
     CHECK(f.runtime->renderList().draws.empty());
 }
+
+TEST_CASE("Runtime: particle emitters go into the list with the effect index and a stable id") {
+    CleanRun clean;
+    Fixture f;
+    f.addCamera({0, 0, 5});
+    f.runtime->setParticleEffectNames({"smoke", "sparks"});
+    const Entity a = f.world.create();
+    f.world.registry().emplace<Transform>(a, Transform{.position = {1, 2, 3}});
+    f.world.registry().emplace<ParticleEmitter>(a, ParticleEmitter{.effect = "sparks", .rateScale = 0.5f});
+    const Entity unknown = f.world.create();
+    f.world.registry().emplace<Transform>(unknown);
+    f.world.registry().emplace<ParticleEmitter>(unknown, ParticleEmitter{.effect = "nothing"});
+    const Entity spawned = f.world.create();
+    f.world.registry().emplace<Transform>(spawned);
+    f.world.registry().emplace<ParticleEmitter>(spawned, ParticleEmitter{.effect = "smoke", .serial = 7});
+    f.world.runFrame(0.016, 0.0);
+    const RenderList &list = f.runtime->renderList();
+    REQUIRE(list.particles.size() == 2); // the unknown effect is left out
+    CHECK(f.runtime->stats().particles == 2);
+    CHECK(list.particles[0].id == 7); // a spawned effect: its own serial (bit 31 clear), sorted by id
+    CHECK(list.particles[0].effect == 0);
+    CHECK((list.particles[1].id & 0x80000000u) != 0); // a placed emitter: the entity
+    CHECK(list.particles[1].effect == 1);
+    CHECK(list.particles[1].rateScale == doctest::Approx(0.5f));
+    CHECK(list.particles[1].model[12] == doctest::Approx(1.0f));
+    CHECK(list.particles[1].model[14] == doctest::Approx(3.0f));
+    f.runtime->setParticleEffectNames({"sparks"}); // the table changed: smoke is unknown now
+    f.world.runFrame(0.016, 0.0);
+    CHECK(f.runtime->renderList().particles.size() == 1);
+}

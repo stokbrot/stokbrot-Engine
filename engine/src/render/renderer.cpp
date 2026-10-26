@@ -11,6 +11,7 @@
 #include "render/hiz.hpp"
 #include "render/light_clusters.hpp"
 #include "render/motion_vectors.hpp"
+#include "render/particles.hpp"
 #include "render/taa.hpp"
 #include "render/fsr.hpp"
 #include "render/meshlets.hpp"
@@ -498,6 +499,15 @@ struct Renderer::Impl {
     uint32_t decalCountThisFrame = 0;
     uint32_t decalDroppedThisFrame = 0;
     uint32_t decalSubmittedThisFrame = 0;
+    // Task 11.6 (decision 097): GPU particles. `particles` is made on the first frame that has an emitter (pipelines and pool); the effect table is kept
+    // here so it can be handed over then.
+    Particles particles;
+    std::vector<ParticleEffect> particleEffects;
+    bool particlesThisFrame = false;       // the last prepared frame runs the passes particles_sim and particles
+    bool particlesFailed = false;          // creating them failed once: not tried again
+    bool particleDebugThisFrame = false;
+    uint32_t particleEmittersThisFrame = 0;
+    int64_t particleFrames = 0;
     MaterialHandle decalMaterial; // the bullet hole, made when the first decal without a material of its own is submitted
     TextureHandle decalTextures[2];
     bool createTaaTargets(std::string *error);
@@ -999,6 +1009,9 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         if (!motion.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
             return false;
         }
+    }
+    if (particles.created() && !particles.setDepth(newDepthView, error)) { // Task 11.6: the soft fade reads the depth buffer
+        return false;
     }
     return !taa.created() || createTaaTargets(error); // Task 11.2: the histories follow the target
 }
@@ -1804,6 +1817,7 @@ void Renderer::Impl::destroyPipelines() {
     hiz.destroy();
     taa.destroy();
     clusters.destroy();
+    particles.destroy();
     fsr.destroy();
     motion.destroy();
     culling.destroy();
@@ -2527,6 +2541,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // Task 11.4: the lists of lights per cluster, built before the lit pass reads them (the pass records its own buffer barrier)
     const bool clusterRuns = impl_->clustersThisFrame;
     const RgPass clusterPass = clusterRuns ? graph.addPass("light_clusters", true) : 0;
+    // Task 11.6: the particle simulation (compute, its buffers are its own) runs before the scene; the billboards draw into the scene target after it
+    const bool particlesRun = impl_->particlesThisFrame;
+    const RgPass particleSimPass = particlesRun ? graph.addPass("particles_sim", true) : 0;
     const RgPass scenePass = graph.addPass("scene", true);
     graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
@@ -2541,6 +2558,11 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(scenePass, irradianceRes, RgAccess::SampledRead);
         graph.use(scenePass, specularRes, RgAccess::SampledRead);
         graph.use(scenePass, brdfRes, RgAccess::SampledRead);
+    }
+    const RgPass particlesPass = particlesRun ? graph.addPass("particles", true) : 0;
+    if (particlesRun) {
+        graph.use(particlesPass, hdrRes, RgAccess::ColorTarget);
+        graph.use(particlesPass, depthRes, RgAccess::SampledRead); // the soft fade reads the opaque depth
     }
     // Task 11.1: the motion vectors (camera motion from the depth, then the draws that move over it) and their debug view
     const bool motionRuns = impl_->motionThisFrame;
@@ -2732,6 +2754,23 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         emit();
         const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
         impl_->clusters.record(commands, gpu.currentSlot, frameData.sceneAddress, frameData.sceneAddress + sizeof(SceneGpu), impl_->clusterLightCount);
+        device.endPass();
+    };
+
+    const auto recordParticleSim = [&] {
+        device.beginPass("particles_sim");
+        STOK_PROFILE_ZONE("particles sim pass");
+        emit();
+        impl_->particles.recordSim(commands, gpu.currentSlot, impl_->frameData[gpu.currentSlot].sceneAddress);
+        device.endPass();
+    };
+
+    const auto recordParticles = [&] {
+        device.beginPass("particles");
+        STOK_PROFILE_ZONE("particles pass");
+        emit();
+        impl_->particles.recordDraw(commands, gpu.currentSlot, impl_->frameData[gpu.currentSlot].sceneAddress, impl_->hdrView, impl_->sceneWidth,
+                                    impl_->sceneHeight, impl_->particleDebugThisFrame);
         device.endPass();
     };
 
@@ -2991,7 +3030,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             depthAttachment.imageView = impl_->depthView;
             depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
             depthAttachment.loadOp = prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR; // the pre-pass filled it
-            depthAttachment.storeOp = motionRuns ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the motion vectors read it
+            depthAttachment.storeOp = (motionRuns || particlesRun) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the motion vectors read it
             depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
             rendering.pDepthAttachment = &depthAttachment;
             vkCmdBeginRendering(commands, &rendering);
@@ -3428,8 +3467,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPrepass(true);
         } else if (clusterRuns && id == clusterPass) {
             recordClusters();
+        } else if (particlesRun && id == particleSimPass) {
+            recordParticleSim();
         } else if (id == scenePass) {
             recordScene();
+        } else if (particlesRun && id == particlesPass) {
+            recordParticles();
         } else if (motionRuns && id == velocityPass) {
             recordVelocity();
         } else if (motionObjects && id == velocityObjectsPass) {
@@ -3742,6 +3785,14 @@ const MaterialDesc *Renderer::materialDesc(MaterialHandle material) const {
 
 int64_t Renderer::materialCount() const { return static_cast<int64_t>(impl_->materials.size()); }
 
+void Renderer::setParticleEffects(std::span<const ParticleEffect> effects) {
+    const size_t count = std::min<size_t>(effects.size(), MAX_PARTICLE_EFFECTS);
+    impl_->particleEffects.assign(effects.begin(), effects.begin() + static_cast<std::ptrdiff_t>(count));
+    if (impl_->particles.created()) {
+        impl_->particles.setEffects(impl_->particleEffects);
+    }
+}
+
 // Validates the frame's mesh draws, fills this frame slot's draw buffer and brings its copy of the material buffer up to date.
 // Task 11.4: the lights a lit view shades: the clustered path takes more (the old loop pays for every light in every pixel)
 uint32_t Renderer::Impl::lightLimit(const RenderView &view) const {
@@ -3765,6 +3816,9 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     decalsThisFrame = false;
     decalSelected.clear();
     decalCountThisFrame = decalDroppedThisFrame = decalSubmittedThisFrame = 0;
+    particlesThisFrame = false;
+    particleDebugThisFrame = false;
+    particleEmittersThisFrame = 0;
     clusterLightCount = 0;
     movingDraws.clear();
     motionObjects = 0;
@@ -4711,6 +4765,38 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             countingThisFrame = true;
         }
     }
+
+    // Task 11.6 (decision 097): GPU particles. Nothing is created until a lit view with a perspective camera has an emitter; after that the pool is
+    // simulated while there are emitters or particles in flight, and forgotten (restarts empty) when the view stops asking.
+    {
+        const float *vp = view.list.camera.viewProjection; // an orthographic view has w = 1 whatever the position: row 3 is (0, 0, 0, 1)
+        const bool perspective = std::abs(vp[3]) + std::abs(vp[7]) + std::abs(vp[11]) > 1e-6f;
+        const bool particlesWanted = (view.particles || view.debugView == DebugView::Particles) && litThisFrame && perspective && !particlesFailed;
+        const size_t emitters = std::min<size_t>(view.list.particles.size(), MAX_PARTICLE_EMITTERS);
+        if (particlesWanted && !particles.created() && emitters > 0 && !particleEffects.empty()) {
+            std::string error;
+            if (!particles.create(*device, *vfs, HDR_VK_FORMAT, &error) || !particles.setDepth(depthView, &error)) {
+                STOK_LOG_ERROR(Render, "particles are off: {}", error);
+                particles.destroy();
+                particlesFailed = true;
+            } else {
+                particles.setEffects(particleEffects);
+            }
+        }
+        if (particles.created()) {
+            const bool run = particlesWanted && (emitters > 0 || particles.busy());
+            particleEmittersThisFrame = run ? static_cast<uint32_t>(emitters) : 0u;
+            if (particles.prepare(gpu.currentSlot, run, std::clamp<uint32_t>(view.particleCapacity, Particles::MIN_CAPACITY, Particles::MAX_CAPACITY),
+                                  view.particleDeltaSeconds, view.list.particles.first(emitters))) {
+                particlesThisFrame = particles.active();
+                particleDebugThisFrame = view.debugView == DebugView::Particles;
+                particleFrames += particlesThisFrame ? 1 : 0;
+            } else {
+                STOK_LOG_ERROR(Render, "particles are off: the pool cannot be made");
+                particlesFailed = true;
+            }
+        }
+    }
 }
 
 void Renderer::Impl::destroyFrameData() {
@@ -5078,6 +5164,27 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.decals.clustersHit", static_cast<int64_t>(impl_->clusters.lastCounters().decalActive));
     stats.setCounter("render.decals.overflow", static_cast<int64_t>(impl_->clusters.lastCounters().decalOverflow));
     stats.setCounter("render.decals.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().decalMaxPerCluster));
+    // Task 11.6: GPU particles. alive/free/dropped/spawned are the GPU's own counts, two frames late; expected is the CPU model's count for the same frame
+    // (-1: an effect with a range of lifetimes is in the pool, the count is not exact then)
+    {
+        const Particles &particles = impl_->particles;
+        const Particles::Counters &counters = particles.lastCounters();
+        stats.setCounter("render.particles.active", impl_->particlesThisFrame ? 1 : 0);
+        stats.setCounter("render.particles.created", particles.created() ? 1 : 0);
+        stats.setCounter("render.particles.emitters", static_cast<int64_t>(impl_->particleEmittersThisFrame));
+        stats.setCounter("render.particles.effects", static_cast<int64_t>(impl_->particleEffects.size()));
+        stats.setCounter("render.particles.capacity", static_cast<int64_t>(particles.capacity()));
+        stats.setCounter("render.particles.alive", static_cast<int64_t>(counters.alive));
+        stats.setCounter("render.particles.expected", counters.valid ? counters.expected : -1);
+        stats.setCounter("render.particles.free", static_cast<int64_t>(counters.free));
+        stats.setCounter("render.particles.dropped", static_cast<int64_t>(counters.dropped));
+        stats.setCounter("render.particles.spawned", static_cast<int64_t>(counters.spawned));
+        stats.setCounter("render.particles.requested", static_cast<int64_t>(particles.spawnRequested()));
+        stats.setCounter("render.particles.capped", static_cast<int64_t>(particles.spawnCapped()));
+        stats.setCounter("render.particles.frames", impl_->particleFrames);
+        stats.setCounter("render.particles.spawnedTotal", particles.spawnedTotal());
+        stats.setCounter("render.particles.bytes", static_cast<int64_t>(particles.bytes()));
+    }
     stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
     stats.setCounter("render.viewmodel.draws", impl_->viewModelDraws);
     stats.setCounter("render.draws.blend", impl_->drawsBlend);
@@ -5116,7 +5223,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5373,6 +5480,12 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
     registry.add<bool>("render.decals", true, "Box-projected decals applied in the lit shader (base colour, normal, roughness; Task 11.5, decision 096)");
     registry.add<int64_t>("render.decals.max", 256, "Most decals shaded per frame and the size of the gameplay decal pool (oldest are reused first; 1..1024)");
+    registry.add<bool>("render.particles", true, "GPU particles: emitters are simulated in compute passes and drawn as soft billboards after the opaque scene (Task 11.6, decision 097)");
+    registry.add<int64_t>("render.particles.max", 16384, "Size of the GPU particle pool, 64..131072 (spawns past it are dropped and counted; read when the player starts)",
+                          CVAR_NONE, [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 64 && v <= 131072) ? std::string() : "must be between 64 and 131072, got " + std::to_string(v);
+                          });
     registry.add<bool>("render.clustered", true, "Clustered lights: the lit shader loops over the lights of its fragment's 16x9x24 cluster instead of over all of them, and up to 1024 lights are shaded instead of 256 (Task 11.4, decision 095)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
@@ -5419,7 +5532,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
     registry.add<std::string>("render.debug_view", "none",
                               "What meshes show: none (lit), normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas, overdraw, light_count, wireframe, "
-                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale or clusters (Task 3.3b, 5.1, 5.2, 5.10, 11.4; read when the player starts)",
+                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals or particles (Task 3.3b, 5.1, 5.2, 5.10, 11.4, 11.6; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

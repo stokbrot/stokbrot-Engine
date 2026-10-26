@@ -3,6 +3,7 @@
 #include "stok/physics/physics_world.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/platform/input_actions.hpp"
+#include "stok/scene/components.hpp"
 
 #include <doctest/doctest.h>
 
@@ -213,4 +214,42 @@ TEST_CASE("Gameplay: actions and look angles come from the program and read as z
     CHECK_FALSE(game::actionDown(f.world, "Unknown"));
     CHECK(game::lookAngles(f.world) == glm::vec2(0.5f, -0.25f));
     f.gameplay.setActions(nullptr);
+}
+
+TEST_CASE("Gameplay: an effect is an emitter entity that points where asked and ends after its time") {
+    GameFixture f;
+    const game::EntityId effect = game::spawnEffect(f.world, "sparks", {1, 2, 3}, {0, 0, 1}, 0.25f);
+    REQUIRE(game::alive(f.world, effect));
+    const auto &emitter = f.world.registry().get<stok::ParticleEmitter>(static_cast<stok::Entity>(effect));
+    CHECK(emitter.effect == "sparks");
+    CHECK(emitter.serial == 1);
+    CHECK(game::position(f.world, effect).z == doctest::Approx(3.0f));
+    const game::EntityId second = game::spawnEffect(f.world, "sparks", {0, 0, 0}, {0, 1, 0}, 1.0f);
+    CHECK(f.world.registry().get<stok::ParticleEmitter>(static_cast<stok::Entity>(second)).serial == 2); // a new serial: its burst fires again
+    // +Z of the effect follows the direction: straight up turns local Z into world Y
+    const glm::vec3 axis = game::rotation(f.world, second) * glm::vec3(0.0f, 0.0f, 1.0f);
+    CHECK(axis.y == doctest::Approx(1.0f).epsilon(1e-4));
+    f.ticks(2); // 0.2 s: both still there
+    CHECK(game::alive(f.world, effect));
+    f.ticks(1); // 0.3 s: the short one is gone, the long one stays
+    CHECK_FALSE(game::alive(f.world, effect));
+    CHECK(game::alive(f.world, second));
+    f.ticks(10);
+    CHECK_FALSE(game::alive(f.world, second));
+    stok::FrameStats stats;
+    f.gameplay.publishStats(stats);
+    CHECK(stats.counters().at("game.effects") == 2);
+    CHECK(stats.counters().at("game.effects.live") == 0);
+    // at most 128 live: the oldest goes first
+    for (int i = 0; i < 130; ++i) {
+        game::spawnEffect(f.world, "x", {0, 0, 0}, {0, 1, 0}, 100.0f);
+    }
+    stok::FrameStats more;
+    f.gameplay.publishStats(more);
+    CHECK(more.counters().at("game.effects.live") == 128);
+}
+
+TEST_CASE("Gameplay: spawnEffect without services does nothing") {
+    stok::World world;
+    CHECK(game::spawnEffect(world, "sparks", {0, 0, 0}, {0, 1, 0}) == game::NO_ENTITY);
 }

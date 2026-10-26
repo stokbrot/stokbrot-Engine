@@ -266,6 +266,10 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("fadeDistance", &Decal::fadeDistance).range(0.1, 100000.0).tooltip("Metres from the camera where it has faded out")
         .field("normalStrength", &Decal::normalStrength).range(0.0, 4.0).step(0.05)
         .field("serial", &Decal::serial).range(0, 1000000000).tooltip("Spawn order: lower = older (the renderer keeps the newest)");
+    registry.registerComponent<ParticleEmitter>("ParticleEmitter")
+        .field("effect", &ParticleEmitter::effect).tooltip("Name of a project://particles/<name>.json (unknown = nothing)")
+        .field("rateScale", &ParticleEmitter::rateScale).range(0.0, 100.0).step(0.05).tooltip("Multiplies the effect's rate")
+        .field("serial", &ParticleEmitter::serial).range(0, 1000000000).tooltip("Identity of a spawned effect (0 = the entity)");
     registry.registerComponent<RigidBody>("RigidBody")
         .field("kind", &RigidBody::kind).enumNames({"Static", "Kinematic", "Dynamic"})
         .field("mass", &RigidBody::mass).range(0.0, 1000000.0).tooltip("kg, 0 = from the collider volume at 1000 kg/m^3")

@@ -5,6 +5,7 @@
 #include "stok/render/renderer.hpp"
 #include "stok/scene/world.hpp"
 
+#include <string>
 #include <vector>
 
 // The glue between the world and the renderer (Task 4.3b, decision 026). The scene module knows GUIDs, the renderer knows GPU handles;
@@ -35,6 +36,7 @@ struct SceneRuntimeStats {
     int64_t draws = 0;     // in the latest list
     int64_t lights = 0;
     int64_t decals = 0;    // Task 11.5: Decal entities in the latest list
+    int64_t particles = 0; // Task 11.6: ParticleEmitter entities in the latest list (the ones whose effect is known)
     int64_t renderers = 0; // MeshRenderer entities
     int64_t resolved = 0;  // model references made so far
     int64_t extractMicroseconds = 0; // total time in the extraction system
@@ -55,9 +57,13 @@ class STOK_API SceneRuntime {
     void setAspect(float aspect) { aspect_ = aspect; }
     float aspect() const { return aspect_; }
 
+    // Task 11.6: the names of the particle effects, in the order of the table given to Renderer::setParticleEffects. A ParticleEmitter whose effect is
+    // not among them is left out of the list.
+    void setParticleEffectNames(std::vector<std::string> names) { particleNames_ = std::move(names); }
+
     const RenderList &renderList() const { return list_; }
     SceneRuntimeStats stats() const { return stats_; }
-    void publishStats(FrameStats &out) const; // runtime.extract.draws, .lights, .decals, .us, runtime.renderers, runtime.models.resolved
+    void publishStats(FrameStats &out) const; // runtime.extract.draws, .lights, .decals, .particles, .us, runtime.renderers, runtime.models.resolved
 
     // The two systems' bodies, public so a test can call them without a schedule.
     void resolveModels();
@@ -73,6 +79,8 @@ class STOK_API SceneRuntime {
     std::vector<RenderDecal> decals_;
     std::vector<MaterialRef> decalMaterials_; // keeps the materials of the decals loaded
     std::vector<Guid> decalMaterialGuids_;
+    std::vector<RenderParticleEmitter> particles_;
+    std::vector<std::string> particleNames_;
     RenderList list_;
     float lastViewProjection_[16];
     float lastViewModelViewProjection_[16];

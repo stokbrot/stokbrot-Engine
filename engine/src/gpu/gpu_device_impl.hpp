@@ -92,6 +92,7 @@ struct GpuGraphicsPipelineDesc {
     VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT;
     VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     bool blend = false; // standard alpha blending on every colour attachment
+    bool premultiplied = false; // Task 11.6: with `blend`, the shader's rgb is already times alpha: src ONE, dst ONE_MINUS_SRC_ALPHA (alpha 0 = additive)
     bool wireframe = false; // Task 5.10: VK_POLYGON_MODE_LINE (needs the fillModeNonSolid feature)
     // The depth attachment of the vkCmdBeginRendering this pipeline is used in (UNDEFINED = none). Reversed-Z: the default test is
     // GREATER and the buffer is cleared to 0 (docs/CONVENTIONS.md).

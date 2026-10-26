@@ -188,6 +188,16 @@ void DataStore::resume() {
     scan();
 }
 
+std::vector<std::string> DataStore::names() const {
+    std::vector<std::string> out;
+    for (const auto &[name, entry] : entries_) {
+        if (entry.object) {
+            out.push_back(name);
+        }
+    }
+    return out;
+}
+
 size_t DataStore::loadedCount() const {
     size_t count = 0;
     for (const auto &[name, entry] : entries_) {

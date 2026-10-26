@@ -24,6 +24,8 @@ constexpr std::array QUALITY_TABLE = {
     QualityPresetRow{"render.bloom.strength", {"0", "0.04", "0.04", "0.04"}},
     QualityPresetRow{"render.taa", {"false", "true", "true", "true"}}, // Task 11.2: +0.28 ms on `level` at 1080p (with the motion vectors)
     QualityPresetRow{"render.decals", {"true", "true", "true", "true"}}, // Task 11.5 (decision 096)
+    QualityPresetRow{"render.particles", {"true", "true", "true", "true"}}, // Task 11.6 (decision 097)
+    QualityPresetRow{"render.particles.max", {"4096", "8192", "16384", "32768"}}, // the pool: more particles cost more in the sim and compact passes
     QualityPresetRow{"render.clustered", {"true", "true", "true", "true"}}, // Task 11.4: 10.3 -> 1.9 ms on many_lights, level 1.58 -> 1.54 ms (decision 095)
     QualityPresetRow{"render.scale", {"0.67", "0.77", "1", "1"}}, // Task 11.3: the scene renders smaller on low and medium, TAA/FSR 1 upscale
 };

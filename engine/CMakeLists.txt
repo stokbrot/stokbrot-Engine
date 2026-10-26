@@ -60,6 +60,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/version.cpp
     src/core/vfs.cpp
     src/game/data_store.cpp
+    src/game/particle_library.cpp
     src/game/gameplay.cpp
     src/game/game_module.cpp
     src/gpu/gpu_compute.cpp
@@ -86,6 +87,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/meshlets.cpp
     src/render/motion_vectors.cpp
     src/render/light_clusters.cpp
+    src/render/particles.cpp
     src/render/gpu_culling.cpp
     src/render/hiz.cpp
     src/render/post.cpp

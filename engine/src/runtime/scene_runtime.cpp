@@ -216,12 +216,32 @@ void SceneRuntime::buildRenderList(double alpha) {
         }
     }
 
+    // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned effect has its own serial (bit 31 clear), any other
+    // emitter takes the entity (bit 31 set), so an entity slot that is reused never looks like the emitter that was there before.
+    particles_.clear();
+    for (auto [entity, component, wt] : reg.view<ParticleEmitter, WorldTransform>().each()) {
+        const auto found = std::find(particleNames_.begin(), particleNames_.end(), component.effect);
+        if (found == particleNames_.end() || particles_.size() >= MAX_PARTICLE_EMITTERS) {
+            continue;
+        }
+        RenderParticleEmitter emitter;
+        emitter.id = component.serial > 0 ? static_cast<uint32_t>(component.serial) & 0x7fffffffu
+                                          : (static_cast<uint32_t>(entt::to_integral(entity)) | 0x80000000u);
+        emitter.effect = static_cast<uint32_t>(found - particleNames_.begin());
+        copyMatrix(wt.world, emitter.model);
+        emitter.rateScale = component.rateScale;
+        particles_.push_back(emitter);
+    }
+    std::sort(particles_.begin(), particles_.end(), [](const RenderParticleEmitter &a, const RenderParticleEmitter &b) { return a.id < b.id; });
+
     list_.camera = camera;
     list_.viewModel = viewModel;
     list_.owner = owner;
     list_.draws = draws_;
     list_.lights = lights_;
     list_.decals = decals_;
+    list_.particles = particles_;
+    stats_.particles = static_cast<int64_t>(particles_.size());
     stats_.decals = static_cast<int64_t>(decals_.size());
     stats_.draws = static_cast<int64_t>(draws_.size());
     stats_.lights = static_cast<int64_t>(lights_.size());
@@ -234,6 +254,7 @@ void SceneRuntime::publishStats(FrameStats &out) const {
     out.setCounter("runtime.extract.draws", stats_.draws);
     out.setCounter("runtime.extract.lights", stats_.lights);
     out.setCounter("runtime.extract.decals", stats_.decals);
+    out.setCounter("runtime.extract.particles", stats_.particles);
     out.setCounter("runtime.extract.us", stats_.extractMicroseconds);
     out.setCounter("runtime.renderers", stats_.renderers);
     out.setCounter("runtime.models.resolved", stats_.resolved);

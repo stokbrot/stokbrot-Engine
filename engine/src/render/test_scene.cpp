@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles"};
     return NAMES;
 }
 
@@ -828,6 +828,142 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[1] = 0.04f;
         scene.ambient[2] = 0.05f;
         scene.ownLighting = true;
+    } else if (name == "particles" || name == "many_particles") {
+        // Task 11.6 (decision 097): the decals scene's ground, wall and pillar with three effects. "puff": grey alpha-blended smoke rising from the ground
+        // (soft where it meets the floor); "sparks": a burst of additive streaks thrown off the wall; "flame": additive orange from the pillar's top. All
+        // lifetimes are equal, so the alive count is exact. many_particles is the benchmark: ten big soft puffs that fill the pool.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "particles_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = 0.55f;
+        groundDesc.baseColor[1] = 0.5f;
+        groundDesc.baseColor[2] = 0.42f;
+        groundDesc.roughness = 0.85f;
+        MaterialDesc wallDesc;
+        wallDesc.baseColor[0] = 0.75f;
+        wallDesc.baseColor[1] = 0.72f;
+        wallDesc.baseColor[2] = 0.68f;
+        wallDesc.roughness = 0.6f;
+        const MaterialHandle groundMaterial = renderer.createMaterial(groundDesc, "particles_ground", error);
+        const MaterialHandle wallMaterial = groundMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(wallDesc, "particles_wall", error);
+        if (groundMaterial.isNull() || wallMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(groundMaterial, {0.0f, -0.1f, 0.0f}, {20.0f, 0.2f, 20.0f});
+        add(wallMaterial, {0.0f, 1.5f, -3.2f}, {8.0f, 3.0f, 0.4f});
+        add(wallMaterial, {3.0f, 1.0f, 0.0f}, {0.8f, 2.0f, 0.8f});
+        ParticleEffect puff;
+        puff.name = "puff";
+        puff.rate = 40.0f;
+        puff.lifetime[0] = puff.lifetime[1] = 2.0f;
+        puff.speed[0] = 0.4f;
+        puff.speed[1] = 0.9f;
+        puff.coneAngle = 0.35f;
+        puff.radius = 0.25f;
+        puff.size[0] = 0.3f;
+        puff.size[1] = 1.1f;
+        puff.color0[0] = puff.color0[1] = puff.color0[2] = 0.7f;
+        puff.color0[3] = 0.55f;
+        puff.color1[0] = puff.color1[1] = puff.color1[2] = 0.5f;
+        puff.color1[3] = 0.0f;
+        puff.gravity[1] = 0.15f;
+        puff.drag = 0.8f;
+        puff.softness = 0.4f;
+        puff.spin = 0.5f;
+        ParticleEffect sparks;
+        sparks.name = "sparks";
+        sparks.additive = true;
+        sparks.burst = 120;
+        sparks.lifetime[0] = sparks.lifetime[1] = 1.0f;
+        sparks.speed[0] = 2.0f;
+        sparks.speed[1] = 6.0f;
+        sparks.coneAngle = 0.9f;
+        sparks.size[0] = 0.05f;
+        sparks.size[1] = 0.02f;
+        sparks.color0[0] = 6.0f;
+        sparks.color0[1] = 3.0f;
+        sparks.color0[2] = 0.8f;
+        sparks.color0[3] = 1.0f;
+        sparks.color1[0] = 2.0f;
+        sparks.color1[1] = 0.4f;
+        sparks.color1[2] = 0.1f;
+        sparks.color1[3] = 0.0f;
+        sparks.drag = 0.3f;
+        sparks.softness = 0.0f;
+        sparks.stretch = 0.04f;
+        ParticleEffect flame;
+        flame.name = "flame";
+        flame.additive = true;
+        flame.rate = 60.0f;
+        flame.lifetime[0] = flame.lifetime[1] = 0.8f;
+        flame.speed[0] = 0.8f;
+        flame.speed[1] = 1.4f;
+        flame.coneAngle = 0.25f;
+        flame.radius = 0.12f;
+        flame.size[0] = 0.28f;
+        flame.size[1] = 0.05f;
+        flame.color0[0] = 3.0f;
+        flame.color0[1] = 1.2f;
+        flame.color0[2] = 0.2f;
+        flame.color0[3] = 0.8f;
+        flame.color1[0] = 1.0f;
+        flame.color1[1] = 0.1f;
+        flame.color1[2] = 0.0f;
+        flame.color1[3] = 0.0f;
+        flame.gravity[1] = 0.5f;
+        flame.softness = 0.15f;
+        scene.particleEffects = {puff, sparks, flame};
+        // an emitter at `point` whose effect points along `direction`
+        uint32_t nextId = 1;
+        auto emitter = [&](uint32_t effect, const glm::vec3 &point, const glm::vec3 &direction) {
+            const glm::vec3 up = std::abs(direction.y) > 0.9f ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec3 x = glm::normalize(glm::cross(up, direction));
+            const glm::vec3 y = glm::cross(direction, x);
+            const glm::mat4 model(glm::vec4(x, 0.0f), glm::vec4(y, 0.0f), glm::vec4(direction, 0.0f), glm::vec4(point, 1.0f));
+            RenderParticleEmitter out;
+            out.id = nextId++;
+            out.effect = effect;
+            std::memcpy(out.model, &model[0][0], sizeof(out.model));
+            scene.particles.push_back(out);
+        };
+        if (name == "many_particles") {
+            scene.particleEffects[0].rate = 800.0f;
+            scene.particleEffects[0].size[0] = 0.5f;
+            scene.particleEffects[0].size[1] = 1.4f;
+            for (int i = 0; i < 10; ++i) {
+                emitter(0, {-4.5f + 1.0f * static_cast<float>(i), 0.0f, -0.5f + 0.3f * static_cast<float>(i % 3)}, {0.0f, 1.0f, 0.0f});
+            }
+        } else {
+            emitter(0, {-1.8f, 0.0f, -0.5f}, {0.0f, 1.0f, 0.0f});
+            emitter(1, {0.6f, 1.6f, -2.98f}, {0.0f, 0.0f, 1.0f});
+            emitter(2, {3.0f, 2.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+        }
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.5f;
+        sun.direction[1] = -0.55f;
+        sun.direction[2] = -0.65f;
+        sun.intensity = 3.0f;
+        scene.lights = {sun};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.5f, 1.8f, 5.0f};
+        scene.camera.target = {0.0f, 1.0f, -2.5f};
+        scene.camera.farPlane = 60.0f;
+        scene.ambient[0] = 0.05f;
+        scene.ambient[1] = 0.05f;
+        scene.ambient[2] = 0.06f;
+        scene.ownLighting = true;
+        renderer.setParticleEffects(scene.particleEffects);
     } else if (name == "skinned") {
         // Task 7.8c: one skinned column (3 joints, 13 rings, tent weights) drawn twice from the same mesh: straight (identity palette) on the left and
         // bent (hand-computed palette) on the right. Two palettes, so two deformed copies of the mesh.

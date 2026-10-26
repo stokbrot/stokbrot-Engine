@@ -484,6 +484,50 @@ for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180))):
     r = compare(shots["true"], shots["false"], "--tolerance", "0")
     check(f"no decals {scene}: render.decals true and false give the identical picture", r.returncode == 0, r.stdout + r.stderr)
 
+# Task 11.6: GPU particles (decision 097). The scene `particles` (smoke, a burst of sparks, a flame) at --fixed-dt 1/60 for 40 frames matches its golden and
+# its debug view (overdraw heat) matches too; the alive count equals the emitter maths; render.particles=false draws the plain scene, and a scene without
+# emitters is the identical picture with the cvar on or off (nothing is created).
+pt_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=particles", "--set", "render.taa=false",
+           "--fixed-dt", "0.016666667", "--frames", "40"]
+for variant, extra, golden in (("", [], "particles_320x180.png"), ("debug", ["--set", "render.debug_view=particles"], "particles_debug_320x180.png")):
+    shot_pt, stats_pt = tmp / f"particles_{variant}.png", tmp / f"particles_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "pt_user"), "--screenshot", str(shot_pt), "--stats", str(stats_pt),
+         "--set", "gpu.validation=true"] + pt_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"particles {variant or 'lit'}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_pt, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"particles {variant or 'lit'}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_pt.read_text()) if stats_pt.exists() else {}
+    c = c.get("counters", c)
+    check(f"particles {variant or 'lit'}: zero validation errors, alive equals expected, none dropped",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.particles.created") == 1 and c.get("render.particles.alive", -1) > 0
+          and c.get("render.particles.alive") == c.get("render.particles.expected") and c.get("render.particles.dropped") == 0,
+          {k: v for k, v in c.items() if k.startswith("render.particles") or k.startswith("gpu.v")})
+shot_pt_off, stats_pt_off = tmp / "particles_off.png", tmp / "particles_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "pt_user"), "--screenshot", str(shot_pt_off), "--stats", str(stats_pt_off)] + pt_args +
+    ["--set", "render.particles=false"], capture_output=True, text=True, timeout=60)
+check("particles off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_pt_off, GOLDEN_DIR / "particles_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("particles off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_pt_off.read_text()) if stats_pt_off.exists() else {}
+c = c.get("counters", c)
+check("particles off: nothing is created", c.get("render.particles.created") == 0 and c.get("render.particles.bytes") == 0,
+      {k: v for k, v in c.items() if k.startswith("render.particles")})
+for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180))):
+    shots = {}
+    for state in ("false", "true"):
+        shot_np = tmp / f"noparticles_{scene}_{state}.png"
+        r = subprocess.run(
+            [PLAYER, "--headless", "--user-dir", str(tmp / "pt_user"), "--frames", "6", "--screenshot", str(shot_np), "--set", f"render.width={size[0]}",
+             "--set", f"render.height={size[1]}", "--set", f"render.test_scene={scene}", "--set", "render.taa=false", "--set", f"render.particles={state}"],
+            capture_output=True, text=True, timeout=60)
+        check(f"no particles {scene} {state}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+        shots[state] = shot_np
+    r = compare(shots["true"], shots["false"], "--tolerance", "0")
+    check(f"no particles {scene}: render.particles true and false give the identical picture", r.returncode == 0, r.stdout + r.stderr)
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

@@ -129,6 +129,10 @@ with tempfile.TemporaryDirectory(prefix="stok_weapon_") as tmp:
     c = st.get("counters", {})
     check("no errors in the log", c.get("log.errors") == 0 and c.get("log.critical") == 0, c)
     check("decals: a living target keeps no bullet hole", c.get("game.decals") == 0 and c.get("game.decals.live") == 0, c)
+    # Task 11.6 (decision 097): a muzzle flash per shot and sparks per impact, both gone again (0.1 s) long after the last shot; the effects come from
+    # project://particles
+    check("effects: 4 muzzle flashes and 4 impact sparks, none left alive", c.get("game.effects") == 8 and c.get("game.effects.live") == 0, c)
+    check("effects: the project's two particle effects are loaded", c.get("particles.effects") == 2 and c.get("particles.library.errors") == 0, c)
     r2, saved2, st2, w2 = run(clicks((5, 40)), 150)
     check("deterministic: a second run gives the same sound log", log_of(st2) == log and w2 == w, [log_of(st2), log])
 

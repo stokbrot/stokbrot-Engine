@@ -23,6 +23,7 @@
 #include "stok/game/data_store.hpp"
 #include "stok/game/game_module.hpp"
 #include "stok/game/gameplay.hpp"
+#include "stok/game/particle_library.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
@@ -238,6 +239,8 @@ int main(int argc, char **argv) {
     bool gameHotReload = false;                     // game.hot_reload
     std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
     bool dataHotReload = false;                     // data.hot_reload
+    bool particleHotReload = false;
+    std::optional<stok::ParticleLibrary> particleLibrary; // project://particles/*.json (Task 11.6); only with a project and no test scene
     std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is physics (Task 9.1), audio is not connected here
     std::optional<stok::NavRuntime> nav;            // Task 9.9: navmesh from the static colliders, a crowd for the NavAgent entities
     std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
@@ -308,6 +311,9 @@ int main(int argc, char **argv) {
         }
         if (dataFiles) {
             dataFiles->publishStats(stats);
+        }
+        if (particleLibrary) {
+            particleLibrary->publishStats(stats);
         }
         if (saveGames) {
             saveGames->publishStats(stats);
@@ -929,6 +935,8 @@ int main(int argc, char **argv) {
         renderView.motionVectors = std::get<bool>(cvars.info("render.motion_vectors")->value);
         renderView.clustered = std::get<bool>(cvars.info("render.clustered")->value);
         renderView.decals = std::get<bool>(cvars.info("render.decals")->value);
+        renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
+        renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
         renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
@@ -1187,6 +1195,12 @@ int main(int argc, char **argv) {
         dataFiles->scan();
         dataHotReload = std::get<bool>(cvars.info("data.hot_reload")->value);
     }
+    // Task 11.6: particle effects; a test scene brings its own
+    if (project && !testScene) {
+        particleLibrary.emplace(vfs);
+        particleLibrary->setPollInterval(std::get<int64_t>(cvars.info("data.poll_ms")->value));
+        particleHotReload = std::get<bool>(cvars.info("data.hot_reload")->value);
+    }
     const int64_t exitAfterDataReloads = std::get<int64_t>(cvars.info("data.exit_after_reloads")->value);
     const int64_t exitAfterModuleReloads = std::get<int64_t>(cvars.info("game.exit_after_reloads")->value);
     int64_t moduleReloadAttempts = 0;
@@ -1231,6 +1245,7 @@ int main(int argc, char **argv) {
                                    : std::chrono::duration_cast<std::chrono::nanoseconds>(frameStart - lastFrameTime).count();
         lastFrameTime = frameStart;
         renderView.post.deltaSeconds = static_cast<float>(static_cast<double>(deltaNanoseconds) * 1e-9);
+        renderView.particleDeltaSeconds = renderView.post.deltaSeconds;
 
         frameArena->reset(); // everything allocated from the arena last frame is gone now
         if (script) { // the scripted events of this frame happen before its ticks, in file order
@@ -1288,6 +1303,42 @@ int main(int argc, char **argv) {
         }
         if (dataHotReload && dataFiles) {
             dataFiles->poll();
+        }
+        if (particleLibrary && (particleLibrary->version() == 0 || particleHotReload) &&
+            particleLibrary->poll(particleLibrary->version() == 0)) { // the first look is at once, later ones only with data.hot_reload
+            std::vector<stok::ParticleEffect> table;
+            std::vector<std::string> names;
+            for (const stok::ParticleLibrary::Effect &effect : particleLibrary->effects()) {
+                const stok::ParticleEffectData &d = effect.data;
+                stok::ParticleEffect e;
+                e.name = effect.name;
+                e.additive = d.additive;
+                e.rate = d.rate;
+                e.burst = static_cast<uint32_t>(std::max(d.burst, 0));
+                e.lifetime[0] = d.lifetimeMin;
+                e.lifetime[1] = std::max(d.lifetimeMin, d.lifetimeMax);
+                e.speed[0] = d.speedMin;
+                e.speed[1] = d.speedMax;
+                e.coneAngle = d.coneAngle;
+                e.radius = d.radius;
+                e.size[0] = d.sizeStart;
+                e.size[1] = d.sizeEnd;
+                std::memcpy(e.color0, &d.color0[0], sizeof(e.color0));
+                std::memcpy(e.color1, &d.color1[0], sizeof(e.color1));
+                std::memcpy(e.gravity, &d.gravity[0], sizeof(e.gravity));
+                e.drag = d.drag;
+                e.softness = d.softness;
+                e.spin = d.spin;
+                e.stretch = d.stretch;
+                table.push_back(e);
+                names.push_back(effect.name);
+            }
+            if (renderer) {
+                renderer->setParticleEffects(table);
+            }
+            if (sceneRuntime) {
+                sceneRuntime->setParticleEffectNames(std::move(names));
+            }
         }
         {
             STOK_PROFILE_ZONE("frame");
@@ -1353,6 +1404,7 @@ int main(int argc, char **argv) {
                     std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
                     renderView.list.decals = testScene->decals;
+                    renderView.list.particles = testScene->particles;
                     renderView.list.owner = testScene->owner;
                     {
                         stok::Camera viewModelCamera = testScene->camera;
