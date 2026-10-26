@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights"};
     return NAMES;
 }
 
@@ -671,6 +671,63 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         bulb.range = 14.0f;
         bulb.castsShadows = true;
         scene.lights = {spot, bulb};
+        scene.ambient[0] = 0.02f;
+        scene.ambient[1] = 0.02f;
+        scene.ambient[2] = 0.03f;
+        scene.ownLighting = true;
+    } else if (name == "many_lights") {
+        // Task 11.4: a wide ground with 48 pillars and 240 coloured point lights (20 x 12 on a grid, range 7 m, none casts shadows): a pixel is reached by
+        // a handful of them, so the loop over all lights is mostly wasted work. 240 stays under MAX_SHADED_LIGHTS, so the clustered and the plain path
+        // shade the same lights and their pictures can be compared.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "many_lights_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.7f;
+        groundDesc.roughness = 0.8f;
+        MaterialDesc pillarDesc;
+        pillarDesc.baseColor[0] = pillarDesc.baseColor[1] = pillarDesc.baseColor[2] = 0.8f;
+        pillarDesc.roughness = 0.5f;
+        const MaterialHandle groundMaterial = renderer.createMaterial(groundDesc, "many_lights_ground", error);
+        const MaterialHandle pillarMaterial = groundMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(pillarDesc, "many_lights_pillar", error);
+        if (groundMaterial.isNull() || pillarMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(groundMaterial, {0.0f, -0.1f, 0.0f}, {84.0f, 0.2f, 84.0f});
+        for (int row = 0; row < 6; ++row) {
+            for (int column = 0; column < 8; ++column) {
+                add(pillarMaterial, {-30.0f + 8.0f * static_cast<float>(column), 1.5f, -25.0f + 10.0f * static_cast<float>(row)}, {1.0f, 3.0f, 1.0f});
+            }
+        }
+        for (int row = 0; row < 12; ++row) {
+            for (int column = 0; column < 20; ++column) {
+                RenderLight light;
+                light.type = LightType::Point;
+                light.position[0] = -38.0f + 4.0f * static_cast<float>(column);
+                light.position[1] = 1.5f + 0.5f * static_cast<float>((row + column) % 3);
+                light.position[2] = -33.0f + 6.0f * static_cast<float>(row);
+                const float hue = static_cast<float>((row * 20 + column) % 7) / 7.0f * 6.2831853f; // seven tints around the colour wheel, kept bright
+                light.color[0] = 0.6f + 0.4f * std::cos(hue);
+                light.color[1] = 0.6f + 0.4f * std::cos(hue - 2.0944f);
+                light.color[2] = 0.6f + 0.4f * std::cos(hue + 2.0944f);
+                light.intensity = 25.0f;
+                light.range = 7.0f;
+                scene.lights.push_back(light);
+            }
+        }
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 6.0f, 40.0f};
+        scene.camera.target = {0.0f, 1.0f, 0.0f};
+        scene.camera.farPlane = 150.0f;
         scene.ambient[0] = 0.02f;
         scene.ambient[1] = 0.02f;
         scene.ambient[2] = 0.03f;

@@ -207,12 +207,13 @@ struct QuadDraw {
 // motion in x and y (the raw value in the scene target: (0.5 + pixels / 16, 0.5 + pixels / 16, 0.5)). TaaRejection (Task 11.2) shows what TAA did to
 // each pixel: red = how much the history was clipped, blue = history rejected (off screen or reset), green = motion (1 = 8 pixels). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
 // value (no exposure, no post chain, no sky) and keep every other lit view setting. RenderScale (Task 11.3) is a checkerboard of the internal pixels at the
-// output size (it renders at RenderView::renderScale like a normal view).
+// output size (it renders at RenderView::renderScale like a normal view). Clusters (Task 11.4) tints each pixel by the number of lights in its cluster
+// (blue 1 to red 32, dark grey none); it turns the clustered lights on.
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -245,6 +246,8 @@ struct RenderLight {
     bool castsShadows = false;       // Task 5.5: only the first directional light that sets it is shadowed (cascaded shadow maps)
 };
 inline constexpr uint32_t MAX_SHADED_LIGHTS = 256;
+// Task 11.4: with RenderView::clustered the lit view shades up to this many lights per frame (the rest are counted in render.lights.dropped)
+inline constexpr uint32_t MAX_CLUSTERED_LIGHTS = 1024;
 
 // Task 5.9: the camera of the view-model pass (first-person arms): its own projection (field of view) and a depth range squeezed against the
 // near plane, so the arms are never clipped by a wall in the world. Reversed-Z: the pass draws with the viewport depth range
@@ -384,6 +387,11 @@ struct RenderView {
     // None, ShadowAtlas and RenderScale only (the others render at the full size). The target is recreated when the internal size changes.
     float renderScale = 1.0f;
     float sharpness = -1.0f;
+    // Task 11.4 (render.clustered, decision 095): the lit shader loops over the lights of its fragment's cluster (a 16 x 9 x 24 froxel grid in the
+    // camera's view, built by the compute pass `light_clusters`; stats render.clusters.*) instead of over every light, and up to MAX_CLUSTERED_LIGHTS
+    // lights are shaded instead of MAX_SHADED_LIGHTS. The picture is the same up to rounding. Lit views with a perspective camera only; the debug
+    // view Clusters turns it on.
+    bool clustered = false;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;

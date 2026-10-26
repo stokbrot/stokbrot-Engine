@@ -60,6 +60,12 @@ struct SceneGpu {
     column_major float4x4 viewModelNoJitter;
     column_major float4x4 viewModelPrevious;
     float4 jitter;             // xy: this frame's jitter in NDC (0 without it), zw: unused
+    // Task 11.4, clustered lights (engine/src/render/light_clusters.hpp): a froxel grid of light lists in the camera's view, found from the world
+    // position with viewProjNoJitter. clusterGrid.w = 0: the lit shader loops over all lights as before.
+    uint4 clusterGrid;         // xyz: tiles in x and y, slices in depth; w: 1 = the lit shader reads the lists
+    float4 clusterParams;      // x: near, y: far (the slice range; the first and last slice reach to 0 and infinity), z: slices / ln(far / near), w: lights per cluster
+    uint *clusterCounts;       // per cluster (slice-major, then row, then column): how many lights it lists
+    uint *clusterIndices;      // per cluster, clusterParams.w entries: indices into the light array
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)

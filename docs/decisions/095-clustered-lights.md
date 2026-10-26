@@ -1,0 +1,5 @@
+# 095 Clustered lights: a 16x9x24 froxel grid built by a compute pass, on by default
+
+- Compute pass `light_clusters` (`LightClusters`, `shaders/light_clusters.slang`, one thread per cluster) lists the lights touching each of 16x9x24 clusters (exponential depth slices, first slice from 0, last to infinity, edge tiles to the screen border; at most 64 per cluster, directional and unranged lights first). `pbr.slang` loops over its fragment's list. Counters (overflow, max per cluster, active clusters, entries) are read back two frames late (`render.clusters.*`).
+- Deviation: `MAX_SHADED_LIGHTS` stays 256 for the plain loop (old behaviour and tests); the clustered frame shades up to `MAX_CLUSTERED_LIGHTS` = 1024. The grid uses no scene bounds: near/far come from the camera's viewProjection (`depthRange`, far clamped to 500); orthographic cameras fall back to the plain loop.
+- `render.clustered` is true in every preset: `many_lights` (240 lights, 1080p) 10.3 -> 1.9 ms GPU p50, `level` 1.58 -> 1.54 ms; images identical within 2/255. Debug view `clusters` is a heat map of lights per cluster and runs the pass by itself.

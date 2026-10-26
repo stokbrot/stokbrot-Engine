@@ -136,10 +136,25 @@ static const uint DEBUG_LIGHTING_ONLY = 7;
 static const uint DEBUG_IBL_ONLY = 8;
 static const uint DEBUG_DEPTH = 9;
 static const uint DEBUG_OVERDRAW = 10;
+static const uint DEBUG_CLUSTERS = 11;
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
     return saturate(float3(4.0 * x - 2.0, min(4.0 * x, 4.0 - 4.0 * x), 2.0 - 4.0 * x));
+}
+
+// Task 11.4: the cluster of a world position (the grid of SceneGpu::clusterGrid, slice-major): the tile from the position projected by the camera
+// without jitter, the slice from its view depth (exponential between clusterParams.x and .y; the first slice reaches to 0, the last to infinity).
+uint clusterOf(SceneGpu *scene, float3 worldPosition) {
+    const float4 clip = mul(scene->viewProjNoJitter, float4(worldPosition, 1.0));
+    const float w = max(clip.w, 1e-6);
+    const int tilesX = int(scene->clusterGrid.x);
+    const int tilesY = int(scene->clusterGrid.y);
+    const int slices = int(scene->clusterGrid.z);
+    const int tx = clamp(int(floor((clip.x / w * 0.5 + 0.5) * float(tilesX))), 0, tilesX - 1);
+    const int ty = clamp(int(floor((clip.y / w * 0.5 + 0.5) * float(tilesY))), 0, tilesY - 1);
+    const int slice = clamp(int(floor(log(max(w / scene->clusterParams.x, 1.0)) * scene->clusterParams.z)), 0, slices - 1);
+    return uint((slice * tilesY + ty) * tilesX + tx);
 }
 
 // Two entry points share the shading (Task 5.3):
@@ -221,7 +236,20 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
     float3 color = float3(0.0, 0.0, 0.0);
-    for (uint i = 0; i < scene->counts.x; ++i) {
+    // the lights to visit: all of them, or (clustered, Task 11.4) the list of this fragment's cluster
+    const bool clustered = scene->clusterGrid.w != 0;
+    uint lightCount = scene->counts.x;
+    uint *clusterList = scene->clusterIndices;
+    if (clustered) {
+        const uint cluster = clusterOf(scene, input.worldPosition);
+        lightCount = scene->clusterCounts[cluster];
+        clusterList = scene->clusterIndices + cluster * uint(scene->clusterParams.w);
+    }
+    if (mode == DEBUG_CLUSTERS) {
+        return float4(lightCount == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(lightCount) / 32.0), 1.0);
+    }
+    for (uint j = 0; j < lightCount; ++j) {
+        const uint i = clustered ? clusterList[j] : j;
         LightGpu *light = &pc.lights[i];
         float3 l;
         float attenuation = 1.0;

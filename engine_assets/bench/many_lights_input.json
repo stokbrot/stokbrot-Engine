@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "events": [
+    {
+      "frame": 5,
+      "type": "key_down",
+      "key": "W"
+    },
+    {
+      "frame": 300,
+      "type": "key_up",
+      "key": "W"
+    }
+  ]
+}

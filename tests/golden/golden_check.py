@@ -164,8 +164,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 42 pipelines (EASU, checker and RCAS, velocity compute x2 and draw x2, TAA resolve and view, Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 42 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 43 pipelines (light clusters compute, EASU, checker and RCAS, velocity compute x2 and draw x2, TAA resolve and view, Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 43 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -354,7 +354,7 @@ for scene, view_model_draws, shadow_draws in (("viewmodel", 1, 4), ("hidden_owne
 # the views that use the lit shader still run the shadow passes. The cascades colours and the wireframe lines are looked at on the shadows scene by
 # the unit tests, the spheres only prove that each view draws and stays the same.
 DEBUG_VIEWS = ["normals", "base_color", "roughness", "metallic", "ao", "emissive", "cascades", "shadow_atlas", "overdraw", "light_count",
-               "wireframe", "lighting_only", "ibl_only", "depth"]
+               "wireframe", "lighting_only", "ibl_only", "depth", "clusters"]
 for debug_view in DEBUG_VIEWS:
     shot_dv, stats_dv = tmp / f"debug_{debug_view}.png", tmp / f"debug_{debug_view}.json"
     r = subprocess.run(
@@ -421,6 +421,27 @@ r = subprocess.run(
 check("local_shadows: player exits 0 with render.shadow.atlas_view", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
 r = compare(shot_ls_view, GOLDEN_DIR / "local_shadows_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
 check("local_shadows: the atlas inset changes the picture (a 90 x 90 corner)", r.returncode != 0, r.stdout + r.stderr)
+
+# Task 11.4: clustered lights give the same picture as the loop over every light (spheres, local_shadows and many_lights; the fps_game `level` was compared by hand,
+# see the 11.4 report), the pass runs once per frame and nothing overflows.
+for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180)), ("many_lights", (320, 180))):
+    shots = {}
+    for clustered in ("false", "true"):
+        shot_cl, stats_cl = tmp / f"clustered_{scene}_{clustered}.png", tmp / f"clustered_{scene}_{clustered}.json"
+        r = subprocess.run(
+            [PLAYER, "--headless", "--user-dir", str(tmp / "cl_user"), "--frames", "6", "--screenshot", str(shot_cl), "--stats", str(stats_cl),
+             "--set", "gpu.validation=true", "--set", f"render.width={size[0]}", "--set", f"render.height={size[1]}", "--set", f"render.test_scene={scene}",
+             "--set", "render.taa=false", "--set", f"render.clustered={clustered}"], capture_output=True, text=True, timeout=60)
+        check(f"clustered {scene} {clustered}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+        shots[clustered] = shot_cl
+        c = json.loads(stats_cl.read_text()) if stats_cl.exists() else {}
+        c = c.get("counters", c)
+        check(f"clustered {scene} {clustered}: zero validation errors, pass active={clustered == 'true'}, no overflow",
+              c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+              and c.get("render.clusters.active") == (1 if clustered == "true" else 0) and c.get("render.clusters.overflow", 0) == 0,
+              {k: v for k, v in c.items() if k.startswith("render.clusters") or k.startswith("gpu.v")})
+    r = compare(shots["true"], shots["false"], "--tolerance", "2", "--max-diff-fraction", "0.0005")
+    check(f"clustered {scene}: render.clustered true and false give the same picture", r.returncode == 0, r.stdout + r.stderr)
 
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"

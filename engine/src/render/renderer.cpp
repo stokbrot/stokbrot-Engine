@@ -9,6 +9,7 @@
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
 #include "render/hiz.hpp"
+#include "render/light_clusters.hpp"
 #include "render/motion_vectors.hpp"
 #include "render/taa.hpp"
 #include "render/fsr.hpp"
@@ -116,6 +117,7 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::IblOnly: return 8;
     case DebugView::Depth: return 9;
     case DebugView::Overdraw: return 10;
+    case DebugView::Clusters: return 11;
     default: return 0;
     }
 }
@@ -171,8 +173,13 @@ struct SceneGpu {
     float viewModelNoJitter[16];
     float viewModelPrevious[16];
     float jitter[4]; // xy: this frame's jitter in NDC
+    // Task 11.4: the cluster grid of the clustered lights (see SceneGpu in shaders/lib/gpu_records.slang)
+    uint32_t clusterGrid[4];  // xyz: tiles x, y and slices; w: 1 = the lit shader reads the lists
+    float clusterParams[4];   // x near, y far, z slices / ln(far / near), w lights per cluster
+    uint64_t clusterCounts;
+    uint64_t clusterIndices;
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -420,7 +427,7 @@ struct Renderer::Impl {
     int64_t atlasDropped = 0;                      // lights that asked and did not fit
     int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
-    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 42)
+    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 43)
     // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
     // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
     Environment environment;
@@ -453,6 +460,14 @@ struct Renderer::Impl {
     bool taaResetThisFrame = false;
     int64_t taaFrames = 0;
     int64_t taaResets = 0;
+    // Task 11.4 (decision 095): clustered lights. `clusters` owns the lists and the compute pass; the frame's decision and its numbers are below.
+    LightClusters clusters;
+    bool clustersThisFrame = false;        // the last prepared frame lists its lights per cluster (pass light_clusters)
+    uint32_t clusterLightCount = 0;        // ... and so many lights go into the pass
+    int64_t clusterFrames = 0;             // frames with clusters so far
+    uint32_t lightLimit(const RenderView &view) const;
+    float clusterRange[2] = {0.1f, 100.0f}; // near and far of the slices (LightClusters::depthRange)
+    LightClusters::Addresses clusterAddresses;
     bool createTaaTargets(std::string *error);
     // Task 11.3 (decision 094): the scene renders at sceneWidth x sceneHeight (scaleApplied of the target); the target, the post chain, the TAA histories
     // and the UI stay at width x height. FSR 1 (EASU without TAA, RCAS after the tonemap) owns its images, created when a frame needs them.
@@ -1657,6 +1672,9 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!fsr.create(*device, *vfs, error)) { // Task 11.3
         return false;
     }
+    if (!clusters.create(*device, *vfs, error)) { // Task 11.4
+        return false;
+    }
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1753,6 +1771,7 @@ void Renderer::Impl::destroyPipelines() {
     meshlets.destroy();
     hiz.destroy();
     taa.destroy();
+    clusters.destroy();
     fsr.destroy();
     motion.destroy();
     culling.destroy();
@@ -2473,6 +2492,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(hizPass, depthRes, RgAccess::SampledRead);
         graph.use(prepass2Pass, depthRes, RgAccess::DepthTarget);
     }
+    // Task 11.4: the lists of lights per cluster, built before the lit pass reads them (the pass records its own buffer barrier)
+    const bool clusterRuns = impl_->clustersThisFrame;
+    const RgPass clusterPass = clusterRuns ? graph.addPass("light_clusters", true) : 0;
     const RgPass scenePass = graph.addPass("scene", true);
     graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
@@ -2669,6 +2691,15 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
         impl_->culling.record(commands, frameData.drawAddress, frameData.sceneAddress,
                               impl_->occlusionThisFrame ? GpuCulling::Phase::Reuse : GpuCulling::Phase::FrustumOnly);
+        device.endPass();
+    };
+
+    const auto recordClusters = [&] {
+        device.beginPass("light_clusters");
+        STOK_PROFILE_ZONE("light clusters pass");
+        emit();
+        const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        impl_->clusters.record(commands, gpu.currentSlot, frameData.sceneAddress, frameData.sceneAddress + sizeof(SceneGpu), impl_->clusterLightCount);
         device.endPass();
     };
 
@@ -3363,6 +3394,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordOcclude();
         } else if (occludes && id == prepass2Pass) {
             recordPrepass(true);
+        } else if (clusterRuns && id == clusterPass) {
+            recordClusters();
         } else if (id == scenePass) {
             recordScene();
         } else if (motionRuns && id == velocityPass) {
@@ -3678,6 +3711,12 @@ const MaterialDesc *Renderer::materialDesc(MaterialHandle material) const {
 int64_t Renderer::materialCount() const { return static_cast<int64_t>(impl_->materials.size()); }
 
 // Validates the frame's mesh draws, fills this frame slot's draw buffer and brings its copy of the material buffer up to date.
+// Task 11.4: the lights a lit view shades: the clustered path takes more (the old loop pays for every light in every pixel)
+uint32_t Renderer::Impl::lightLimit(const RenderView &view) const {
+    (void)view;
+    return clustersThisFrame ? MAX_CLUSTERED_LIGHTS : MAX_SHADED_LIGHTS;
+}
+
 void Renderer::Impl::prepareDraws(const RenderView &view) {
     STOK_PROFILE_ZONE("prepare draws");
     prepared.clear();
@@ -3689,6 +3728,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     prepassThisFrame = false;
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
+    clustersThisFrame = false;
+    clusterLightCount = 0;
     movingDraws.clear();
     motionObjects = 0;
     // Task 11.2: TAA resolves the normal picture (and shows its own debug view); it needs the post chain, the motion vectors and the jitter
@@ -3769,6 +3810,10 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         return;
     }
     STOK_ASSERT(meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
+    // Task 11.4: the lit view lists its lights per cluster when asked, with a perspective camera (the slices come from its depth range)
+    clustersThisFrame = clusters.created() && !unlitDebugView(view.debugView) && (view.clustered || view.debugView == DebugView::Clusters) &&
+                        LightClusters::depthRange(view.list.camera.viewProjection, &clusterRange[0], &clusterRange[1]) &&
+                        clusters.prepare(gpu.currentSlot, &clusterAddresses);
 
     // grows (and replaces, the old one is retired) a mapped per-frame buffer; true when it is a new buffer
     auto ensure = [&](GpuBufferHandle &buffer, uint64_t &capacity, uint64_t needed, uint64_t minimum, uint64_t *address, const char *what) {
@@ -3848,7 +3893,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     };
     std::vector<CasterSource> casterSources;
     if (!unlitDebugView(view.debugView) && view.shadow.enabled && shadowPipeline != VK_NULL_HANDLE) {
-        const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        const size_t lightCount = std::min<size_t>(view.list.lights.size(), lightLimit(view));
         for (size_t i = 0; i < lightCount && shadowLight < 0; ++i) {
             if (view.list.lights[i].type == LightType::Directional && view.list.lights[i].castsShadows) {
                 shadowLight = static_cast<int>(i);
@@ -3859,7 +3904,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     std::vector<size_t> atlasLightIndex; // RenderList::lights index of each light that asked
     std::vector<AtlasLightInput> atlasInputs;
     if (!unlitDebugView(view.debugView) && view.shadow.enabled && view.shadow.atlasBudget > 0 && shadowPipeline != VK_NULL_HANDLE) {
-        const size_t lightCount = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        const size_t lightCount = std::min<size_t>(view.list.lights.size(), lightLimit(view));
         for (size_t i = 0; i < lightCount; ++i) {
             const RenderLight &light = view.list.lights[i];
             if (light.type == LightType::Directional || !light.castsShadows) {
@@ -4359,7 +4404,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         litThisFrame = true;
         STOK_PROFILE_ZONE("upload lights");
         // the scene record and the lights, read by the lit shader
-        const size_t count = std::min<size_t>(view.list.lights.size(), MAX_SHADED_LIGHTS);
+        const size_t count = std::min<size_t>(view.list.lights.size(), lightLimit(view));
         lightsDropped += static_cast<int64_t>(view.list.lights.size() - count);
         lightsShaded += static_cast<int64_t>(count);
         const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu);
@@ -4389,6 +4434,20 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             scene->iblParams[2] = static_cast<float>(Environment::SPECULAR_MIPS - 1);
         }
         scene->counts[0] = static_cast<uint32_t>(count);
+        if (clustersThisFrame) {
+            clusterLightCount = static_cast<uint32_t>(count);
+            ++clusterFrames;
+            scene->clusterGrid[0] = LightClusters::TILES_X;
+            scene->clusterGrid[1] = LightClusters::TILES_Y;
+            scene->clusterGrid[2] = LightClusters::SLICES;
+            scene->clusterGrid[3] = 1;
+            scene->clusterParams[0] = clusterRange[0];
+            scene->clusterParams[1] = clusterRange[1];
+            scene->clusterParams[2] = static_cast<float>(LightClusters::SLICES) / std::log(clusterRange[1] / clusterRange[0]);
+            scene->clusterParams[3] = static_cast<float>(LightClusters::MAX_PER_CLUSTER);
+            scene->clusterCounts = clusterAddresses.counts;
+            scene->clusterIndices = clusterAddresses.indices;
+        }
         bool haveCascades = false;
         if (shadowLight >= 0) {
             STOK_PROFILE_ZONE("shadow cascades");
@@ -4833,6 +4892,15 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.instances.uploadedBytes", impl_->instancesUploadedBytes);
     stats.setCounter("render.lights.shaded", impl_->lightsShaded);
     stats.setCounter("render.lights.dropped", impl_->lightsDropped);
+    // Task 11.4: the clustered lights. The counters are the GPU's, read when the frame slot is prepared again (two frames late).
+    stats.setCounter("render.clusters.active", impl_->clustersThisFrame ? 1 : 0);
+    stats.setCounter("render.clusters.frames", impl_->clusterFrames);
+    stats.setCounter("render.clusters.lights", static_cast<int64_t>(impl_->clusterLightCount));
+    stats.setCounter("render.clusters.entries", static_cast<int64_t>(impl_->clusters.lastCounters().entries));
+    stats.setCounter("render.clusters.clustersLit", static_cast<int64_t>(impl_->clusters.lastCounters().active));
+    stats.setCounter("render.clusters.overflow", static_cast<int64_t>(impl_->clusters.lastCounters().overflow));
+    stats.setCounter("render.clusters.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().maxPerCluster));
+    stats.setCounter("render.clusters.bytes", static_cast<int64_t>(impl_->clusters.bytes()));
     stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
     stats.setCounter("render.viewmodel.draws", impl_->viewModelDraws);
     stats.setCounter("render.draws.blend", impl_->drawsBlend);
@@ -4871,7 +4939,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5126,6 +5194,7 @@ void registerRenderCVars(CVarRegistry &registry) {
                              return (v >= 0.01 && v <= 1.0) ? std::string() : "must be between 0.01 and 1";
                          });
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
+    registry.add<bool>("render.clustered", true, "Clustered lights: the lit shader loops over the lights of its fragment's 16x9x24 cluster instead of over all of them, and up to 1024 lights are shaded instead of 256 (Task 11.4, decision 095)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
     auto ranged = [&](const char *name, double defaultValue, double low, double high, const char *description) {
@@ -5171,7 +5240,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
     registry.add<std::string>("render.debug_view", "none",
                               "What meshes show: none (lit), normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas, overdraw, light_count, wireframe, "
-                              "lighting_only, ibl_only or depth (Task 3.3b, 5.1, 5.2, 5.10; read when the player starts)",
+                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale or clusters (Task 3.3b, 5.1, 5.2, 5.10, 11.4; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

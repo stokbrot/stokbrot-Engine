@@ -926,6 +926,7 @@ int main(int argc, char **argv) {
         renderView.occlusion = std::get<bool>(cvars.info("render.occlusion")->value);
         renderView.meshlets = std::get<bool>(cvars.info("render.meshlets")->value);
         renderView.motionVectors = std::get<bool>(cvars.info("render.motion_vectors")->value);
+        renderView.clustered = std::get<bool>(cvars.info("render.clustered")->value);
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
         renderView.taaCurrentWeight = static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));

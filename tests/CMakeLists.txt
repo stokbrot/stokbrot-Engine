@@ -91,6 +91,7 @@ add_executable(stok_tests
     render/motion_tests.cpp
     render/taa_tests.cpp
     render/fsr_tests.cpp
+    render/cluster_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
     runtime/animation_runtime_tests.cpp
