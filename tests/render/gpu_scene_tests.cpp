@@ -147,7 +147,7 @@ TEST_CASE("GpuScene: a static scene uploads nothing and a moved instance uploads
     for (int frame = 0; frame < GpuDevice::FRAMES_IN_FLIGHT; ++frame) {
         const nlohmann::json counters = render();
         CHECK(counters["render.instances.updated"].get<int64_t>() == 1);
-        CHECK(counters["render.instances.uploadedBytes"].get<int64_t>() == 192);
+        CHECK(counters["render.instances.uploadedBytes"].get<int64_t>() == 208); // one DrawGpu record (192 bytes before Task 11.9a)
     }
     CHECK(render()["render.instances.updated"].get<int64_t>() == 0);
 

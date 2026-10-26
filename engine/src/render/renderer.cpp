@@ -134,7 +134,7 @@ static uint32_t litDebugMode(DebugView view) {
     }
 }
 
-// One instance in the draw buffer (192 bytes), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
+// One instance in the draw buffer (208 bytes; 192 before Task 11.9a), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
 // the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4. Task 10.2: the record holds nothing that
 // depends on the camera (the vertex shader multiplies the model with SceneGpu::viewProjection), so a static instance's record never changes.
 struct DrawGpu {
@@ -144,9 +144,10 @@ struct DrawGpu {
     uint32_t material; // index into the material buffer
     uint32_t flags;    // DRAW_GPU_FLAG_*
     uint32_t pickId;   // Task 6.5: DebugView::EntityId
-    uint32_t padding;
+    int32_t lightmap;  // Task 11.9a: MeshDraw::lightmap (-1 = none); no shader reads it before Task 11.9c
+    float lightmapScaleOffset[4]; // MeshDraw::lightmapScaleOffset
 };
-static_assert(sizeof(DrawGpu) == 192);
+static_assert(sizeof(DrawGpu) == 208);
 constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
 constexpr uint32_t DRAW_GPU_FLAG_VIEW_MODEL = 1u << 1; // the vertex shader uses SceneGpu::viewModelViewProjection
 
@@ -4510,6 +4511,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         record.material = material;
         record.flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
         record.pickId = draw.pickId;
+        record.lightmap = draw.lightmap;
+        std::memcpy(record.lightmapScaleOffset, draw.lightmapScaleOffset, sizeof(record.lightmapScaleOffset));
         return record;
     };
     // render.gpu_scene: the draw buffer is a persistent instance table (record i = view.list.draws[i], whatever the draw order of the passes)
@@ -4553,6 +4556,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             const uint32_t flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
             DrawGpu &mirror = frame.instanceMirror[i];
             if (frame.instanceValid[i] != 0 && mirror.material == materialIndex && mirror.flags == flags && mirror.pickId == draw.pickId &&
+                mirror.lightmap == draw.lightmap && std::memcmp(mirror.lightmapScaleOffset, draw.lightmapScaleOffset, sizeof(mirror.lightmapScaleOffset)) == 0 &&
                 std::memcmp(mirror.model, draw.model, sizeof(mirror.model)) == 0 &&
                 std::memcmp(mirror.previousModel, previousModelOf(draw), sizeof(mirror.previousModel)) == 0) {
                 endRun(i);

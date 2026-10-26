@@ -334,6 +334,11 @@ std::string CookReport::toJson() const {
                              {"trianglesPerLod", lods},
                              {"generatedNormals", s.generatedNormals},
                              {"missingTangents", s.missingTangents},
+                             {"lightmapCharts", s.lightmapCharts},
+                             {"lightmapSplitVertices", s.lightmapSplitVertices},
+                             {"lightmapWidth", s.lightmapWidth},
+                             {"lightmapHeight", s.lightmapHeight},
+                             {"lightmapMs", s.lightmapMs},
                              {"importMs", s.importMs}};
         }
         if (entry.subMaterials != 0 || entry.subTextures != 0) {

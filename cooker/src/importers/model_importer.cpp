@@ -10,6 +10,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <meshoptimizer.h>
+#include <xatlas.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <span>
 
 namespace stok {
@@ -26,6 +28,8 @@ namespace fg = fastgltf;
 namespace {
 
 constexpr float OVERDRAW_THRESHOLD = 1.05f; // meshopt_optimizeOverdraw: how much vertex-cache efficiency it may give up
+constexpr double MAX_TEXELS_PER_METER = 1024.0;
+constexpr int64_t MAX_LIGHTMAP_PADDING = 16;
 constexpr float SIMPLIFY_ERROR_LIMIT = 1.0f; // relative to the mesh extent: the target index count decides, not the error
 
 bool fail(std::string *error, std::string message) {
@@ -838,6 +842,207 @@ bool buildClips(const fg::Asset &asset, std::string_view sourcePath, const std::
     return true;
 }
 
+// ---- lightmap UVs (Task 11.9a, decision 103) ------------------------------------------------------------------------------------------
+
+struct AtlasDeleter {
+    void operator()(xatlas::Atlas *atlas) const { xatlas::Destroy(atlas); }
+};
+
+constexpr uint32_t MAX_LIGHTMAP_SIZE = 8192; // texels; a bigger atlas gets a lower texel density instead
+
+// Unwraps every submesh of a static model into ONE atlas with xatlas and stores the result as the model's lightmap UV stream. xatlas splits
+// vertices along chart borders, so the vertex arrays grow: every stream is remapped (the skin never exists here), the LOD 0 triangles keep
+// their order and corners (checked, so the picture of the model cannot change), the coarser LODs pick the split copy that fits their triangle.
+bool generateLightmapUvs(ModelData &model, const ModelImportSettings &settings, ModelImportStats &stats, std::string *error) {
+    STOK_PROFILE_ZONE("lightmap uvs");
+    const auto started = std::chrono::steady_clock::now();
+    const size_t submeshCount = model.submeshes.size();
+
+    // texels per metre are meant in the scene, so positions go through the (first) instance's uniform scale
+    std::vector<float> meshScale(model.meshes.size(), 1.0f);
+    std::vector<bool> scaleSeen(model.meshes.size(), false);
+    for (const ModelInstance &instance : model.instances) {
+        if (!scaleSeen[instance.meshIndex]) {
+            scaleSeen[instance.meshIndex] = true;
+            const float *w = instance.world;
+            const double det = double(w[0]) * (double(w[5]) * w[10] - double(w[6]) * w[9])
+                               - double(w[4]) * (double(w[1]) * w[10] - double(w[2]) * w[9])
+                               + double(w[8]) * (double(w[1]) * w[6] - double(w[2]) * w[5]);
+            const double scale = std::cbrt(std::fabs(det));
+            if (scale > 1e-6 && std::isfinite(scale)) {
+                meshScale[instance.meshIndex] = static_cast<float>(scale);
+            }
+        }
+    }
+    std::vector<float> submeshScale(submeshCount, 1.0f);
+    for (size_t m = 0; m < model.meshes.size(); ++m) {
+        for (uint32_t s = 0; s < model.meshes[m].submeshCount; ++s) {
+            submeshScale[model.meshes[m].firstSubmesh + s] = meshScale[m];
+        }
+    }
+
+    std::unique_ptr<xatlas::Atlas, AtlasDeleter> atlas(xatlas::Create());
+    std::vector<std::vector<float>> positions(submeshCount);
+    for (size_t s = 0; s < submeshCount; ++s) {
+        const ModelSubmesh &sub = model.submeshes[s];
+        const ModelLod &lod0 = model.lod(s, 0);
+        std::vector<float> &p = positions[s];
+        p.resize(size_t(sub.vertexCount) * 3);
+        for (uint32_t v = 0; v < sub.vertexCount; ++v) {
+            for (int k = 0; k < 3; ++k) {
+                p[size_t(v) * 3 + k] = model.vertices[size_t(sub.vertexOffset) + v].position[k] * submeshScale[s];
+            }
+        }
+        xatlas::MeshDecl decl;
+        decl.vertexPositionData = p.data();
+        decl.vertexPositionStride = 3 * sizeof(float);
+        decl.vertexNormalData = model.vertices[sub.vertexOffset].normal;
+        decl.vertexNormalStride = sizeof(ModelVertex);
+        decl.vertexCount = sub.vertexCount;
+        decl.indexData = model.indices.data() + lod0.firstIndex;
+        decl.indexCount = lod0.indexCount;
+        decl.indexFormat = xatlas::IndexFormat::UInt32;
+        const xatlas::AddMeshError added = xatlas::AddMesh(atlas.get(), decl);
+        if (added != xatlas::AddMeshError::Success) {
+            return fail(error, std::format("xatlas rejected submesh {}: {}", s, xatlas::StringForEnum(added)));
+        }
+    }
+    xatlas::AddMeshJoin(atlas.get());
+    xatlas::ComputeCharts(atlas.get(), xatlas::ChartOptions{});
+    xatlas::PackOptions pack;
+    pack.padding = settings.lightmapPadding;
+    pack.bilinear = true;
+    pack.texelsPerUnit = settings.lightmapTexelsPerMeter;
+    for (int attempt = 0;; ++attempt) {
+        xatlas::PackCharts(atlas.get(), pack);
+        const uint32_t largest = std::max(atlas->width, atlas->height);
+        if (largest <= MAX_LIGHTMAP_SIZE) {
+            break;
+        }
+        if (attempt >= 8) {
+            return fail(error, std::format("the lightmap atlas would be {}x{} texels (limit {}); lower lightmapTexelsPerMeter", atlas->width,
+                                           atlas->height, MAX_LIGHTMAP_SIZE));
+        }
+        pack.texelsPerUnit = atlas->texelsPerUnit * 0.97f * static_cast<float>(MAX_LIGHTMAP_SIZE) / static_cast<float>(largest);
+    }
+    if (atlas->width == 0 || atlas->height == 0 || atlas->atlasCount > 1 || atlas->meshCount != submeshCount) {
+        STOK_LOG_WARN(Cooker, "xatlas produced no usable atlas ({}x{}, {} atlases): the model has no lightmap UVs", atlas->width, atlas->height,
+                      atlas->atlasCount);
+        return true;
+    }
+    const float invWidth = 1.0f / static_cast<float>(atlas->width), invHeight = 1.0f / static_cast<float>(atlas->height);
+
+    std::vector<ModelVertex> vertices;
+    std::vector<ModelLightmapUv> uvs;
+    vertices.reserve(model.vertices.size() + model.vertices.size() / 4);
+    uvs.reserve(vertices.capacity());
+    int64_t sourceVertices = 0;
+    for (size_t s = 0; s < submeshCount; ++s) {
+        ModelSubmesh &sub = model.submeshes[s];
+        const xatlas::Mesh &out = atlas->meshes[s];
+        const ModelVertex *old = model.vertices.data() + sub.vertexOffset;
+        const ModelLod &lod0 = model.lod(s, 0);
+        if (out.indexCount != lod0.indexCount) {
+            return fail(error, std::format("xatlas returned {} indices for submesh {}, expected {}", out.indexCount, s, lod0.indexCount));
+        }
+        for (uint32_t i = 0; i < out.indexCount; ++i) {
+            if (out.indexArray[i] >= out.vertexCount || out.vertexArray[out.indexArray[i]].xref != model.indices[size_t(lod0.firstIndex) + i]) {
+                return fail(error, std::format("xatlas changed the corners of triangle {} of submesh {}", i / 3, s));
+            }
+        }
+
+        // the split copies of every old vertex (CSR: first[v] .. first[v + 1])
+        std::vector<uint32_t> first(size_t(sub.vertexCount) + 1, 0);
+        for (uint32_t j = 0; j < out.vertexCount; ++j) {
+            ++first[size_t(out.vertexArray[j].xref) + 1];
+        }
+        for (size_t v = 0; v < sub.vertexCount; ++v) {
+            first[v + 1] += first[v];
+        }
+        std::vector<uint32_t> copies(out.vertexCount), fill(first.begin(), first.end() - 1);
+        for (uint32_t j = 0; j < out.vertexCount; ++j) {
+            copies[fill[out.vertexArray[j].xref]++] = j;
+        }
+        const auto copyIn = [&](uint32_t oldVertex, int32_t chart) -> uint32_t {
+            for (uint32_t k = first[oldVertex]; k < first[size_t(oldVertex) + 1]; ++k) {
+                if (out.vertexArray[copies[k]].chartIndex == chart) {
+                    return copies[k];
+                }
+            }
+            return UINT32_MAX;
+        };
+
+        // the new index lists: level 0 straight from xatlas, the others through the copy that fits all three corners
+        const uint32_t lodCount = model.lodCount;
+        std::vector<std::vector<unsigned int>> levels(lodCount);
+        levels[0].assign(out.indexArray, out.indexArray + out.indexCount);
+        for (uint32_t level = 1; level < lodCount; ++level) {
+            const ModelLod &lod = model.lod(s, level);
+            std::vector<unsigned int> &mapped = levels[level];
+            mapped.resize(lod.indexCount);
+            for (uint32_t i = 0; i < lod.indexCount; i += 3) {
+                const uint32_t corner[3] = {model.indices[size_t(lod.firstIndex) + i], model.indices[size_t(lod.firstIndex) + i + 1],
+                                            model.indices[size_t(lod.firstIndex) + i + 2]};
+                uint32_t pick[3] = {copies[first[corner[0]]], copies[first[corner[1]]], copies[first[corner[2]]]};
+                for (uint32_t k = first[corner[0]]; k < first[size_t(corner[0]) + 1]; ++k) {
+                    const int32_t chart = out.vertexArray[copies[k]].chartIndex;
+                    const uint32_t b = copyIn(corner[1], chart), c = copyIn(corner[2], chart);
+                    if (b != UINT32_MAX && c != UINT32_MAX) {
+                        pick[0] = copies[k];
+                        pick[1] = b;
+                        pick[2] = c;
+                        break;
+                    }
+                }
+                for (int k = 0; k < 3; ++k) {
+                    mapped[i + k] = pick[k];
+                }
+            }
+        }
+
+        // vertex fetch order from level 0, as optimize() did before the split
+        std::vector<unsigned int> fetch(out.vertexCount);
+        const size_t used = meshopt_optimizeVertexFetchRemap(fetch.data(), levels[0].data(), levels[0].size(), out.vertexCount);
+        std::vector<ModelVertex> splitVertices(out.vertexCount);
+        std::vector<ModelLightmapUv> splitUvs(out.vertexCount);
+        for (uint32_t j = 0; j < out.vertexCount; ++j) {
+            const xatlas::Vertex &v = out.vertexArray[j];
+            splitVertices[j] = old[v.xref];
+            const float u = v.atlasIndex < 0 ? 0.0f : v.uv[0] * invWidth, w = v.atlasIndex < 0 ? 0.0f : v.uv[1] * invHeight;
+            splitUvs[j].uv[0] = std::clamp(u, 0.0f, 1.0f);
+            splitUvs[j].uv[1] = std::clamp(w, 0.0f, 1.0f);
+        }
+        std::vector<ModelVertex> orderedVertices(used);
+        std::vector<ModelLightmapUv> orderedUvs(used);
+        meshopt_remapVertexBuffer(orderedVertices.data(), splitVertices.data(), splitVertices.size(), sizeof(ModelVertex), fetch.data());
+        meshopt_remapVertexBuffer(orderedUvs.data(), splitUvs.data(), splitUvs.size(), sizeof(ModelLightmapUv), fetch.data());
+        for (uint32_t level = 0; level < lodCount; ++level) {
+            std::vector<unsigned int> &indices = levels[level];
+            meshopt_remapIndexBuffer(indices.data(), indices.data(), indices.size(), fetch.data());
+            const ModelLod &lod = model.lod(s, level);
+            std::copy(indices.begin(), indices.end(), model.indices.begin() + lod.firstIndex);
+        }
+        sourceVertices += sub.vertexCount;
+        sub.vertexOffset = static_cast<uint32_t>(vertices.size());
+        sub.vertexCount = static_cast<uint32_t>(used);
+        vertices.insert(vertices.end(), orderedVertices.begin(), orderedVertices.end());
+        uvs.insert(uvs.end(), orderedUvs.begin(), orderedUvs.end());
+    }
+    stats.lightmapSplitVertices = static_cast<int64_t>(vertices.size()) - sourceVertices;
+    model.vertices = std::move(vertices);
+    model.lightmapUvs = std::move(uvs);
+    model.lightmapWidth = atlas->width;
+    model.lightmapHeight = atlas->height;
+    model.lightmapPadding = settings.lightmapPadding;
+    stats.lightmapCharts = atlas->chartCount;
+    stats.lightmapWidth = atlas->width;
+    stats.lightmapHeight = atlas->height;
+    stats.lightmapMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    STOK_LOG_INFO(Cooker, "lightmap UVs: {} charts in a {}x{} atlas ({:.1f} texels/m), {} vertices added by splitting, {:.0f} ms", atlas->chartCount,
+                  atlas->width, atlas->height, atlas->texelsPerUnit, stats.lightmapSplitVertices, stats.lightmapMs);
+    return true;
+}
+
 } // namespace
 
 bool ModelImportSettings::parse(std::string_view settingsJson, ModelImportSettings *out, std::string *error) {
@@ -851,6 +1056,20 @@ bool ModelImportSettings::parse(std::string_view settingsJson, ModelImportSettin
         return fail(error, "model settings are not a JSON object");
     }
     for (const auto &[key, value] : json.items()) {
+        if (key == "lightmapTexelsPerMeter") {
+            if (!value.is_number() || !(value.get<double>() >= 0.0 && value.get<double>() <= MAX_TEXELS_PER_METER)) {
+                return fail(error, std::format("lightmapTexelsPerMeter must be a number from 0 (no lightmap UVs) to {}", MAX_TEXELS_PER_METER));
+            }
+            settings.lightmapTexelsPerMeter = value.get<float>();
+            continue;
+        }
+        if (key == "lightmapPadding") {
+            if (!value.is_number_integer() || value.get<int64_t>() < 0 || value.get<int64_t>() > MAX_LIGHTMAP_PADDING) {
+                return fail(error, std::format("lightmapPadding must be an integer from 0 to {} (texels)", MAX_LIGHTMAP_PADDING));
+            }
+            settings.lightmapPadding = value.get<uint32_t>();
+            continue;
+        }
         if (key != "lodRatios") {
             return fail(error, std::format("unknown model setting '{}'", key));
         }
@@ -1047,6 +1266,10 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
     }
     if (!asset.animations.empty() && !model.skinned()) {
         STOK_LOG_WARN(Cooker, "{}: {} animations but no skin; they are ignored", sourcePath, asset.animations.size());
+    }
+
+    if (!model.skinned() && settings.lightmapTexelsPerMeter > 0.0f && !generateLightmapUvs(model, settings, localStats, error)) {
+        return false;
     }
 
     if (materials != nullptr && !convertMaterials(vfs, sourcePath, asset, modelGuid, materials, error)) {

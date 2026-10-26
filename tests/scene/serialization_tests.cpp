@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <regex>
 #include <sstream>
 #include <string>
 
@@ -173,6 +174,40 @@ TEST_CASE("Scene file: the text is sorted, complete and uses short numbers") {
     two.registry().emplace<IdComponent>(second, IdComponent{*Guid::parse("00000000000000000000000000000001")});
     const std::string sorted = saveSceneToString(two, registry);
     CHECK(sorted.find("0000000000000000000000000000001") < sorted.find("ffffffffffffffffffffffffffffff00"));
+}
+
+TEST_CASE("Scene file: the lightmap fields of a MeshRenderer are saved and loaded, files without them keep the defaults") {
+    TypeRegistry registry;
+    fillRegistry(registry, false);
+    World world;
+    const Entity e = addEntity(world, "lit", {0, 0, 0});
+    MeshRenderer renderer;
+    renderer.model = Guid::generate();
+    renderer.lightmap = 3;
+    renderer.lightmapScaleOffset = glm::vec4(0.5f, 0.25f, 0.125f, 0.75f);
+    world.registry().emplace<MeshRenderer>(e, renderer);
+    const std::string text = saveSceneToString(world, registry);
+    CHECK(text.find("\"lightmap\"") != std::string::npos);
+    CHECK(text.find("\"lightmapScaleOffset\"") != std::string::npos);
+
+    World loaded;
+    SceneLoadResult result;
+    std::string error;
+    REQUIRE_MESSAGE(loadSceneFromString(loaded, registry, text, "test", {}, &result, &error), error);
+    const MeshRenderer &back = loaded.registry().get<MeshRenderer>(result.entities[0]);
+    CHECK(back.lightmap == 3);
+    CHECK(back.lightmapScaleOffset == glm::vec4(0.5f, 0.25f, 0.125f, 0.75f));
+    CHECK(saveSceneToString(loaded, registry) == text);
+
+    // a file written before Task 11.9a has neither field and still loads (version 1), with the defaults
+    std::string old = std::regex_replace(text, std::regex(R"(,\s*"lightmap":\s*-?[0-9]+)"), "");
+    old = std::regex_replace(old, std::regex(R"(,\s*"lightmapScaleOffset":\s*\[[^\]]*\])"), "");
+    REQUIRE(old.find("lightmap") == std::string::npos);
+    World legacy;
+    REQUIRE_MESSAGE(loadSceneFromString(legacy, registry, old, "legacy", {}, &result, &error), error);
+    const MeshRenderer &defaults = legacy.registry().get<MeshRenderer>(result.entities[0]);
+    CHECK(defaults.lightmap == -1);
+    CHECK(defaults.lightmapScaleOffset == glm::vec4(1.0f, 1.0f, 0.0f, 0.0f));
 }
 
 TEST_CASE("Scene file: components this build does not know are kept and written back unchanged") {

@@ -168,6 +168,11 @@ struct MeshDraw {
     float previousModel[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
     uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
+    // Task 11.9a: the lightmap of this instance (an index chosen by the baker, -1 = none) and where the model's lightmap UVs (uv1 of the cooked
+    // model, 0..1) sit inside it: uv = uv1 * scale + offset, as (scaleX, scaleY, offsetX, offsetY). Carried to the GPU instance record; the lit
+    // shader ignores both until Task 11.9c.
+    int32_t lightmap = -1;
+    float lightmapScaleOffset[4] = {1, 1, 0, 0};
     uint32_t pickId = 0;                // Task 6.5: what DebugView::EntityId draws this mesh as (24 bits; 0 = nothing, the colour of the background)
     // Task 7.8c: the skin matrices of this draw (model * inverse bind, column-major, `skinJointCount` * 16 floats; at most MAX_SKIN_JOINTS). The
     // mesh must have been created with a skin stream. The renderer deforms the vertices on the GPU for this frame and draws (and shadows) the

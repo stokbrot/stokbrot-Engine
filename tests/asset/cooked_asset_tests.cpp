@@ -138,6 +138,15 @@ TEST_CASE("Cooked: a wrong type version is rejected per type and names the type"
     }
 }
 
+TEST_CASE("Cooked: a model cooked before the lightmap UV section (payload version 2) asks for a new cook") {
+    CookedHeader header = headerFor(AssetType::Model, GUID);
+    CHECK(header.typeVersion == 3);
+    header.typeVersion = 2;
+    const std::string message = rejection(stok::writeCooked(header, bytesOf(8)));
+    CHECK(contains(message, "payload version 2"));
+    CHECK(contains(message, "cook the asset again"));
+}
+
 TEST_CASE("Cooked: unknown type, null GUID and non-zero reserved bytes are rejected") {
     const auto file = stok::writeCooked(headerFor(AssetType::Texture, GUID), bytesOf(8));
     for (const uint8_t code : {uint8_t{0}, uint8_t{4}, uint8_t{200}}) {

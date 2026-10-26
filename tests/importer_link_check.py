@@ -10,7 +10,7 @@ import re
 import sys
 
 # one substring per importer library; a target name or a path to the .lib both contain it
-IMPORTER_LIBRARIES = ("fastgltf", "meshoptimizer", "simdjson", "directxtex", "stok_importers")
+IMPORTER_LIBRARIES = ("fastgltf", "meshoptimizer", "xatlas", "simdjson", "directxtex", "stok_importers")
 
 
 def libraries(text):
@@ -37,7 +37,7 @@ def main():
             failures.append(f"{label} links importer libraries: {', '.join(found)}")
     # the control: the importer side really does link them, so this check can see them
     control_found, control_all = forbidden_in["stok_importers"]
-    for needed in ("fastgltf", "meshoptimizer", "directxtex"):
+    for needed in ("fastgltf", "meshoptimizer", "xatlas", "directxtex"):
         if not any(needed in lib.lower() for lib in control_found):
             failures.append(f"control failed: stok_importers should link {needed}, saw: {control_all}")
     if failures:

@@ -116,6 +116,8 @@ void SceneRuntime::buildRenderList(double alpha) {
             draw.flags = flags;
             draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
             draw.pickId = pickIdOf(entity);
+            draw.lightmap = renderer.lightmap;
+            std::memcpy(draw.lightmapScaleOffset, &renderer.lightmapScaleOffset[0], sizeof(draw.lightmapScaleOffset));
             if (skinned) {
                 draw.skinMatrices = &(*pose->matrices)[0][0][0];
                 draw.skinJointCount = static_cast<uint32_t>(pose->matrices->size());

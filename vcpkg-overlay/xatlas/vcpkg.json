@@ -1,0 +1,13 @@
+{
+  "name": "xatlas",
+  "version-date": "2022-07-25",
+  "description": "Mesh parameterization / UV unwrapping and atlas packing library (used for lightmap UVs).",
+  "homepage": "https://github.com/jpcy/xatlas",
+  "license": "MIT",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}

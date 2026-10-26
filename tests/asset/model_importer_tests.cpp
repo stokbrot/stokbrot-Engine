@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -540,4 +541,229 @@ TEST_CASE("Skin: the payload with a skin round-trips and damaged skin sections a
     CHECK_FALSE(box.skinned());
     CHECK(box.skin.empty());
     CHECK(box.clips.empty());
+}
+
+// ---- Lightmap UVs (Task 11.9a, decision 103) ----
+
+namespace {
+
+// Charts of the LOD 0 triangles: two triangles are in one chart when they share a (split) vertex, because the cooker splits a vertex wherever
+// two charts meet, so a shared vertex index always means one chart.
+struct LightmapTriangles {
+    std::vector<std::array<uint32_t, 3>> corners; // absolute vertex indices
+    std::vector<uint32_t> chart;
+};
+
+LightmapTriangles lightmapTriangles(const ModelData &model) {
+    LightmapTriangles result;
+    for (size_t s = 0; s < model.submeshes.size(); ++s) {
+        const stok::ModelLod &lod = model.lod(s, 0);
+        for (uint32_t i = 0; i < lod.indexCount; i += 3) {
+            const uint32_t base = model.submeshes[s].vertexOffset;
+            result.corners.push_back({base + model.indices[lod.firstIndex + i], base + model.indices[lod.firstIndex + i + 1],
+                                      base + model.indices[lod.firstIndex + i + 2]});
+        }
+    }
+    std::vector<uint32_t> parent(result.corners.size());
+    for (uint32_t i = 0; i < parent.size(); ++i) {
+        parent[i] = i;
+    }
+    const auto find = [&parent](uint32_t x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    std::vector<int64_t> owner(model.vertices.size(), -1);
+    for (uint32_t t = 0; t < result.corners.size(); ++t) {
+        for (const uint32_t v : result.corners[t]) {
+            if (owner[v] < 0) {
+                owner[v] = t;
+            } else {
+                parent[find(t)] = find(static_cast<uint32_t>(owner[v]));
+            }
+        }
+    }
+    for (uint32_t t = 0; t < parent.size(); ++t) {
+        result.chart.push_back(find(t));
+    }
+    return result;
+}
+
+// Rasterises every LOD 0 triangle into the atlas (texel centres) and counts texels covered by triangles of two different charts.
+int overlappingTexels(const ModelData &model, int *coveredTexels) {
+    const LightmapTriangles tris = lightmapTriangles(model);
+    const int width = static_cast<int>(model.lightmapWidth), height = static_cast<int>(model.lightmapHeight);
+    std::vector<int64_t> texelChart(size_t(width) * size_t(height), -1);
+    int overlaps = 0;
+    *coveredTexels = 0;
+    for (size_t t = 0; t < tris.corners.size(); ++t) {
+        glm::vec2 p[3];
+        for (int k = 0; k < 3; ++k) {
+            const stok::ModelLightmapUv &uv = model.lightmapUvs[tris.corners[t][k]];
+            p[k] = glm::vec2(uv.uv[0] * float(width), uv.uv[1] * float(height));
+        }
+        const float area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+        if (std::fabs(area) < 1e-9f) {
+            continue;
+        }
+        const int x0 = std::max(0, static_cast<int>(std::floor(std::min({p[0].x, p[1].x, p[2].x}))));
+        const int x1 = std::min(width - 1, static_cast<int>(std::ceil(std::max({p[0].x, p[1].x, p[2].x}))));
+        const int y0 = std::max(0, static_cast<int>(std::floor(std::min({p[0].y, p[1].y, p[2].y}))));
+        const int y1 = std::min(height - 1, static_cast<int>(std::ceil(std::max({p[0].y, p[1].y, p[2].y}))));
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                const glm::vec2 c(float(x) + 0.5f, float(y) + 0.5f);
+                const float w0 = ((p[1].x - c.x) * (p[2].y - c.y) - (p[2].x - c.x) * (p[1].y - c.y)) / area;
+                const float w1 = ((p[2].x - c.x) * (p[0].y - c.y) - (p[0].x - c.x) * (p[2].y - c.y)) / area;
+                const float w2 = 1.0f - w0 - w1;
+                if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) {
+                    continue;
+                }
+                int64_t &cell = texelChart[size_t(y) * size_t(width) + size_t(x)];
+                if (cell < 0) {
+                    cell = tris.chart[t];
+                    ++*coveredTexels;
+                } else if (cell != tris.chart[t]) {
+                    ++overlaps;
+                }
+            }
+        }
+    }
+    return overlaps;
+}
+
+} // namespace
+
+TEST_CASE("Lightmap UVs: a static model gets a second UV set inside 0..1 and charts do not overlap") {
+    Assets assets;
+    for (const char *path : {"project://models/box.gltf", "project://models/multi_node.gltf", "project://models/grid.glb"}) {
+        ModelImportStats stats;
+        const ModelData model = importOk(assets, path, {}, &stats);
+        CAPTURE(path);
+        REQUIRE(model.hasLightmapUvs());
+        REQUIRE(model.lightmapUvs.size() == model.vertices.size());
+        CHECK(model.lightmapWidth > 0);
+        CHECK(model.lightmapHeight > 0);
+        CHECK(model.lightmapPadding == 2);
+        CHECK(stats.lightmapCharts > 0);
+        CHECK(stats.lightmapWidth == model.lightmapWidth);
+        for (const stok::ModelLightmapUv &uv : model.lightmapUvs) {
+            CHECK((uv.uv[0] >= 0.0f && uv.uv[0] <= 1.0f && uv.uv[1] >= 0.0f && uv.uv[1] <= 1.0f));
+        }
+        int covered = 0;
+        CHECK(overlappingTexels(model, &covered) == 0);
+        CHECK(covered > 0);
+    }
+}
+
+TEST_CASE("Lightmap UVs: the first UV set, positions and triangle counts are unchanged by the unwrap") {
+    Assets assets;
+    ModelImportSettings off;
+    off.lightmapTexelsPerMeter = 0.0f;
+    for (const char *path : {"project://models/box.gltf", "project://models/grid.glb"}) {
+        const ModelData without = importOk(assets, path, off);
+        const ModelData with = importOk(assets, path);
+        CAPTURE(path);
+        CHECK_FALSE(without.hasLightmapUvs());
+        CHECK(without.lightmapWidth == 0);
+        REQUIRE(with.lodCount == without.lodCount);
+        for (uint32_t level = 0; level < with.lodCount; ++level) {
+            CHECK(with.triangleCount(level) == without.triangleCount(level));
+        }
+        CHECK(with.vertices.size() >= without.vertices.size()); // the split only adds copies
+        // LOD 0 keeps the triangles in order and with the same vertex data
+        for (size_t s = 0; s < with.submeshes.size(); ++s) {
+            const stok::ModelLod &a = with.lod(s, 0), &b = without.lod(s, 0);
+            REQUIRE(a.indexCount == b.indexCount);
+            for (uint32_t i = 0; i < a.indexCount; ++i) {
+                const stok::ModelVertex &va = with.vertices[with.submeshes[s].vertexOffset + with.indices[a.firstIndex + i]];
+                const stok::ModelVertex &vb = without.vertices[without.submeshes[s].vertexOffset + without.indices[b.firstIndex + i]];
+                CHECK(std::memcmp(&va, &vb, sizeof(va)) == 0);
+            }
+        }
+    }
+}
+
+TEST_CASE("Lightmap UVs: skinned models get none") {
+    Assets assets;
+    const ModelData model = importOk(assets, "project://models/skinned_arm.glb");
+    CHECK(model.skinned());
+    CHECK_FALSE(model.hasLightmapUvs());
+    CHECK(model.lightmapWidth == 0);
+}
+
+TEST_CASE("Lightmap UVs: the payload round-trips and is deterministic") {
+    Assets assets;
+    for (const char *path : {"project://models/box.gltf", "project://models/grid.glb"}) {
+        const ModelData model = importOk(assets, path);
+        REQUIRE(model.hasLightmapUvs());
+        const std::vector<uint8_t> payload = stok::writeModelPayload(model);
+        CHECK(payload == stok::writeModelPayload(importOk(assets, path)));
+        std::string error;
+        const auto back = stok::readModelPayload(payload, &error);
+        REQUIRE_MESSAGE(back.has_value(), error);
+        CHECK(back->lightmapWidth == model.lightmapWidth);
+        CHECK(back->lightmapHeight == model.lightmapHeight);
+        CHECK(back->lightmapPadding == model.lightmapPadding);
+        REQUIRE(back->lightmapUvs.size() == model.lightmapUvs.size());
+        CHECK(std::memcmp(back->lightmapUvs.data(), model.lightmapUvs.data(), model.lightmapUvs.size() * sizeof(stok::ModelLightmapUv)) == 0);
+        CHECK(stok::writeModelPayload(*back) == payload);
+
+        // damaged lightmap sections
+        const auto rejection = [](const std::vector<uint8_t> &bytes) {
+            std::string message;
+            const auto read = stok::readModelPayload(bytes, &message);
+            return read ? std::string() : (message.empty() ? "<rejected without a message>" : message);
+        };
+        const auto patched = [&payload](size_t offset, uint32_t value) {
+            std::vector<uint8_t> bytes = payload;
+            std::memcpy(bytes.data() + offset, &value, sizeof(value));
+            return bytes;
+        };
+        CHECK_FALSE(rejection(patched(32, 1)).empty()); // count is neither 0 nor the vertex count
+        CHECK_FALSE(rejection(patched(36, 0)).empty()); // no atlas width
+        CHECK_FALSE(rejection(patched(40, 0)).empty()); // no atlas height
+        CHECK_FALSE(rejection(patched(48, 1)).empty()); // reserved bytes
+        std::vector<uint8_t> outside = payload;         // a UV outside 0..1
+        const auto *uvBytes = reinterpret_cast<const uint8_t *>(model.lightmapUvs.data());
+        const auto where = std::search(outside.begin(), outside.end(), uvBytes, uvBytes + sizeof(stok::ModelLightmapUv));
+        REQUIRE(where != outside.end());
+        const float two = 2.0f;
+        std::memcpy(&*where, &two, sizeof(two));
+        CHECK(rejection(outside).find("lightmap UV") != std::string::npos);
+    }
+}
+
+TEST_CASE("Lightmap UVs: the settings are parsed and validated") {
+    ModelImportSettings settings;
+    std::string error;
+    CHECK(settings.lightmapTexelsPerMeter == 8.0f);
+    CHECK(settings.lightmapPadding == 2);
+    CHECK(ModelImportSettings::parse(R"({"lightmapTexelsPerMeter":16,"lightmapPadding":4})", &settings, &error));
+    CHECK(settings.lightmapTexelsPerMeter == 16.0f);
+    CHECK(settings.lightmapPadding == 4);
+    CHECK(ModelImportSettings::parse(R"({"lightmapTexelsPerMeter":0})", &settings, &error)); // 0 = no lightmap UVs
+    CHECK(settings.lightmapTexelsPerMeter == 0.0f);
+    for (const char *bad : {R"({"lightmapTexelsPerMeter":-1})", R"({"lightmapTexelsPerMeter":100000})", R"({"lightmapTexelsPerMeter":"8"})",
+                            R"({"lightmapPadding":-1})", R"({"lightmapPadding":1000})", R"({"lightmapPadding":1.5})"}) {
+        error.clear();
+        ModelImportSettings untouched;
+        CHECK_MESSAGE(!ModelImportSettings::parse(bad, &untouched, &error), bad);
+        CHECK_MESSAGE(!error.empty(), bad);
+        CHECK(untouched.lightmapTexelsPerMeter == 8.0f);
+        CHECK(untouched.lightmapPadding == 2);
+    }
+
+    // the padding setting reaches the cooked model, and a denser setting makes a bigger atlas
+    Assets assets;
+    ModelImportSettings coarse, dense;
+    coarse.lightmapTexelsPerMeter = 4.0f;
+    dense.lightmapTexelsPerMeter = 32.0f;
+    dense.lightmapPadding = 3;
+    const ModelData a = importOk(assets, "project://models/grid.glb", coarse);
+    const ModelData b = importOk(assets, "project://models/grid.glb", dense);
+    CHECK(b.lightmapPadding == 3);
+    CHECK(uint64_t(b.lightmapWidth) * b.lightmapHeight > uint64_t(a.lightmapWidth) * a.lightmapHeight);
 }

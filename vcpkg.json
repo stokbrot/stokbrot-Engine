@@ -25,6 +25,7 @@
     "volk",
     "vulkan-headers",
     { "name": "tracy", "features": [ "on-demand" ] },
+    "xatlas",
     "xxhash"
   ]
 }

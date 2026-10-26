@@ -58,6 +58,10 @@ struct MeshRenderer {
     bool ownerOnly = false;          // first-person arms: only the owner's view sees it
     bool hiddenFromOwner = false;    // the player's own body: everybody but the owner sees it
     int owner = 0;                   // Task 5.9: whose view ownerOnly / hiddenFromOwner refer to (the CameraComponent::owner of that view); 0 = nobody
+    // Task 11.9a (decision 103): the baked lightmap of this instance (an index the lightmap baker assigns, -1 = none) and where the model's lightmap
+    // UVs sit inside it: (scaleX, scaleY, offsetX, offsetY), so uv = uv1 * scale + offset. Nothing reads them before Task 11.9c.
+    int lightmap = -1;
+    glm::vec4 lightmapScaleOffset{1.0f, 1.0f, 0.0f, 0.0f};
 };
 
 // A perspective camera looking down the entity's -Z. The renderer draws from the active one with the lowest entity id; the aspect ratio

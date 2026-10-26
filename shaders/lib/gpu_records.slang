@@ -10,7 +10,8 @@ struct DrawGpu {
     uint material;             // index into the material buffer
     uint flags;                // bit 0: axis colours (test aid), bit 1: view-model (uses SceneGpu.viewModelViewProj)
     uint pickId;               // Task 6.5: DebugView::EntityId
-    uint pad1;
+    int lightmap;              // Task 11.9a: lightmap index of the instance (-1 = none); not read by any shader yet (11.9c)
+    float4 lightmapScaleOffset; // xy: scale, zw: offset of the model's lightmap UVs inside that lightmap
 };
 
 struct MaterialGpu {

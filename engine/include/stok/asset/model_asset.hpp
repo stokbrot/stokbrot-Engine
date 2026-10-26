@@ -102,7 +102,17 @@ struct ModelClip {
 
 inline constexpr uint32_t MODEL_MAX_JOINTS = 256;
 
+// Lightmap UVs (Task 11.9a, decision 103). A static (not skinned) model can carry a second UV set made by xatlas: one entry per vertex (same
+// index as `vertices`, kept apart like the skin stream so ModelVertex and the renderer's vertex buffer stay as they are). All of the model's
+// submeshes share ONE atlas, `lightmapWidth` x `lightmapHeight` texels at the cook's texels-per-metre setting; the values are normalised to
+// 0..1 and charts keep `lightmapPadding` texels between each other. Triangles of the coarser LODs use the chart that fits all three of their
+// vertices (or the first copy of a vertex), so their lightmap UVs are only approximate.
+struct ModelLightmapUv {
+    float uv[2];
+};
+
 static_assert(sizeof(ModelSkinVertex) == 24, "ModelSkinVertex is written to disk as it is");
+static_assert(sizeof(ModelLightmapUv) == 8, "ModelLightmapUv is written to disk as it is");
 static_assert(sizeof(ModelBounds) == 40 && sizeof(ModelLod) == 16 && sizeof(ModelSubmesh) == 64 && sizeof(ModelMesh) == 64
                   && sizeof(ModelInstance) == 80,
               "these structs are written to disk as they are");
@@ -116,21 +126,28 @@ struct STOK_API ModelData {
     std::vector<ModelLod> lods; // submeshes.size() * lodCount
     std::vector<ModelInstance> instances;
     std::vector<ModelSkinVertex> skin; // empty (no skin) or one per vertex
+    std::vector<ModelLightmapUv> lightmapUvs; // Task 11.9a: empty (no lightmap UVs; always so with a skin) or one per vertex
+    uint32_t lightmapWidth = 0;               // the atlas the lightmapUvs belong to, in texels (0 without lightmap UVs)
+    uint32_t lightmapHeight = 0;
+    uint32_t lightmapPadding = 0;             // texels the cooker kept free around every chart
     std::vector<ModelJoint> joints;    // empty without a skin
     std::vector<ModelClip> clips;
 
     bool skinned() const { return !joints.empty(); }
+    bool hasLightmapUvs() const { return !lightmapUvs.empty(); }
     const ModelLod &lod(size_t submesh, uint32_t level) const { return lods[submesh * lodCount + level]; }
     int64_t triangleCount(uint32_t level) const; // over all submeshes at that level (not counting instances)
 };
 
-// Payload layout (typeVersion 2, little-endian, every section starts on a 16-byte boundary of the payload):
+// Payload layout (typeVersion 3, little-endian, every section starts on a 16-byte boundary of the payload):
 //   0   header, 64 bytes: u32 vertexCount, indexCount, meshCount, submeshCount, lodCount, instanceCount,
-//       skinCount (0 or vertexCount), animSize (bytes of the animation section), 32 reserved bytes (0)
-//   then vertices, indices, meshes, submeshes, lods, instances, skin, each as the arrays of the structs above, then the animation
+//       skinCount (0 or vertexCount), animSize (bytes of the animation section),
+//       lightmapUvCount (0 or vertexCount), lightmapWidth, lightmapHeight, lightmapPadding, 16 reserved bytes (0)
+//   then vertices, indices, meshes, submeshes, lods, instances, skin, lightmap UVs, each as the arrays of the structs above, then the animation
 //   section: u32 jointCount, per joint {u32 nameLength, name bytes, i32 parent, 10 floats t r s}, u32 clipCount, per clip {u32 nameLength,
 //   name, f32 duration, u32 trackCount, per track {u32 joint, u32 translationCount, rotationCount, scaleCount, then for translation, rotation and
 //   scale each its times and then its values}}. animSize is 0 without joints.
+// Version 2 files (no lightmap UV section) are refused with "cook the asset again" (cooked_asset.cpp checks the typeVersion).
 // The writer is deterministic: the same ModelData always gives the same bytes.
 STOK_API std::vector<uint8_t> writeModelPayload(const ModelData &model);
 

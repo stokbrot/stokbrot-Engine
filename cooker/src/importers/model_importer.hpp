@@ -19,8 +19,14 @@ class Vfs;
 // Settings (the "settings" object of the model's .meta; every key is optional):
 //   "lodRatios": [0.5, 0.25]   the triangle count of each extra LOD level relative to level 0; strictly decreasing,
 //                              each in (0, 1), at most MODEL_MAX_LODS - 1 entries; [] means level 0 only
+//   "lightmapTexelsPerMeter": 8   Task 11.9a: the lightmap texel density the xatlas unwrap aims for (model space, the first instance's scale
+//                              applied), 0 to 1024; 0 = no lightmap UVs. Skinned models never get any. An atlas over 8192 texels a side
+//                              is shrunk to fit.
+//   "lightmapPadding": 2       texels kept free around every chart (0 to 16)
 struct ModelImportSettings {
     std::vector<float> lodRatios{0.5f, 0.25f};
+    float lightmapTexelsPerMeter = 8.0f;
+    uint32_t lightmapPadding = 2;
 
     // `settingsJson` is the compact JSON object from AssetRecord::settings ("" or "{}" gives the defaults).
     static bool parse(std::string_view settingsJson, ModelImportSettings *out, std::string *error);
@@ -35,6 +41,10 @@ struct ModelImportStats {
     int64_t trianglesPerLod[MODEL_MAX_LODS] = {};
     int64_t generatedNormals = 0; // submeshes whose normals were computed because the source had none
     int64_t missingTangents = 0;  // submeshes cooked without tangents
+    int64_t lightmapCharts = 0;   // Task 11.9a: 0 without lightmap UVs
+    int64_t lightmapSplitVertices = 0; // vertices the unwrap added by splitting along chart borders
+    uint32_t lightmapWidth = 0, lightmapHeight = 0; // the atlas, in texels
+    double lightmapMs = 0.0;      // part of importMs
     double importMs = 0.0;
 };
 

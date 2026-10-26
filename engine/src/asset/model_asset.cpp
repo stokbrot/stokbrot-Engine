@@ -20,15 +20,16 @@ constexpr size_t SECTION_ALIGNMENT = 16;
 
 // The byte layout of one payload: where each section starts, for counts that fit.
 struct Layout {
-    size_t vertices = 0, indices = 0, meshes = 0, submeshes = 0, lods = 0, instances = 0, skin = 0, anim = 0, total = 0;
+    size_t vertices = 0, indices = 0, meshes = 0, submeshes = 0, lods = 0, instances = 0, skin = 0, lightmap = 0, anim = 0, total = 0;
 };
 
 // nullopt when a size computation would overflow (a corrupt header can ask for absurd counts).
 std::optional<Layout> computeLayout(uint64_t vertexCount, uint64_t indexCount, uint64_t meshCount, uint64_t submeshCount,
-                                    uint64_t lodCount, uint64_t instanceCount, uint64_t skinCount, uint64_t animSize) {
+                                    uint64_t lodCount, uint64_t instanceCount, uint64_t skinCount, uint64_t lightmapCount,
+                                    uint64_t animSize) {
     constexpr uint64_t LIMIT = std::numeric_limits<uint32_t>::max();
     if (vertexCount > LIMIT || indexCount > LIMIT || meshCount > LIMIT || submeshCount > LIMIT || instanceCount > LIMIT
-        || lodCount > MODEL_MAX_LODS || skinCount > LIMIT || animSize > LIMIT) {
+        || lodCount > MODEL_MAX_LODS || skinCount > LIMIT || lightmapCount > LIMIT || animSize > LIMIT) {
         return std::nullopt;
     }
     // every count is below 2^32 and every element is at most 80 bytes, so these products fit in 64 bits
@@ -45,6 +46,7 @@ std::optional<Layout> computeLayout(uint64_t vertexCount, uint64_t indexCount, u
     place(layout.lods, submeshCount * lodCount * sizeof(ModelLod));
     place(layout.instances, instanceCount * sizeof(ModelInstance));
     place(layout.skin, skinCount * sizeof(ModelSkinVertex));
+    place(layout.lightmap, lightmapCount * sizeof(ModelLightmapUv));
     place(layout.anim, animSize);
     layout.total = static_cast<size_t>(offset);
     return layout;
@@ -265,7 +267,10 @@ std::vector<uint8_t> writeModelPayload(const ModelData &model) {
                 "model has {} skin entries for {} vertices and {} joints", model.skin.size(), model.vertices.size(), model.joints.size());
     const std::vector<uint8_t> animation = writeAnimation(model);
     const auto layout = computeLayout(model.vertices.size(), model.indices.size(), model.meshes.size(), model.submeshes.size(),
-                                      model.lodCount, model.instances.size(), model.skin.size(), animation.size());
+                                      model.lodCount, model.instances.size(), model.skin.size(), model.lightmapUvs.size(), animation.size());
+    STOK_ASSERT(model.lightmapUvs.empty() || (model.lightmapUvs.size() == model.vertices.size() && model.skin.empty()),
+                "model has {} lightmap UVs for {} vertices (and {} skin entries)", model.lightmapUvs.size(), model.vertices.size(),
+                model.skin.size());
     STOK_ASSERT(layout.has_value() && model.lods.size() == model.submeshes.size() * model.lodCount,
                 "model has {} lods for {} submeshes x {} levels", model.lods.size(), model.submeshes.size(), model.lodCount);
     std::vector<uint8_t> out(layout->total, 0); // padding stays zero, so the output is deterministic
@@ -284,6 +289,11 @@ std::vector<uint8_t> writeModelPayload(const ModelData &model) {
     put32(out.data() + 24, static_cast<uint32_t>(model.skin.size()));
     put32(out.data() + 28, static_cast<uint32_t>(animation.size()));
     putArray(out, layout->skin, model.skin);
+    put32(out.data() + 32, static_cast<uint32_t>(model.lightmapUvs.size()));
+    put32(out.data() + 36, model.lightmapWidth);
+    put32(out.data() + 40, model.lightmapHeight);
+    put32(out.data() + 44, model.lightmapPadding);
+    putArray(out, layout->lightmap, model.lightmapUvs);
     if (!animation.empty()) {
         std::memcpy(out.data() + layout->anim, animation.data(), animation.size());
     }
@@ -299,7 +309,9 @@ std::optional<ModelData> readModelPayload(std::span<const uint8_t> payload, std:
     const uint32_t vertexCount = get32(in + 0), indexCount = get32(in + 4), meshCount = get32(in + 8);
     const uint32_t submeshCount = get32(in + 12), lodCount = get32(in + 16), instanceCount = get32(in + 20);
     const uint32_t skinCount = get32(in + 24), animSize = get32(in + 28);
-    for (size_t i = 32; i < HEADER_SIZE; ++i) {
+    const uint32_t lightmapCount = get32(in + 32), lightmapWidth = get32(in + 36), lightmapHeight = get32(in + 40);
+    const uint32_t lightmapPadding = get32(in + 44);
+    for (size_t i = 48; i < HEADER_SIZE; ++i) {
         if (in[i] != 0) {
             return reject(error, "model payload header has non-zero reserved bytes");
         }
@@ -307,12 +319,19 @@ std::optional<ModelData> readModelPayload(std::span<const uint8_t> payload, std:
     if (lodCount < 1 || lodCount > MODEL_MAX_LODS) {
         return reject(error, std::format("model payload has {} lod levels (1 to {} are valid)", lodCount, MODEL_MAX_LODS));
     }
-    const auto layout = computeLayout(vertexCount, indexCount, meshCount, submeshCount, lodCount, instanceCount, skinCount, animSize);
+    const auto layout = computeLayout(vertexCount, indexCount, meshCount, submeshCount, lodCount, instanceCount, skinCount, lightmapCount, animSize);
     if (!layout) {
         return reject(error, "model payload header has impossible counts");
     }
     if (skinCount != 0 && (skinCount != vertexCount || animSize == 0)) {
         return reject(error, std::format("model payload has {} skin entries for {} vertices", skinCount, vertexCount));
+    }
+    if (lightmapCount != 0 && (lightmapCount != vertexCount || skinCount != 0 || lightmapWidth == 0 || lightmapHeight == 0)) {
+        return reject(error, std::format("model payload has {} lightmap UVs for {} vertices ({} skin entries, atlas {}x{})", lightmapCount,
+                                         vertexCount, skinCount, lightmapWidth, lightmapHeight));
+    }
+    if (lightmapCount == 0 && (lightmapWidth != 0 || lightmapHeight != 0 || lightmapPadding != 0)) {
+        return reject(error, "model payload has a lightmap atlas size but no lightmap UVs");
     }
     if (payload.size() != layout->total) {
         return reject(error, std::format("model payload is {} bytes but its header describes {}", payload.size(), layout->total));
@@ -330,6 +349,10 @@ std::optional<ModelData> readModelPayload(std::span<const uint8_t> payload, std:
     }
     getArray(model.instances, payload, layout->instances, instanceCount);
     getArray(model.skin, payload, layout->skin, skinCount);
+    getArray(model.lightmapUvs, payload, layout->lightmap, lightmapCount);
+    model.lightmapWidth = lightmapWidth;
+    model.lightmapHeight = lightmapHeight;
+    model.lightmapPadding = lightmapPadding;
     if (animSize != 0) {
         std::string message;
         if (!readAnimation(payload.subspan(layout->anim, animSize), model, &message)) {
@@ -341,6 +364,14 @@ std::optional<ModelData> readModelPayload(std::span<const uint8_t> payload, std:
             if (model.skin[v].joints[k] >= model.joints.size() || !(model.skin[v].weights[k] >= 0.0f)) {
                 return reject(error, std::format("skin vertex {} refers to joint {} of {} or has a negative weight", v,
                                                  model.skin[v].joints[k], model.joints.size()));
+            }
+        }
+    }
+
+    for (size_t v = 0; v < model.lightmapUvs.size(); ++v) {
+        for (const float c : model.lightmapUvs[v].uv) {
+            if (!(c >= 0.0f && c <= 1.0f)) {
+                return reject(error, std::format("lightmap UV of vertex {} is {} (0 to 1 is valid)", v, c));
             }
         }
     }
