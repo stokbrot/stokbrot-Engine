@@ -1,0 +1,9 @@
+<rml>
+<head>
+    <title>Button popup</title>
+    <link type="text/rcss" href="popup.rcss"/>
+</head>
+<body>
+    <div id="popup_box"><span id="popup_text">Door opened</span></div>
+</body>
+</rml>

@@ -1,0 +1,9 @@
+<rml>
+<head>
+    <title>Button prompt</title>
+    <link type="text/rcss" href="popup.rcss"/>
+</head>
+<body>
+    <div id="prompt_box"><span id="prompt_text">Press E to use</span></div>
+</body>
+</rml>

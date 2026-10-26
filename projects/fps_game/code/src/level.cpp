@@ -46,6 +46,59 @@ void openDoor(stok::World &world, game::EntityId subject) {
     }
 }
 
+// "buttons": the nearest Button the player stands at shows the prompt document; Interact uses it (event on the target, sound, popup)
+void updateButtons(stok::World &world) {
+    static uint32_t seen = UINT32_MAX;
+    static bool promptShown = false;
+    static std::string promptText;
+    static game::TimerId popupTimer = 0;
+    if (game::callbacksStale(world, seen)) { // first run and after a module reload: documents and timers of the old code are gone
+        promptShown = false;
+        promptText.clear();
+        popupTimer = 0;
+        game::uiHide(world, "prompt");
+        game::uiHide(world, "popup");
+    }
+    const game::EntityId player = game::find(world, "player");
+    stok::Entity best = entt::null;
+    float bestDistance = 1e30f;
+    if (game::alive(world, player)) {
+        for (const stok::Entity entity : world.registry().view<Button>()) {
+            const Button &button = world.registry().get<Button>(entity);
+            const float distance = glm::distance(game::position(world, player), game::position(world, static_cast<game::EntityId>(entity)));
+            if (distance <= button.radius && distance < bestDistance && !(button.once && button.presses > 0)) {
+                best = entity;
+                bestDistance = distance;
+            }
+        }
+    }
+    const bool wantPrompt = best != entt::null;
+    if (wantPrompt && world.registry().get<Button>(best).prompt != promptText) { // set when it changes, not every frame
+        promptText = world.registry().get<Button>(best).prompt;
+        game::uiSetText(world, "prompt", "prompt_text", promptText);
+    }
+    if (wantPrompt != promptShown) {
+        promptShown = wantPrompt;
+        wantPrompt ? game::uiShow(world, "prompt") : game::uiHide(world, "prompt");
+    }
+    if (!wantPrompt || !game::actionPressed(world, "Interact")) {
+        return;
+    }
+    Button &button = world.registry().get<Button>(best);
+    const game::EntityId self = static_cast<game::EntityId>(best);
+    ++button.presses;
+    if (!button.sound.empty()) {
+        game::playSound(world, button.sound, game::position(world, self));
+    }
+    if (!button.event.empty()) {
+        game::emit(world, button.event, game::find(world, button.target));
+    }
+    game::cancel(world, popupTimer);
+    game::uiSetText(world, "popup", "popup_text", button.message);
+    game::uiShow(world, "popup");
+    popupTimer = game::after(world, button.seconds, [&world] { game::uiHide(world, "popup"); });
+}
+
 } // namespace
 
 void registerLevelSystems(stok::SystemRegistrar &systems) {
@@ -107,6 +160,7 @@ void registerLevelSystems(stok::SystemRegistrar &systems) {
             }
         }
     });
+    systems.add(stok::Stage::PostSimulation, "buttons", [](stok::World &world, const stok::StageContext &) { updateButtons(world); });
     systems.add(stok::Stage::PostSimulation, "doors", [](stok::World &world, const stok::StageContext &context) {
         for (const stok::Entity entity : world.registry().view<Door>()) {
             Door &door = world.registry().get<Door>(entity);
@@ -115,7 +169,9 @@ void registerLevelSystems(stok::SystemRegistrar &systems) {
             door.progress += std::clamp(target - door.progress, -step, step);
             const game::EntityId id = static_cast<game::EntityId>(entity);
             glm::vec3 p = game::position(world, id);
-            p.y = door.closedY + door.progress;
+            // smooth start and stop: the motion follows smoothstep of the progress (same end points, so the open and shut heights are exact)
+            const float t = door.openHeight > 0.0f ? std::clamp(door.progress / door.openHeight, 0.0f, 1.0f) : 1.0f;
+            p.y = door.closedY + (door.openHeight > 0.0f ? door.openHeight * t * t * (3.0f - 2.0f * t) : door.progress);
             game::setPosition(world, id, p);
         }
     });

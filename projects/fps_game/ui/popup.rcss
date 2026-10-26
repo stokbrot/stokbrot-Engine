@@ -1,0 +1,35 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 28dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+}
+/* the small hint while the player stands at a Button (document "prompt") */
+#prompt_box {
+    position: absolute;
+    left: 50%;
+    top: 62%;
+    width: 360dp;
+    margin-left: -180dp;
+    padding: 8dp;
+    text-align: center;
+    background-color: #000000a0;
+    color: #ffd24a;
+}
+/* the text box after a Button was pressed (document "popup") */
+#popup_box {
+    position: absolute;
+    left: 50%;
+    top: 20%;
+    width: 480dp;
+    margin-left: -240dp;
+    padding: 14dp;
+    text-align: center;
+    background-color: #0a0f18e0;
+    border-width: 2dp;
+    border-color: #ffd24a;
+}

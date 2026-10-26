@@ -12,6 +12,16 @@ void registerComponents(stok::TypeRegistry &registry) {
         .field("openHeight", &Door::openHeight).range(0.0, 100.0).tooltip("Meters the door slides up")
         .field("speed", &Door::speed).range(0.0, 100.0).tooltip("Meters per second")
         .field("progress", &Door::progress).range(0.0, 100.0).tooltip("Meters opened now");
+    registry.registerComponent<Button>("fps_game.Button")
+        .field("radius", &Button::radius).range(0.0, 1000.0).step(0.1).tooltip("How close the player must be (meters)")
+        .field("event", &Button::event).tooltip("Event emitted on the target when pressed, for example door.open")
+        .field("target", &Button::target).tooltip("Name of the entity that receives the event, for example door")
+        .field("message", &Button::message).tooltip("Popup text shown after the press")
+        .field("prompt", &Button::prompt).tooltip("Text shown while the player is near, for example Press E to use")
+        .field("seconds", &Button::seconds).range(0.0, 600.0).step(0.1).tooltip("How long the popup stays (seconds)")
+        .field("once", &Button::once).tooltip("Works only the first time")
+        .field("sound", &Button::sound).tooltip("Sound event played at the button (empty = silent)")
+        .field("presses", &Button::presses).range(0, 1000000).readOnly().tooltip("How often it was used (set by the game)");
     registry.registerComponent<Trigger>("fps_game.Trigger")
         .field("watch", &Trigger::watch).tooltip("Name of the entity that sets it off")
         .field("radius", &Trigger::radius).range(0.0, 1000.0)

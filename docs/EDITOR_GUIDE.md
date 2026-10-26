@@ -51,6 +51,10 @@ layout is saved between runs.
 8. **Play.** Press Play: the simulation runs in the editor world. Stop restores the scene exactly as it was; edits
    made during Play are not recorded and are lost.
 
+Next: **[TUTORIAL_DOOR.md](TUTORIAL_DOOR.md)** builds a small room with a door that opens when the player presses a
+button and shows a popup, only with editor steps (no code). Components defined by a game module, like its `Door` and
+`Button`, are found in **Add Component**; after rebuilding the game restart the editor (it loads `fps_game.dll` once).
+
 ## 4. All shortcuts
 
 | Keys | Where | Action |

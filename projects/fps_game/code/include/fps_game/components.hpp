@@ -32,6 +32,21 @@ struct Trigger {
     bool fired = false;
 };
 
+// A button the player presses (Interact action, key E): while the entity named "player" is within `radius` the prompt text is shown; pressing
+// Interact emits `event` with the entity named `target` as subject (the Door listens for "door.open"), plays `sound` and shows `message` in a
+// popup for `seconds`. With `once` it works a single time. No code needed: add it in the editor (docs/TUTORIAL_DOOR.md).
+struct Button {
+    float radius = 2.0f;                  // meters
+    std::string event = "door.open";
+    std::string target = "door";          // name of the entity that receives the event
+    std::string message = "Door opened";  // popup text after the press
+    std::string prompt = "Press E to use"; // shown while the player is near
+    float seconds = 2.5f;                 // how long the popup stays
+    bool once = true;
+    std::string sound = "door_motor";     // sound event played at the button ("" = none)
+    int presses = 0;                      // how often it was used (filled in by the game)
+};
+
 // Moves its entity with a constant velocity (meters per second); a stand-in for a player or an enemy in scenario tests.
 struct Mover {
     glm::vec3 velocity{0.0f};

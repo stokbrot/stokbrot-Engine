@@ -200,6 +200,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(door_alarm_scenario PROPERTIES LABELS fast TIMEOUT 180)
+    # Door tutorial: the Button component (Interact -> event on the target, popup, sound), the eased door
+    add_test(NAME button_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/button_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(button_scenario PROPERTIES LABELS fast TIMEOUT 180)
     # Task 9.7: a checkpoint saves, a new process loads it; version 0 migrates; corrupt and newer files are refused
     add_test(NAME save_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/save_scenario.py
