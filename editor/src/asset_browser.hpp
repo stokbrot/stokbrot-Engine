@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace stok {
@@ -39,11 +40,15 @@ class AssetBrowser {
     // Scans project://assets again.
     void refresh();
     void draw();
+    // Task 12.1: the background cook (decision 099): shown above the grid; a tile whose cooked file is missing or stale says so
+    void setCookStatus(bool running, std::string text, bool error);
 
+    // Assets (and files without a .meta) that wait for the cook, as of the last refresh
+    size_t pendingCook() const { return uncooked_.size() + missingMetas_; }
     size_t listed() const { return database_.size(); }
     const AssetDatabase &database() const { return database_; }
 
-    // editor.assets.listed, .shown (after the filters), .thumbnails (textures shown as pictures this frame), .refreshes, .added_to_scene
+    // editor.assets.listed, .uncooked, .shown (after the filters), .thumbnails (textures shown as pictures this frame), .refreshes, .added_to_scene
     void publishStats(FrameStats &stats) const;
 
   private:
@@ -60,6 +65,11 @@ class AssetBrowser {
     float tileSize_ = 96.0f;
     Guid selected_;
     std::string message_;
+    std::unordered_set<Guid> uncooked_; // assets whose cooked file is missing or stale (as of the last refresh)
+    size_t missingMetas_ = 0;
+    bool cookRunning_ = false;
+    std::string cookText_;
+    bool cookError_ = false;
     int64_t refreshes_ = 0;
     int64_t shown_ = 0;
     int64_t thumbnailsShown_ = 0;

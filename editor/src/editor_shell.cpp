@@ -118,7 +118,14 @@ void EditorShell::drawMenuBar() {
     if (!ImGui::BeginMainMenuBar()) {
         return;
     }
+    const bool savePressed = saveHandler_ && !ImGui::GetIO().WantTextInput && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, ImGuiInputFlags_RouteGlobal);
+    if (savePressed) {
+        saveHandler_();
+    }
     if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("Save Scene", "Ctrl+S", false, static_cast<bool>(saveHandler_))) {
+            saveHandler_();
+        }
         if (ImGui::MenuItem("Project Settings...", nullptr, false, hasProject())) {
             projectSettingsRequested_ = true;
         }
@@ -163,6 +170,19 @@ void EditorShell::drawStatusBar() {
     if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, height, flags)) {
         if (ImGui::BeginMenuBar()) {
             ImGui::TextUnformatted(projectName_.empty() ? "No project open" : projectName_.c_str());
+            if (statusProvider_) {
+                const auto [text, isError] = statusProvider_();
+                if (!text.empty()) {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("|");
+                    ImGui::SameLine();
+                    if (isError) {
+                        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", text.c_str());
+                    } else {
+                        ImGui::TextUnformatted(text.c_str());
+                    }
+                }
+            }
             const std::string right = std::string("Stokbrot Engine ") + engineVersion(); // frame times belong to the stats panel (Task 6.8)
             ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right.c_str()).x - ImGui::GetStyle().WindowPadding.x * 2.0f);
             ImGui::TextDisabled("%s", right.c_str());

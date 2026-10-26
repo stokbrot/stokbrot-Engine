@@ -1,3 +1,4 @@
+#include "auto_cooker.hpp"
 #include "command_line.hpp"
 #include "console_panel.hpp"
 #include "editor_camera.hpp"
@@ -132,6 +133,8 @@ void registerEditorCameraCVars(stok::CVarRegistry &registry) {
     };
     registry.add<double>("editor.camera.fly_speed", 4.0, "Viewport camera fly speed in metres per second (Task 6.2; LeftShift is 4x, the wheel scales it)",
                          stok::CVAR_NONE, range(0.01, 1000.0));
+    registry.add<bool>("editor.auto_cook", true, "Cook the project's assets in the background when a project opens and when files in assets/ change (Task 12.1, decision 099)",
+                       stok::CVAR_NONE);
     registry.add<double>("editor.camera.look_sensitivity", 0.003, "Viewport camera mouse look in radians per raw mouse count (Task 6.2)", stok::CVAR_NONE,
                          range(0.00001, 0.1));
 }
@@ -186,6 +189,11 @@ int main(int argc, char **argv) {
     ConsolePanel console(cvars, options.headless ? stok::LogLevel::Warn : stok::LogLevel::Info);
     ProjectSettings projectSettings;
     // Task 10.0: the Performance panel; the player and the benchmarks sit next to the editor
+    std::optional<AutoCooker> autoCooker; // Task 12.1: cooks the open project's assets in the background (declared after the scene: stops first)
+    int64_t cookRunsSeen = 0;
+    std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
+    bool saveNoticeIsError = false;
+    std::chrono::steady_clock::time_point saveNoticeTime;
     PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
     int64_t perfDrawCalls = 0;
     int64_t perfTriangles = 0;
@@ -203,6 +211,9 @@ int main(int argc, char **argv) {
         stats.setCounter("editor.projects.open_failures", openFailures);
         shell.publishStats(stats);
         perfPanel.publishStats(stats);
+        if (autoCooker) {
+            autoCooker->publishStats(stats);
+        }
         browser.publishStats(stats);
         editorCamera.publishStats(stats);
         console.publishStats(stats);
@@ -214,6 +225,7 @@ int main(int argc, char **argv) {
         if (scene) {
             scene->publishStats(stats);
         }
+        autoCooker.reset();
         scene.reset(); // the scene's meshes are GPU objects: free them before the renderer
         if (renderer) {
             renderer->reportStats(stats);
@@ -277,6 +289,7 @@ int main(int argc, char **argv) {
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
+        shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr); // the panels hold the scene: let go before it is destroyed
@@ -303,6 +316,18 @@ int main(int argc, char **argv) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
         }
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
+        shell.setSaveHandler([&] {
+            std::string saveError;
+            if (scene->save(project->rootDirectory() / project->startScene(), &saveError)) {
+                saveNotice = "Saved " + project->startScene();
+                saveNoticeIsError = false;
+            } else {
+                saveNotice = "Save failed: " + saveError;
+                saveNoticeIsError = true;
+                STOK_LOG_ERROR(Editor, "save scene: {}", saveError);
+            }
+            saveNoticeTime = std::chrono::steady_clock::now();
+        });
         shell.setPanelContent("Viewport", [&] { scene->tools().draw(); });
         shell.setPanelContent("Assets", [&] { scene->assetBrowser().draw(); });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
@@ -320,6 +345,8 @@ int main(int argc, char **argv) {
             ++openFailures;
             return false;
         }
+        autoCooker.reset();
+        shell.setStatusProvider(nullptr);
         if (project) {
             vfs.unmountFolder("project", project->rootDirectory());
             vfs.unmountFolder("cache", project->rootDirectory() / ".cache");
@@ -337,6 +364,26 @@ int main(int argc, char **argv) {
         if (!vfs.mountFolder("cache", project->rootDirectory() / ".cache", 0, true, &cacheMountError)) {
             STOK_LOG_WARN(Editor, "{}", cacheMountError);
         }
+        // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar and the Assets panel show how it goes
+        if (std::get<bool>(cvars.info("editor.auto_cook")->value)) {
+            const fs::path cookerExe = executableDirectory(argv[0]) / "stok_cooker.exe";
+            autoCooker.emplace(AutoCooker::Config{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()});
+            cookRunsSeen = 0;
+        }
+        saveNotice.clear();
+        shell.setStatusProvider([&]() -> std::pair<std::string, bool> {
+            if (!saveNotice.empty() && std::chrono::steady_clock::now() - saveNoticeTime < std::chrono::seconds(5)) {
+                return {saveNotice, saveNoticeIsError};
+            }
+            if (!autoCooker) {
+                return {};
+            }
+            const AutoCooker::Status status = autoCooker->status();
+            if (status.text.empty() && scene && scene->assetBrowser().pendingCook() != 0) {
+                return {"Cooking " + std::to_string(scene->assetBrowser().pendingCook()) + " asset(s)...", false};
+            }
+            return {status.text, status.error};
+        });
         shell.setProjectName(project->name());
         if (window) {
             window->setTitle("Stokbrot Editor - " + project->name());
@@ -358,11 +405,14 @@ int main(int argc, char **argv) {
         }
         projectSettings.close();
         shell.setEditMenu(nullptr);
+        shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr);
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
+        autoCooker.reset();
+        shell.setStatusProvider(nullptr);
         vfs.unmountFolder("project", project->rootDirectory());
         vfs.unmountFolder("cache", project->rootDirectory() / ".cache");
         std::string cacheMountError;
@@ -476,6 +526,7 @@ int main(int argc, char **argv) {
 
     using Clock = std::chrono::steady_clock;
     auto lastFrame = Clock::now();
+    const auto runStart = lastFrame;
     int64_t renderedFrames = 0;
     int64_t skippedFrames = 0;
     const auto saveLayout = [&](bool force) {
@@ -487,7 +538,15 @@ int main(int argc, char **argv) {
         }
     };
 
-    while (!options.frames || renderedFrames < *options.frames) {
+    // --wait-for-cook (tests): after the requested frames, run on until the background cook has finished and its result was shown (at most 120 s)
+    int64_t framesSinceCookDone = 0;
+    const auto cookStillBusy = [&] {
+        if (!options.waitForCook || !autoCooker) {
+            return false;
+        }
+        return framesSinceCookDone < 10 && Clock::now() - runStart < std::chrono::seconds(120);
+    };
+    while (!options.frames || renderedFrames < *options.frames || cookStillBusy()) {
         stok::Window::pollEvents(script ? nullptr : &input); // a scripted run ignores the real devices
         const stok::WindowState &state = window->state();
         if (state.closeRequested || shell.closeRequested()) {
@@ -528,6 +587,19 @@ int main(int argc, char **argv) {
                 window->setRelativeMouseMode(pointerCaptured);
             }
 
+            if (autoCooker) {
+                // Task 12.1: what the background cooker finished replaces the fallback cube without a restart
+                for (const stok::Guid &guid : autoCooker->poll()) {
+                    scene->reloadAsset(guid);
+                }
+                const AutoCooker::Status cook = autoCooker->status();
+                if (cook.runs != cookRunsSeen) {
+                    cookRunsSeen = cook.runs;
+                    scene->assetBrowser().refresh();
+                }
+                scene->assetBrowser().setCookStatus(cook.running, cook.text, cook.error);
+                framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
+            }
             scene->update(view.deltaSeconds, width / height);
             view.list = scene->renderList();
             const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(editorCamera.camera(), targetWidth, targetHeight, x, y, width, height);

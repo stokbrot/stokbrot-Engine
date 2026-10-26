@@ -66,6 +66,10 @@ class EditorShell {
     void setOverlay(std::function<void()> draw) { overlay_ = std::move(draw); }
     // Task 6.4: a menu the open project adds to the menu bar after File (it draws its own BeginMenu); empty = none.
     void setEditMenu(std::function<void()> draw) { editMenu_ = std::move(draw); }
+    // Task 12.1: File > Save Scene (Ctrl+S) calls this; empty = the item is disabled.
+    void setSaveHandler(std::function<void()> save) { saveHandler_ = std::move(save); }
+    // Task 12.1: a message for the status bar (the background cook: "Cooking...", "Cooked crate.gltf", an error); returns {text, isError}. Empty = none.
+    void setStatusProvider(std::function<std::pair<std::string, bool>()> provider) { statusProvider_ = std::move(provider); }
 
     // editor.frames, editor.panels.visible (drawn this frame), editor.layout.built / .loaded / .saved, editor.menu.exit_requests
     void publishStats(FrameStats &stats) const;
@@ -94,12 +98,14 @@ class EditorShell {
         {"Console", "The log with filters, cvars and stats (Task 6.8)."},
         {"Performance", "CPU and GPU frame times, GPU passes and benchmarks (Task 10.0).", false},
     }};
+    std::function<std::pair<std::string, bool>()> statusProvider_;
     std::string projectName_;
     bool layoutPending_ = true; // build the default layout in the next draw()
     bool layoutDirty_ = false;
     bool closeRequested_ = false;
     bool closeProjectRequested_ = false;
     std::function<void()> editMenu_;
+    std::function<void()> saveHandler_;
     std::function<void()> overlay_;
     bool projectSettingsRequested_ = false;
     bool showAbout_ = false;
