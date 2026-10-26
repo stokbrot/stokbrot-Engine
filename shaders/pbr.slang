@@ -26,6 +26,10 @@
 // (scene-referred radiance, mip chain), both partially bound: nothing is behind them while SceneGpu::ssrInfo.x is 0
 [[vk::binding(10, 2)]] Texture2D<float> ssrPyramid;
 [[vk::binding(11, 2)]] Texture2D<float4> ssrHistory;
+// Task 11.10 (decision 106): the integrated froxel volume of the fog (rgb: light scattered towards the camera, premultiplied by the exposure, a: transmittance),
+// partially bound: nothing is behind it while SceneGpu::fogInfo.x is 0
+[[vk::binding(12, 2)]] Texture2DArray<float4> fogVolume;
+#include "lib/fog_volume.slang"
 
 // The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
 // specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
@@ -393,6 +397,7 @@ static const uint DEBUG_GTAO = 13;
 static const uint DEBUG_REFLECTIONS = 14;
 static const uint DEBUG_SSR = 15;
 static const uint VIEW_FLAG_LIGHTMAP_DEBUG = 0x800u; // Task 11.9c: the Lightmap debug view (the mode field above only has 4 bits)
+static const uint VIEW_FLAG_FOG_DEBUG = 0x1000u;      // Task 11.10: the Fog debug view
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -635,7 +640,18 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao, ssr, lightmapValue, hasLightmap);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
-    return float4(color * scene->cameraExposure.w, alpha);
+    float3 lit = color * scene->cameraExposure.w;
+    // Task 11.10: the fog between the camera and the surface (not on the view model); blended materials get the same, which the blend weights by alpha
+    if (scene->fogInfo.x != 0 && (draw->flags & 2u) == 0) {
+        const float4 fog = fogAtPosition(scene, fogVolume, iblSampler, input.worldPosition);
+        if ((pc.viewFlags & VIEW_FLAG_FOG_DEBUG) != 0) {
+            return float4(heatColor(1.0 - fog.a), 1.0);
+        }
+        lit = lit * fog.a + fog.rgb;
+    } else if ((pc.viewFlags & VIEW_FLAG_FOG_DEBUG) != 0) {
+        return float4(0.05, 0.05, 0.05, 1.0);
+    }
+    return float4(lit, alpha);
 }
 
 [shader("fragment")]

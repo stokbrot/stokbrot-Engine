@@ -94,6 +94,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/quality.cpp
     src/render/skinning.cpp
     src/render/gtao.cpp
+    src/render/fog.cpp
     src/render/ssr.cpp
     src/render/reflection_probes.cpp
     src/render/lightmap_baker.cpp

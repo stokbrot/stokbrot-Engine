@@ -9,6 +9,7 @@
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
 #include "stok/render/camera.hpp"
+#include "render/fog.hpp"
 #include "render/gtao.hpp"
 #include "render/reflection_probes.hpp"
 #include "render/ssr.hpp"
@@ -132,12 +133,16 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Gtao: return 13;
     case DebugView::Reflections: return 14;
     case DebugView::Ssr: return 15;
-    default: return 0; // (Lightmap is bit 11 of the flags, litDebugFlags: the mode field only has 4 bits)
+    default: return 0; // (Lightmap and Fog are bits 11 and 12 of the flags, litDebugFlags: the mode field only has 4 bits)
     }
 }
 // Bit 11 of viewFlags: the Lightmap debug view
 constexpr uint32_t MESH_VIEW_FLAG_LIGHTMAP_DEBUG = 1u << 11;
-static uint32_t litDebugFlags(DebugView view) { return (litDebugMode(view) << 4) | (view == DebugView::Lightmap ? MESH_VIEW_FLAG_LIGHTMAP_DEBUG : 0u); }
+// Bit 12: the Fog debug view (Task 11.10)
+constexpr uint32_t MESH_VIEW_FLAG_FOG_DEBUG = 1u << 12;
+static uint32_t litDebugFlags(DebugView view) {
+    return (litDebugMode(view) << 4) | (view == DebugView::Lightmap ? MESH_VIEW_FLAG_LIGHTMAP_DEBUG : 0u) | (view == DebugView::Fog ? MESH_VIEW_FLAG_FOG_DEBUG : 0u);
+}
 
 // One instance in the draw buffer (224 bytes; 192 before Task 11.9a, 208 before 11.9c), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
 // the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4. Task 10.2: the record holds nothing that
@@ -192,6 +197,14 @@ struct ProbeGpu {
 };
 static_assert(sizeof(ProbeGpu) == 48);
 
+// Task 11.10: one fog volume (96 bytes), mirrored by FogVolumeGpu in shaders/lib/gpu_records.slang. Stored after the probes in the scene buffer.
+struct FogVolumeGpu {
+    float worldToBox[16];
+    float sizeBlend[4];    // xyz size of the box in metres, w blend distance
+    float colorDensity[4]; // rgb albedo, a density (1 / m)
+};
+static_assert(sizeof(FogVolumeGpu) == 96);
+
 // The head of the per-frame scene buffer, followed by the lights: SceneGpu in shaders/lib/mesh_common.slang.
 struct SceneGpu {
     float cameraExposure[4]; // xyz camera position, w exposure
@@ -232,8 +245,16 @@ struct SceneGpu {
     uint32_t gtaoInfo[2];     // Task 11.7: x = 1: the lit shader reads the GTAO image (set 2, binding 8)
     uint32_t probeInfo[2];    // Task 11.8a: x: number of reflection probes (ProbeGpu, stored after the decals; the cube array is set 2, binding 9)
     uint64_t probes;
+    // Task 11.10: volumetric fog (see SceneGpu in shaders/lib/gpu_records.slang); the fog volumes (FogVolumeGpu) are stored after the probes
+    float fogRange[4];        // x near, y far, z slices / ln(far / near), w ln(far / near) / slices
+    float fogParams[4];       // x density, y height, z height falloff, w anisotropy
+    float fogColor[4];        // rgb albedo
+    uint32_t fogInfo[4];      // x: 1 = the lit shader and the sky apply the volume (set 2, binding 12), y: number of fog volumes, z: lights in the clusters
+    float fogInverse[16];     // viewProjectionNoJitter inverted
+    uint64_t fogVolumes;
+    uint64_t fogPad;
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8 + 16 + 16 + 16 + 16 + 64);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8 + 16 + 16 + 16 + 16 + 64 + 4 * 16 + 64 + 16);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -512,6 +533,20 @@ struct Renderer::Impl {
     int64_t ssrFrames = 0;
     uint32_t ssrSteps = 0;
     void writeSsrDescriptors();
+    // Task 11.10 (decision 106): volumetric fog. `fog` (froxel volumes and pipelines) is made the first frame the fog is on; nothing exists before. The scene
+    // pass, the Blend materials and the sky read the integrated volume (set 2, binding 12); the compute passes fog_scatter and fog_integrate write it.
+    Fog fog;
+    RgState fogState;
+    bool fogThisFrame = false;      // the last prepared frame runs the passes and the shaders apply the volume
+    bool fogFailed = false;         // creating the resources failed once: not tried again
+    bool fogHistoryValid = false;   // the last frame ran the fog (its scatter image is the history)
+    bool fogDescriptorWritten = false;
+    Fog::Push fogPush{};
+    int64_t fogFrames = 0;
+    uint32_t fogVolumeCount = 0;
+    float fogNear = 0.0f;
+    float fogFar = 0.0f;
+    void writeFogDescriptor();
     MotionVectors motion;
     RgState velocityState;
     VkPipeline velocityPipelines[2] = {};
@@ -1122,6 +1157,22 @@ void Renderer::Impl::writeAoDescriptor() {
     vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
 }
 
+// Task 11.10: binding 12 of the lit shader's set points at the integrated fog volume (read by the scene pass in SHADER_READ_ONLY; the GPU must be idle)
+void Renderer::Impl::writeFogDescriptor() {
+    if (shadowSet == VK_NULL_HANDLE || !fog.created()) {
+        return;
+    }
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, fog.integratedView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = shadowSet;
+    write.dstBinding = 12;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
+    fogDescriptorWritten = true;
+}
+
 // Task 11.8b: bindings 10 and 11 of the lit shader's set point at the SSR pyramid and history (the GPU must be idle; the images stay in GENERAL)
 void Renderer::Impl::writeSsrDescriptors() {
     if (shadowSet == VK_NULL_HANDLE || !ssr.created() || ssr.historyView() == VK_NULL_HANDLE) {
@@ -1634,7 +1685,7 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     }
 
     // + 6 sampled images and 2 samplers and a set for the shadow maps and the environment maps (Task 5.5, 5.6, 5.7)
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 10}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 11}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
@@ -1863,7 +1914,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!gtao.create(*device, *vfs, error) || !gtao.resize(sceneWidth, sceneHeight, depthView, error)) { // Task 11.7
         return false;
     }
-    const VkDescriptorSetLayoutBinding bindings[12] = {
+    const VkDescriptorSetLayoutBinding bindings[13] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1876,16 +1927,17 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         {9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.8a: the reflection probe cube array (unbound until the first bake)
         {10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.8b: the SSR depth pyramid (unbound until the first traced frame)
         {11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // ... and the colour history
+        {12, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.10: the integrated fog volume (unbound until the first fog frame)
     };
-    // only bindings 9 to 11 may stay unwritten: the lit shader reads them only when SceneGpu::probeInfo.x / ssrInfo.x is not 0
-    VkDescriptorBindingFlags bindingFlags[12] = {};
-    bindingFlags[9] = bindingFlags[10] = bindingFlags[11] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    // only bindings 9 to 12 may stay unwritten: the lit shader reads them only when SceneGpu::probeInfo.x / ssrInfo.x / fogInfo.x is not 0
+    VkDescriptorBindingFlags bindingFlags[13] = {};
+    bindingFlags[9] = bindingFlags[10] = bindingFlags[11] = bindingFlags[12] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo layoutFlags{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-    layoutFlags.bindingCount = 12;
+    layoutFlags.bindingCount = 13;
     layoutFlags.pBindingFlags = bindingFlags;
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layoutInfo.pNext = &layoutFlags;
-    layoutInfo.bindingCount = 12;
+    layoutInfo.bindingCount = 13;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1971,6 +2023,7 @@ void Renderer::Impl::destroyPipelines() {
     meshlets.destroy();
     hiz.destroy();
     gtao.destroy();
+    fog.destroy(); // Task 11.10
     ssr.destroy();
     probes.destroy(); // the GPU is idle here; the slots must be baked again
     for (Impl::ProbeSlot &slot : probeSlots) {
@@ -2842,6 +2895,21 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // Task 11.4: the lists of lights per cluster, built before the lit pass reads them (the pass records its own buffer barrier)
     const bool clusterRuns = impl_->clustersThisFrame;
     const RgPass clusterPass = clusterRuns ? graph.addPass("light_clusters", true) : 0;
+    // Task 11.10: the fog volume (compute): the scatter pass reads the cascades, the irradiance map and the cluster lists (its own barrier), the integration
+    // writes the volume the scene pass samples
+    RgResource fogRes = RG_NO_RESOURCE;
+    const bool fogRuns = impl_->fogThisFrame && impl_->fog.created() && clusterRuns;
+    if (fogRuns) {
+        fogRes = graph.importImage("fog", impl_->fogState);
+        resources.set(fogRes, impl_->fog.integratedImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT, Fog::DEPTH, 1);
+    }
+    const RgPass fogScatterPass = fogRuns ? graph.addPass("fog_scatter", true) : 0;
+    const RgPass fogIntegratePass = fogRuns ? graph.addPass("fog_integrate", true) : 0;
+    if (fogRuns) {
+        graph.use(fogScatterPass, shadowRes, RgAccess::SampledRead);
+        graph.use(fogScatterPass, irradianceRes, RgAccess::SampledRead);
+        graph.use(fogIntegratePass, fogRes, RgAccess::StorageWrite, true); // every voxel is written
+    }
     // Task 11.6: the particle simulation (compute, its buffers are its own) runs before the scene; the billboards draw into the scene target after it
     const bool particlesRun = impl_->particlesThisFrame;
     const RgPass particleSimPass = particlesRun ? graph.addPass("particles_sim", true) : 0;
@@ -2869,6 +2937,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
     if (aoRes != RG_NO_RESOURCE) {
         graph.use(scenePass, aoRes, RgAccess::SampledRead);
+    }
+    if (fogRuns) {
+        graph.use(scenePass, fogRes, RgAccess::SampledRead);
     }
     if (impl_->litThisFrame) {
         graph.use(scenePass, shadowRes, RgAccess::SampledRead); // the lit shader reads the cascades (never-written ones are not sampled: no light uses them)
@@ -3083,6 +3154,26 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         emit();
         const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
         impl_->clusters.record(commands, gpu.currentSlot, frameData.sceneAddress, frameData.sceneAddress + sizeof(SceneGpu), impl_->clusterLightCount);
+        device.endPass();
+    };
+
+    const auto recordFogScatter = [&] {
+        device.beginPass("fog_scatter");
+        STOK_PROFILE_ZONE("fog scatter pass");
+        emit();
+        const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
+        impl_->fogPush.scene = frameData.sceneAddress;
+        impl_->fogPush.lights = frameData.sceneAddress + sizeof(SceneGpu);
+        impl_->fog.recordScatter(commands, impl_->fogPush);
+        ++impl_->fogFrames;
+        device.endPass();
+    };
+
+    const auto recordFogIntegrate = [&] {
+        device.beginPass("fog_integrate");
+        STOK_PROFILE_ZONE("fog integrate pass");
+        emit();
+        impl_->fog.recordIntegrate(commands);
         device.endPass();
     };
 
@@ -3401,7 +3492,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 struct SkyPushConstants {
                     float inverseViewProjection[16];
                     float cameraScale[4];
+                    float fog[4]; // x = 1: the fog volume (set 2, binding 12) is applied (Task 11.10)
                 } sky{};
+                sky.fog[0] = impl_->fogThisFrame ? 1.0f : 0.0f;
                 const glm::mat4 inverse = glm::inverse(glm::make_mat4(view.list.camera.viewProjection));
                 std::memcpy(sky.inverseViewProjection, glm::value_ptr(inverse), sizeof(sky.inverseViewProjection));
                 std::copy(view.list.camera.position, view.list.camera.position + 3, sky.cameraScale);
@@ -3822,6 +3915,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPrepass(true);
         } else if (clusterRuns && id == clusterPass) {
             recordClusters();
+        } else if (fogRuns && id == fogScatterPass) {
+            recordFogScatter();
+        } else if (fogRuns && id == fogIntegratePass) {
+            recordFogIntegrate();
         } else if (gtaoRuns && id == gtaoPass) {
             recordGtao();
         } else if (particlesRun && id == particleSimPass) {
@@ -4200,6 +4297,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
     clustersThisFrame = false;
     lightsClusteredThisFrame = false;
+    fogHistoryValid = fogThisFrame; // the last frame that ran the fog left the history
+    fogThisFrame = false;
     decalsThisFrame = false;
     decalSelected.clear();
     decalCountThisFrame = decalDroppedThisFrame = decalSubmittedThisFrame = 0;
@@ -4311,7 +4410,12 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
         decalDroppedThisFrame = static_cast<uint32_t>(total - decalSelected.size());
     }
-    clustersThisFrame = clusters.created() && !unlitDebugView(view.debugView) && (wantLightClusters || !decalSelected.empty()) &&
+    // Task 11.10: the fog (a lit view with something to scatter: a perspective camera is checked with the cluster range) lists the lights per cluster too
+    const bool fogWanted = !fogFailed && (view.fog || view.debugView == DebugView::Fog) && !unlitDebugView(view.debugView) &&
+                           (view.debugView == DebugView::None || view.debugView == DebugView::ShadowAtlas || view.debugView == DebugView::RenderScale ||
+                            view.debugView == DebugView::Fog) &&
+                           (view.fogDensity > 0.0f || !view.list.fogVolumes.empty());
+    clustersThisFrame = clusters.created() && !unlitDebugView(view.debugView) && (wantLightClusters || fogWanted || !decalSelected.empty()) &&
                         LightClusters::depthRange(view.list.camera.viewProjection, &clusterRange[0], &clusterRange[1]) &&
                         clusters.prepare(gpu.currentSlot, &clusterAddresses);
     lightsClusteredThisFrame = clustersThisFrame && wantLightClusters;
@@ -5022,7 +5126,17 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             }
             probeDroppedThisFrame = static_cast<uint32_t>(total - probeCount);
         }
-        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu) + probeCount * sizeof(ProbeGpu);
+        // Task 11.10: the fog is on when the clusters are there (a perspective camera) and the volume has a usable depth range; the fog boxes follow the probes
+        float fogNearFar[2] = {0.0f, 0.0f};
+        const bool fogOn = fogWanted && clustersThisFrame && !fogFailed;
+        if (fogOn) {
+            fogNearFar[0] = clusterRange[0];
+            fogNearFar[1] = std::min(std::max(view.fogMaxDistance, 1.0f), clusterRange[1]);
+        }
+        const bool fogRangeOk = fogOn && fogNearFar[1] > 1.5f * fogNearFar[0];
+        const size_t fogVolumeCountNow = fogRangeOk ? std::min<size_t>(view.list.fogVolumes.size(), MAX_FOG_VOLUMES) : 0;
+        const uint64_t fogBytesOffset = sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu) + probeCount * sizeof(ProbeGpu);
+        const uint64_t bytes = fogBytesOffset + fogVolumeCountNow * sizeof(FogVolumeGpu);
         ensure(frame.sceneBuffer, frame.sceneCapacity, bytes, sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
         auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
         *scene = {};
@@ -5140,7 +5254,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             }
         }
         if (clustersThisFrame) {
-            clusterLightCount = lightsClusteredThisFrame ? static_cast<uint32_t>(count) : 0u; // the pass lists lights only when the shader reads them
+            clusterLightCount = (lightsClusteredThisFrame || fogWanted) ? static_cast<uint32_t>(count) : 0u; // the pass lists lights only when a shader reads them
             if (lightsClusteredThisFrame) {
                 ++clusterFrames;
             }
@@ -5226,6 +5340,78 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             probeCountThisFrame = static_cast<uint32_t>(probeCount);
             probesThisFrame = true;
             ++probeFrames;
+        }
+        if (fogRangeOk) {
+            STOK_PROFILE_ZONE("fog setup");
+            if (!fog.created()) {
+                std::string error;
+                device->waitIdle(); // the descriptor set of the lit shader is updated below
+                if (!fog.create(*device, *vfs, shadowArrayView, shadowSampler, environment.irradianceCube(), environment.sampler(), &error)) {
+                    STOK_LOG_ERROR(Render, "volumetric fog is off: {}", error);
+                    fog.destroy();
+                    fogFailed = true;
+                } else {
+                    fogState = {};
+                    fogHistoryValid = false;
+                    writeFogDescriptor();
+                }
+            }
+            if (fog.created()) {
+                const float ratio = std::log(fogNearFar[1] / fogNearFar[0]);
+                scene->fogRange[0] = fogNearFar[0];
+                scene->fogRange[1] = fogNearFar[1];
+                scene->fogRange[2] = static_cast<float>(Fog::DEPTH) / ratio;
+                scene->fogRange[3] = ratio / static_cast<float>(Fog::DEPTH);
+                scene->fogParams[0] = std::max(view.fogDensity, 0.0f);
+                scene->fogParams[1] = view.fogHeight;
+                scene->fogParams[2] = std::max(view.fogHeightFalloff, 0.0f);
+                scene->fogParams[3] = std::clamp(view.fogAnisotropy, -0.95f, 0.95f);
+                for (int c = 0; c < 3; ++c) {
+                    scene->fogColor[c] = std::clamp(view.fogColor[c], 0.0f, 1.0f);
+                }
+                glm::dmat4 matrix(1.0);
+                for (int i = 0; i < 16; ++i) {
+                    matrix[i / 4][i % 4] = static_cast<double>(scene->viewProjectionNoJitter[i]);
+                }
+                const glm::dmat4 inverse = glm::inverse(matrix);
+                for (int column = 0; column < 4; ++column) {
+                    for (int row = 0; row < 4; ++row) {
+                        scene->fogInverse[column * 4 + row] = static_cast<float>(inverse[column][row]);
+                    }
+                }
+                auto *fogRecords = reinterpret_cast<FogVolumeGpu *>(reinterpret_cast<uint8_t *>(scene) + fogBytesOffset);
+                uint32_t written = 0;
+                for (size_t k = 0; k < fogVolumeCountNow; ++k) {
+                    const RenderFogVolume &volume = view.list.fogVolumes[k];
+                    glm::mat4 model;
+                    std::memcpy(&model[0][0], volume.model, sizeof(volume.model));
+                    const glm::vec3 size(glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2])));
+                    if (!(size.x > 1e-4f && size.y > 1e-4f && size.z > 1e-4f) || !(volume.density > 0.0f)) {
+                        continue;
+                    }
+                    FogVolumeGpu &out = fogRecords[written++];
+                    out = {};
+                    const glm::mat4 toBox = glm::inverse(model);
+                    std::memcpy(out.worldToBox, &toBox[0][0], sizeof(out.worldToBox));
+                    out.sizeBlend[0] = size.x;
+                    out.sizeBlend[1] = size.y;
+                    out.sizeBlend[2] = size.z;
+                    out.sizeBlend[3] = std::max(volume.blendDistance, 0.0f);
+                    std::copy(volume.color, volume.color + 3, out.colorDensity);
+                    out.colorDensity[3] = volume.density;
+                }
+                scene->fogVolumes = frame.sceneAddress + fogBytesOffset;
+                scene->fogInfo[0] = 1;
+                scene->fogInfo[1] = written;
+                scene->fogInfo[2] = static_cast<uint32_t>(count);
+                fogVolumeCount = written;
+                fogNear = fogNearFar[0];
+                fogFar = fogNearFar[1];
+                fogPush.lightCount = static_cast<uint32_t>(count);
+                fogPush.jitter = halton(static_cast<uint32_t>(frames % 16) + 1, 3) - 0.5f;
+                fogPush.historyWeight = (fogHistoryValid && !view.resetHistory) ? 0.9f : 0.0f;
+                fogThisFrame = true;
+            }
         }
         bool haveCascades = false;
         if (shadowLight >= 0) {
@@ -5718,6 +5904,21 @@ void Renderer::reportStats(FrameStats &stats) const {
         }
         stats.setCounter("render.gtao.us", impl_->gtaoThisFrame ? gtaoUs : 0);
     }
+    // Task 11.10: volumetric fog (the passes are gpu.pass.fog_scatter.us and gpu.pass.fog_integrate.us; render.fog.us is their sum)
+    stats.setCounter("render.fog.active", impl_->fogThisFrame ? 1 : 0);
+    stats.setCounter("render.fog.frames", impl_->fogFrames);
+    stats.setCounter("render.fog.bytes", static_cast<int64_t>(impl_->fog.created() ? impl_->fog.bytes() : 0));
+    stats.setCounter("render.fog.volumes", impl_->fogThisFrame ? static_cast<int64_t>(impl_->fogVolumeCount) : 0);
+    stats.setCounter("render.fog.farMm", impl_->fogThisFrame ? std::llround(1000.0 * impl_->fogFar) : 0);
+    {
+        int64_t fogUs = 0;
+        for (const GpuPassTime &pass : impl_->device->passTimes()) {
+            if (std::string_view(pass.name) == "fog_scatter" || std::string_view(pass.name) == "fog_integrate") {
+                fogUs += static_cast<int64_t>(pass.lastMs * 1000.0);
+            }
+        }
+        stats.setCounter("render.fog.us", impl_->fogThisFrame ? fogUs : 0);
+    }
     {
         int64_t ssrUs = 0;
         for (const GpuPassTime &pass : impl_->device->passTimes()) {
@@ -5841,7 +6042,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections", "ssr", "lightmap"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections", "ssr", "lightmap", "fog"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5864,6 +6065,28 @@ bool drawDebugViewWindow(DebugView *view) {
     }
     ImGui::End();
     return changed;
+}
+
+bool parseFogColor(const std::string &text, float out[3], std::string *error) {
+    std::istringstream stream(text);
+    float color[3];
+    std::string extra;
+    if (!(stream >> color[0] >> color[1] >> color[2]) || (stream >> extra)) {
+        if (error != nullptr) {
+            *error = "render.fog.color needs three numbers, e.g. \"0.8 0.85 1\"";
+        }
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (!(color[i] >= 0.0f && color[i] <= 1.0f)) {
+            if (error != nullptr) {
+                *error = "render.fog.color components must be between 0 and 1";
+            }
+            return false;
+        }
+    }
+    std::copy(color, color + 3, out);
+    return true;
 }
 
 bool parseDebugView(const std::string &text, DebugView *out, std::string *error) {
@@ -6113,6 +6336,12 @@ void registerRenderCVars(CVarRegistry &registry) {
                               return (v >= 64 && v <= 131072) ? std::string() : "must be between 64 and 131072, got " + std::to_string(v);
                           });
     registry.add<bool>("render.gtao", true, "Ground-truth ambient occlusion from the depth (half resolution, denoised) on the ambient and image-based light of the lit shader; needs the depth pre-pass and a perspective camera (Task 11.7, decision 098)");
+    registry.add<bool>("render.fog", false, "Volumetric fog: a 160x90x64 froxel volume of height fog and FogVolume boxes, lit by the sun (cascaded shadow maps), the clustered lights and the ambient light, applied in the lit shader, the Blend materials and the sky (Task 11.10, decision 106)");
+    registry.add<std::string>("render.fog.color", "1 1 1", "Fog: albedo of the global fog, three numbers 0..1 (Task 11.10)", CVAR_NONE, [](const CVarValue &value) -> std::string {
+        float color[3];
+        std::string reason;
+        return parseFogColor(std::get<std::string>(value), color, &reason) ? std::string() : reason;
+    });
     registry.add<bool>("render.clustered", true, "Clustered lights: the lit shader loops over the lights of its fragment's 16x9x24 cluster instead of over all of them, and up to 1024 lights are shaded instead of 256 (Task 11.4, decision 095)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
@@ -6124,6 +6353,11 @@ void registerRenderCVars(CVarRegistry &registry) {
     };
     ranged("render.ssr.thickness", 0.5, 0.01, 10.0, "SSR: how far, in metres, a ray may pass behind a surface and still hit it (Task 11.8b)");
     ranged("render.ssr.intensity", 1.0, 0.0, 4.0, "SSR: scales the traced reflection (Task 11.8b)");
+    ranged("render.fog.density", 0.02, 0.0, 10.0, "Fog: extinction per metre of the global fog at and below render.fog.height (0 = only the FogVolume boxes; Task 11.10)");
+    ranged("render.fog.height", 0.0, -1000.0, 1000.0, "Fog: world height in metres (y) below which the global fog has its full density (Task 11.10)");
+    ranged("render.fog.height_falloff", 0.2, 0.0, 10.0, "Fog: how fast the global fog thins out per metre above render.fog.height (0 = uniform; Task 11.10)");
+    ranged("render.fog.anisotropy", 0.3, -0.95, 0.95, "Fog: Henyey-Greenstein g, above 0 scatters towards the direction the light travels (Task 11.10)");
+    ranged("render.fog.max_distance", 100.0, 1.0, 500.0, "Fog: metres from the camera where the volume ends; the fog keeps its value behind it (Task 11.10)");
     ranged("render.gtao.radius", 1.0, 0.05, 5.0, "GTAO: how far from a pixel, in metres, occluders count (Task 11.7)");
     ranged("render.gtao.intensity", 2.0, 0.1, 4.0, "GTAO: exponent of the occlusion, above 1 = darker creases (Task 11.7)");
     ranged("render.scale", 1.0, 0.5, 1.0, "Render scale: the scene renders at this share of the output size and TAA (or FSR 1 EASU without TAA) upscales it; the UI stays at full size (Task 11.3, decision 094; read when the player starts)");
@@ -6163,7 +6397,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
     registry.add<std::string>("render.debug_view", "none",
                               "What meshes show: none (lit), normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas, overdraw, light_count, wireframe, "
-                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles or gtao (Task 3.3b, 5.1, 5.2, 5.10, 11.4, 11.6, 11.7; read when the player starts)",
+                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr, lightmap or fog (Task 3.3b, 5.1, 5.2, 5.10, 11.4, 11.6, 11.7, 11.10; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

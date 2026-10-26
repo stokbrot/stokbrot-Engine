@@ -273,6 +273,11 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("blendDistance", &ReflectionProbe::blendDistance).range(0.0, 100.0).step(0.1).tooltip("Metres inside the box faces over which the probe fades out")
         .field("resolution", &ReflectionProbe::resolution).range(32, 512).tooltip("Side of the captured faces in pixels")
         .field("importance", &ReflectionProbe::importance).range(-100, 100).tooltip("Overlapping probes: the higher wins, equal ones are mixed");
+    registry.registerComponent<FogVolume>("FogVolume")
+        .field("size", &FogVolume::size).range(0.1, 10000.0).step(0.1).tooltip("Full size of the box in metres (before the entity's scale)")
+        .field("color", &FogVolume::color).asColor()
+        .field("density", &FogVolume::density).range(0.0, 10.0).step(0.01).tooltip("Extinction in 1/m added inside the box")
+        .field("blendDistance", &FogVolume::blendDistance).range(0.0, 100.0).step(0.1).tooltip("Metres from the faces over which the fog fades out");
     registry.registerComponent<ParticleEmitter>("ParticleEmitter")
         .field("effect", &ParticleEmitter::effect).tooltip("Name of a project://particles/<name>.json (unknown = nothing)")
         .field("rateScale", &ParticleEmitter::rateScale).range(0.0, 100.0).step(0.05).tooltip("Multiplies the effect's rate")

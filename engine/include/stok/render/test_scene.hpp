@@ -74,6 +74,8 @@ struct TestScene {
     std::vector<RenderParticleEmitter> particles;
     // Task 11.8a: the reflection probes of the scene; the player passes them on when render.reflection_probes is on
     std::vector<RenderReflectionProbe> reflectionProbes;
+    // Task 11.10: the fog volumes of the scene
+    std::vector<RenderFogVolume> fogVolumes;
     float ambient[3] = {0.0f, 0.0f, 0.0f};
     bool ownLighting = false;
     // Task 5.9: the owner of the view (RenderList::owner; draws with MeshDraw::owner = this are the owner's) and the field of view of the

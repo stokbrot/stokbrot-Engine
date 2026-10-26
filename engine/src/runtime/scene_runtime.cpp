@@ -253,6 +253,22 @@ void SceneRuntime::buildRenderList(double alpha) {
         reflectionProbes_.resize(MAX_REFLECTION_PROBES);
     }
 
+    // Task 11.10: the fog volumes (the first MAX_FOG_VOLUMES, by entity id): the unit cube of the model is the box
+    fogVolumes_.clear();
+    for (auto [entity, component, wt] : reg.view<FogVolume, WorldTransform>().each()) {
+        if (fogVolumes_.size() >= MAX_FOG_VOLUMES) {
+            break;
+        }
+        RenderFogVolume volume;
+        copyMatrix(wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.01f))), volume.model);
+        volume.color[0] = component.color.x;
+        volume.color[1] = component.color.y;
+        volume.color[2] = component.color.z;
+        volume.density = std::max(component.density, 0.0f);
+        volume.blendDistance = std::max(component.blendDistance, 0.0f);
+        fogVolumes_.push_back(volume);
+    }
+
     // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned effect has its own serial (bit 31 clear), any other
     // emitter takes the entity (bit 31 set), so an entity slot that is reused never looks like the emitter that was there before.
     particles_.clear();
@@ -279,6 +295,8 @@ void SceneRuntime::buildRenderList(double alpha) {
     list_.decals = decals_;
     list_.particles = particles_;
     list_.reflectionProbes = reflectionProbes_;
+    list_.fogVolumes = fogVolumes_;
+    stats_.fogVolumes = static_cast<int64_t>(fogVolumes_.size());
     stats_.reflectionProbes = static_cast<int64_t>(reflectionProbes_.size());
     stats_.particles = static_cast<int64_t>(particles_.size());
     stats_.decals = static_cast<int64_t>(decals_.size());
@@ -294,6 +312,7 @@ void SceneRuntime::publishStats(FrameStats &out) const {
     out.setCounter("runtime.extract.lights", stats_.lights);
     out.setCounter("runtime.extract.decals", stats_.decals);
     out.setCounter("runtime.extract.reflectionProbes", stats_.reflectionProbes);
+    out.setCounter("runtime.extract.fogVolumes", stats_.fogVolumes);
     out.setCounter("runtime.extract.particles", stats_.particles);
     out.setCounter("runtime.extract.us", stats_.extractMicroseconds);
     out.setCounter("runtime.renderers", stats_.renderers);

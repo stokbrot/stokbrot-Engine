@@ -694,6 +694,46 @@ for label, golden, scene_args, frames in (
     r = compare(shot_old, GOLDEN_DIR / golden, "--tolerance", "0")
     check(f"lightmaps on, none baked: {label} is the picture from before lightmaps (tolerance 0)", r.returncode == 0, r.stdout + r.stderr)
 
+# Task 11.10: volumetric fog (decision 106). The scene `fog` (columns in a row, a sun shining at the camera with cascaded shadows, a box of blue fog on the left)
+# with render.fog=true and render.fog.density=0.08 matches its golden and its debug view (the hidden share) matches too; render.fog=false draws the picture without
+# fog and creates nothing. With the fog on but a density of 0 and no volumes in the scene, the pictures from before are unchanged at tolerance 0.
+fog_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=fog", "--set", "render.taa=false", "--set", "render.fog=true",
+            "--set", "render.fog.density=0.08"]
+for variant, extra, golden in (("lit", [], "fog_320x180.png"), ("debug", ["--set", "render.debug_view=fog"], "fog_debug_320x180.png")):
+    shot_fog, stats_fog = tmp / f"fog_{variant}.png", tmp / f"fog_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "fog_user"), "--frames", "8", "--screenshot", str(shot_fog), "--stats", str(stats_fog),
+         "--set", "gpu.validation=true"] + fog_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"fog {variant}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_fog, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"fog {variant}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_fog.read_text()) if stats_fog.exists() else {}
+    c = c.get("counters", c)
+    check(f"fog {variant}: zero validation errors and warnings, the passes ran every frame",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.fog.active") == 1
+          and c.get("render.fog.frames") == 8 and c.get("render.fog.volumes") == 1, {k: v for k, v in c.items() if k.startswith("render.fog") or k.startswith("gpu.v")})
+shot_fog_off, stats_fog_off = tmp / "fog_off.png", tmp / "fog_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "fog_user"), "--frames", "8", "--screenshot", str(shot_fog_off), "--stats", str(stats_fog_off)] + fog_args +
+    ["--set", "render.fog=false"], capture_output=True, text=True, timeout=60)
+check("fog off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_fog_off, GOLDEN_DIR / "fog_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("fog off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_fog_off.read_text()) if stats_fog_off.exists() else {}
+c = c.get("counters", c)
+check("fog off: nothing created, no pass ran", c.get("render.fog.active") == 0 and c.get("render.fog.bytes") == 0 and c.get("render.fog.frames") == 0,
+      {k: v for k, v in c.items() if k.startswith("render.fog")})
+for label, golden, scene_args, frames in (
+        ("gtao", "gtao_320x180.png", gt_args, "6"),
+        ("spheres_sky", "spheres_sky_256x256.png", ["--set", "render.width=256", "--set", "render.height=256", "--set", "render.test_scene=spheres", "--set", "render.environment=sky"], "3"),
+        ("probes", "probes_320x180.png", rp_args + ["--set", "render.reflection_probes=true"], "6")):
+    shot_old = tmp / f"fog_zero_{label}.png"
+    r = subprocess.run([PLAYER, "--headless", "--user-dir", str(tmp / "fog_user"), "--frames", frames, "--screenshot", str(shot_old), "--set", "render.fog=true",
+                        "--set", "render.fog.density=0"] + scene_args, capture_output=True, text=True, timeout=60)
+    check(f"fog on, density 0: {label} player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_old, GOLDEN_DIR / golden, "--tolerance", "0")
+    check(f"fog on, density 0: {label} is the picture from before the fog (tolerance 0)", r.returncode == 0, r.stdout + r.stderr)
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

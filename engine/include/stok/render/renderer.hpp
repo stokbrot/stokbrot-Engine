@@ -229,11 +229,12 @@ struct QuadDraw {
 // Ssr (Task 11.8b) shows what the screen-space reflections do for each pixel: dark grey = not traced (rough surface, no history yet), dark red = the ray
 // missed or left the screen (the probes and the environment show), else the light the ray found weighted by its confidence (it runs the SSR passes even with render.ssr off).
 // Lightmap (Task 11.9c) shows the raw baked value V (E / pi) of every draw that has a lightmap, dark grey for the others (it turns the lightmaps on even with render.lightmaps off).
+// Fog (Task 11.10) shows how much of each pixel the volumetric fog hides: white = all of it (transmittance 0), black = none (it runs the fog passes even with render.fog off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Ssr, Lightmap, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Ssr, Lightmap, Fog, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr, lightmap
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr, lightmap, fog
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -345,6 +346,16 @@ struct RenderReflectionProbe {
 };
 inline constexpr uint32_t MAX_REFLECTION_PROBES = 8; // probes baked and shaded at once (the first ones of the list)
 
+// Task 11.10 (decision 106): a box of fog. The box is the unit cube [-0.5, 0.5]^3 of `model` (the entity's transform with its size as the scale), the
+// fog inside adds `density` (extinction per metre) to the global fog and tints it with `color`; it fades out over `blendDistance` metres inside the faces.
+struct RenderFogVolume {
+    float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; // column-major
+    float color[3] = {1, 1, 1};
+    float density = 0.1f;
+    float blendDistance = 1.0f;
+};
+inline constexpr uint32_t MAX_FOG_VOLUMES = 32; // volumes shaded at once (the first ones of the list)
+
 struct RenderList {
     RenderCamera camera;
     uint32_t owner = 0;        // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw is owner-only or hidden from it
@@ -358,6 +369,7 @@ struct RenderList {
     std::span<const RenderDecal> decals; // Task 11.5: oldest first; with more than RenderView::decalLimit the newest are kept
     std::span<const RenderParticleEmitter> particles; // Task 11.6: at most MAX_PARTICLE_EMITTERS are read
     std::span<const RenderReflectionProbe> reflectionProbes; // Task 11.8a: at most MAX_REFLECTION_PROBES are read
+    std::span<const RenderFogVolume> fogVolumes;             // Task 11.10: at most MAX_FOG_VOLUMES are read
 };
 
 // Task 5.5: the sun's cascaded shadow maps. The first directional light with RenderLight::castsShadows is shadowed; the casters are the draws with
@@ -509,6 +521,18 @@ struct RenderView {
     uint32_t ssrMaxSteps = 48;
     float ssrThickness = 0.5f; // metres a ray may pass behind a surface and still hit it
     float ssrIntensity = 1.0f; // scales the traced light
+    // Task 11.10 (render.fog and render.fog.*, decision 106): volumetric fog. A 160 x 90 x 64 froxel volume in the camera's view (exponential depth slices up to
+    // fogMaxDistance) is filled with the density (height fog plus RenderList::fogVolumes), lit by the sun (cascaded shadow maps), the clustered lights and
+    // the ambient light, reprojected over time and integrated front to back; the lit shader (opaque and Blend materials) and the sky apply colour * T +
+    // in-scattering. Lit views with a perspective camera only; the debug view Fog turns it on. Off: nothing is created and the picture is exactly the one
+    // without it; on with density 0 it is the same picture too.
+    bool fog = false;
+    float fogDensity = 0.02f;       // extinction per metre at and below fogHeight (0 = no global fog)
+    float fogHeight = 0.0f;         // world height (y) below which the global fog has its full density
+    float fogHeightFalloff = 0.2f;  // per metre above fogHeight (0 = no falloff)
+    float fogAnisotropy = 0.3f;     // Henyey-Greenstein g: > 0 scatters towards the light's direction of travel (looking at the sun is brighter)
+    float fogColor[3] = {1.0f, 1.0f, 1.0f}; // albedo of the global fog (what share of the light it scatters, per colour)
+    float fogMaxDistance = 100.0f;  // metres where the volume ends (the fog keeps its value behind it)
     // Task 11.9c (render.lightmaps, decision 105): the lit shader takes the indirect diffuse light of the draws with MeshDraw::lightmap >= 0 from the baked
     // atlas lightmapTextures[lightmap] (V = E / pi, multiplied by the albedo) instead of the image-based or constant ambient diffuse; the specular term
     // stays. The draw's mesh needs lightmap UVs (MeshData::lightmapUvs), the atlas has to be a texture of this renderer; a draw whose atlas is missing (null
@@ -670,5 +694,7 @@ STOK_API bool parseTonemap(const std::string &text, Tonemap *out, std::string *e
 STOK_API bool parseVec3(const std::string &text, float out[3], std::string *error);
 // Parses a render.clear_color value; false and a message in `error` when it is not 3 or 4 numbers in 0..1.
 STOK_API bool parseClearColor(const std::string &text, float out[4], std::string *error);
+// Parses a render.fog.color value (Task 11.10): three numbers in 0..1; false and a message in `error` otherwise.
+STOK_API bool parseFogColor(const std::string &text, float out[3], std::string *error);
 
 } // namespace stok

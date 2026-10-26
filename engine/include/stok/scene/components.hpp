@@ -109,6 +109,15 @@ struct ReflectionProbe {
     int importance = 0;         // overlapping probes: higher wins, equal ones are mixed
 };
 
+// A box of volumetric fog (Task 11.10, decision 106): the entity's transform places and rotates the box, `size` is its full size in metres before the
+// entity's scale. Adds `density` (1/m) of fog of `color` inside, fading out over `blendDistance` metres from the faces.
+struct FogVolume {
+    glm::vec3 size{10.0f, 5.0f, 10.0f};
+    glm::vec3 color{1.0f, 1.0f, 1.0f};
+    float density = 0.1f;
+    float blendDistance = 1.0f;
+};
+
 // A GPU particle emitter (Task 11.6, decision 097): the entity's transform places it, the effect points along local +Z. `effect` is the name of a
 // project://particles/<name>.json; an unknown name emits nothing. The burst of the effect fires when the entity first shows up in a frame.
 struct ParticleEmitter {

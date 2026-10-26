@@ -950,6 +950,13 @@ int main(int argc, char **argv) {
         renderView.ssrMaxSteps = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.ssr.max_steps")->value), 4, 256));
         renderView.ssrThickness = static_cast<float>(std::get<double>(cvars.info("render.ssr.thickness")->value));
         renderView.ssrIntensity = static_cast<float>(std::get<double>(cvars.info("render.ssr.intensity")->value));
+        renderView.fog = std::get<bool>(cvars.info("render.fog")->value); // Task 11.10
+        renderView.fogDensity = static_cast<float>(std::get<double>(cvars.info("render.fog.density")->value));
+        renderView.fogHeight = static_cast<float>(std::get<double>(cvars.info("render.fog.height")->value));
+        renderView.fogHeightFalloff = static_cast<float>(std::get<double>(cvars.info("render.fog.height_falloff")->value));
+        renderView.fogAnisotropy = static_cast<float>(std::get<double>(cvars.info("render.fog.anisotropy")->value));
+        renderView.fogMaxDistance = static_cast<float>(std::get<double>(cvars.info("render.fog.max_distance")->value));
+        stok::parseFogColor(std::get<std::string>(cvars.info("render.fog.color")->value), renderView.fogColor, nullptr);
         renderView.gtaoRadius = static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
         renderView.gtaoIntensity = static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
         renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
@@ -1440,6 +1447,7 @@ int main(int argc, char **argv) {
                     renderView.list.decals = testScene->decals;
                     renderView.list.particles = testScene->particles;
                     renderView.list.reflectionProbes = testScene->reflectionProbes;
+                    renderView.list.fogVolumes = testScene->fogVolumes;
                     renderView.list.owner = testScene->owner;
                     {
                         stok::Camera viewModelCamera = testScene->camera;

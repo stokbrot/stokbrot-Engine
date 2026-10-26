@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao", "probes", "ssr"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao", "probes", "ssr", "fog"};
     return NAMES;
 }
 
@@ -872,6 +872,60 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.4f;
         scene.ambient[1] = 0.4f;
         scene.ambient[2] = 0.4f;
+        scene.ownLighting = true;
+    } else if (name == "fog") {
+        // Task 11.10 (decision 106): a ground, a row of columns going away from the camera and a low sun with shadows: the shadow of every column
+        // is a visible shaft in the fog. A box of denser, blue-tinted fog sits on the left. The fog itself is switched on by the view (the golden test
+        // sets render.fog and the density).
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "fog_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc desc;
+        desc.baseColor[0] = desc.baseColor[1] = desc.baseColor[2] = 0.7f;
+        desc.roughness = 0.9f;
+        const MaterialHandle white = renderer.createMaterial(desc, "fog_white", error);
+        if (white.isNull()) {
+            return false;
+        }
+        auto add = [&](const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = white;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add({0.0f, -0.1f, 0.0f}, {60.0f, 0.2f, 60.0f}); // ground, top at y = 0
+        for (int i = 0; i < 6; ++i) {
+            const float z = -3.0f - 4.0f * static_cast<float>(i);
+            add({-2.5f, 2.0f, z}, {0.8f, 4.0f, 0.8f});
+            add({2.5f, 2.0f, z}, {0.8f, 4.0f, 0.8f});
+        }
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = -0.4f; // shines towards the camera: the fog in front of the columns' shadows glows (forward scattering)
+        sun.direction[1] = -0.3f;
+        sun.direction[2] = 0.7f;
+        sun.intensity = 3.0f;
+        sun.castsShadows = true;
+        scene.lights = {sun};
+        RenderFogVolume volume;
+        const glm::mat4 volumeModel = glm::scale(glm::translate(glm::mat4(1.0f), glm::vec3(-5.0f, 1.5f, -10.0f)), glm::vec3(4.0f, 3.0f, 8.0f));
+        std::memcpy(volume.model, &volumeModel[0][0], sizeof(volume.model));
+        volume.color[0] = 0.4f;
+        volume.color[1] = 0.6f;
+        volume.color[2] = 1.0f;
+        volume.density = 0.6f;
+        volume.blendDistance = 0.5f;
+        scene.fogVolumes = {volume};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 1.8f, 4.0f};
+        scene.camera.target = {0.0f, 1.5f, -12.0f};
+        scene.camera.farPlane = 80.0f;
+        scene.ambient[0] = 0.1f;
+        scene.ambient[1] = 0.12f;
+        scene.ambient[2] = 0.15f;
         scene.ownLighting = true;
     } else if (name == "probes") {
         // Task 11.8a (decision 100): the sky alone cannot reflect the walls of the room; the probe baked in the middle of it can. The camera stands in the

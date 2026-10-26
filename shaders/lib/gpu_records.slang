@@ -58,6 +58,13 @@ struct ProbeGpu {
     uint4 info;                // x: the probe's layer group (slot) in the probe cube array
 };
 
+// Task 11.10 (decision 106): one box of fog (96 bytes, mirrored by FogVolumeGpu in engine/src/render/renderer.cpp), stored after the probes.
+struct FogVolumeGpu {
+    column_major float4x4 worldToBox; // the unit cube [-0.5, 0.5]^3 of the entity's transform (with its size as the scale)
+    float4 sizeBlend;                 // xyz: box size in metres, w: blend distance in metres
+    float4 colorDensity;              // rgb: albedo, a: extinction per metre
+};
+
 struct SceneGpu {
     float4 cameraExposure;     // xyz: camera position in world space, w: exposure (linear multiplier applied to the lit colour)
     float4 ambient;            // xyz: constant ambient radiance (used while iblParams.y is 0)
@@ -106,6 +113,16 @@ struct SceneGpu {
     // Task 11.8a, reflection probes (decision 100): probeInfo.x = number of probes (0 = the lit shader never touches set 2, binding 9)
     uint2 probeInfo;
     ProbeGpu *probes;
+    // Task 11.10, volumetric fog (decision 106). The froxel volume (set 2, binding 12; 160 x 90 x 64 as a 2D array) is a function of the world position
+    // projected with viewProjNoJitter (xy) and the view depth w (exponential slices between fogRange.x and fogRange.y). fogInfo.x = 1: the lit shader and
+    // the sky apply it; fogInfo.y: number of fog volumes; fogInfo.z: lights listed in the clusters (the scatter pass loops over them).
+    float4 fogRange;           // x: near, y: far, z: slices / ln(far / near), w: ln(far / near) / slices
+    float4 fogParams;          // x: global density, y: height, z: height falloff, w: anisotropy g
+    float4 fogColor;           // rgb: albedo of the global fog
+    uint4 fogInfo;
+    column_major float4x4 fogInverse; // viewProjNoJitter inverted (clip -> world)
+    FogVolumeGpu *fogVolumes;
+    uint64_t fogPad;
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)
