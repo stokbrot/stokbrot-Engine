@@ -206,12 +206,13 @@ struct QuadDraw {
 // front of the camera (white near). Velocity (Task 11.1) shows the motion vectors: grey where nothing moves, red and green grow by 1/16 per pixel of
 // motion in x and y (the raw value in the scene target: (0.5 + pixels / 16, 0.5 + pixels / 16, 0.5)). TaaRejection (Task 11.2) shows what TAA did to
 // each pixel: red = how much the history was clipped, blue = history rejected (off screen or reset), green = motion (1 = 8 pixels). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
-// value (no exposure, no post chain, no sky) and keep every other lit view setting.
+// value (no exposure, no post chain, no sky) and keep every other lit view setting. RenderScale (Task 11.3) is a checkerboard of the internal pixels at the
+// output size (it renders at RenderView::renderScale like a normal view).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -377,6 +378,12 @@ struct RenderView {
     bool taa = false;
     float taaCurrentWeight = 0.1f;
     bool resetHistory = false;
+    // Task 11.3 (render.scale, render.sharpness, decision 094): the scene renders at renderScale (0.5 .. 1) of the output size and TAA upscales it
+    // (without TAA, FSR 1 EASU does). RCAS then sharpens the tonemapped picture: sharpness 0 = off, (0, 1] = strength (stops = 2 * (1 - sharpness)),
+    // negative = automatic (0.9 when scaled, off at the full size). The UI stays at full size. Needs the post chain; lit views and the debug views
+    // None, ShadowAtlas and RenderScale only (the others render at the full size). The target is recreated when the internal size changes.
+    float renderScale = 1.0f;
+    float sharpness = -1.0f;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;

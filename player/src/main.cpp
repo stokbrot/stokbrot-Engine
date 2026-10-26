@@ -929,6 +929,8 @@ int main(int argc, char **argv) {
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
         renderView.taaCurrentWeight = static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
+        renderView.renderScale = static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
+        renderView.sharpness = static_cast<float>(std::get<double>(cvars.info("render.sharpness")->value));
         renderView.lodBias = static_cast<float>(std::get<double>(cvars.info("render.lod_bias")->value));
         renderView.lodForce = static_cast<int>(std::get<int64_t>(cvars.info("render.lod_force")->value));
         renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),

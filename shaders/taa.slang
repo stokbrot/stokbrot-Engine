@@ -88,6 +88,12 @@ void csTaa(uint3 id : SV_DispatchThreadID) {
     // the 3x3 of the current frame: neighbourhood statistics (exposed, luminance-weighted YCoCg) and the nearest depth
     float3 mean = 0.0, meanSquare = 0.0;
     float3 centerColor = 0.0;
+    // Task 11.3: with a render scale the current colour is reconstructed: every input pixel of the 3x3 is weighted by how close the scene sample it
+    // holds (its centre moved by the jitter) lies to this output pixel (a Gaussian over input pixels); at the full size it is the pixel itself
+    const bool upscaling = any(pc.inputSize != pc.outputSize);
+    const float2 outputInInput = (float2(id.xy) + 0.5) * pc.inputSize / pc.outputSize;
+    float3 upscaled = 0.0;
+    float upscaledWeight = 0.0;
     float nearest = -1.0;
     int2 nearestPixel = inputPixel;
     for (int y = -1; y <= 1; ++y) {
@@ -96,6 +102,12 @@ void csTaa(uint3 id : SV_DispatchThreadID) {
             const float3 c = current.Load(int3(p, 0)).rgb;
             if (x == 0 && y == 0) {
                 centerColor = c;
+            }
+            if (upscaling) {
+                const float2 offset = float2(inputPixel + int2(x, y)) + 0.5 - pc.jitter - outputInInput;
+                const float w = exp(-1.5 * dot(offset, offset));
+                upscaled += c * w;
+                upscaledWeight += w;
             }
             const float3 exposed = c * exposure;
             const float3 ycocg = toYCoCg(exposed / (1.0 + luminance(exposed)));
@@ -107,6 +119,9 @@ void csTaa(uint3 id : SV_DispatchThreadID) {
                 nearestPixel = p;
             }
         }
+    }
+    if (upscaling) {
+        centerColor = upscaled / max(upscaledWeight, 1e-6);
     }
     mean /= 9.0;
     const float3 sigma = sqrt(max(meanSquare / 9.0 - mean * mean, 0.0));

@@ -22,6 +22,7 @@ Versions are the ones installed by vcpkg for the baseline pinned in `vcpkg.json`
 | [Dear ImGui](https://github.com/ocornut/imgui) | 1.92.9 | MIT | engine (public link: windows are built with `ImGui::` calls), UI overlay in `renderer.cpp` | yes (static) |
 | [EnTT](https://github.com/skypjack/entt) | 4.0.0 | MIT | engine (public: `entt::registry` in `stok/scene/world.hpp`) | no (header-only) |
 | [GLM](https://github.com/g-truc/glm) | 1.0.3 | Happy Bunny License or MIT | engine (public: `glm::mat4` in `stok/render/camera.hpp`), also `samples/hello_triangle` | no (header-only) |
+| [FidelityFX FSR 1](https://github.com/GPUOpen-Effects/FidelityFX-FSR) | 1.0.2 (port) | MIT, Copyright (c) 2021 Advanced Micro Devices, Inc. | engine (private): EASU upscaling and RCAS sharpening ported to Slang in `shaders/fsr.slang` (license text at the top of the file) | yes (compiled shader) |
 
 ## Test content (downloaded on demand, never committed or redistributed)
 

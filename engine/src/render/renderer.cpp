@@ -11,6 +11,7 @@
 #include "render/hiz.hpp"
 #include "render/motion_vectors.hpp"
 #include "render/taa.hpp"
+#include "render/fsr.hpp"
 #include "render/meshlets.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
@@ -97,7 +98,11 @@ constexpr uint32_t MATERIAL_FLAG_DOUBLE_SIDED = 1u << 2;
 // Task 5.10: the views that keep the unlit mesh shader; every other one runs the lit shader (and the shadow passes)
 static bool unlitDebugView(DebugView view) { return view == DebugView::Normals || view == DebugView::BaseColor || view == DebugView::Wireframe || view == DebugView::EntityId; }
 // The views of the lit shader that show a raw value: no exposure, no post chain, no sky behind
-static bool rawDebugView(DebugView view) { return view != DebugView::None && view != DebugView::ShadowAtlas && !unlitDebugView(view); }
+static bool rawDebugView(DebugView view) { return view != DebugView::None && view != DebugView::ShadowAtlas && view != DebugView::RenderScale && !unlitDebugView(view); }
+// Task 11.3: the internal size for an output size and a render scale (1 = the output size)
+static uint32_t scaledSize(uint32_t output, float scale) {
+    return scale >= 0.999f ? output : std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(output) * scale)));
+}
 // Bits 4..7 of the push constant viewFlags: the mode of the lit shader's debug view (pbr.slang DEBUG_*)
 static uint32_t litDebugMode(DebugView view) {
     switch (view) {
@@ -415,7 +420,7 @@ struct Renderer::Impl {
     int64_t atlasDropped = 0;                      // lights that asked and did not fit
     int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
-    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 39)
+    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 42)
     // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
     // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
     Environment environment;
@@ -449,6 +454,19 @@ struct Renderer::Impl {
     int64_t taaFrames = 0;
     int64_t taaResets = 0;
     bool createTaaTargets(std::string *error);
+    // Task 11.3 (decision 094): the scene renders at sceneWidth x sceneHeight (scaleApplied of the target); the target, the post chain, the TAA histories
+    // and the UI stay at width x height. FSR 1 (EASU without TAA, RCAS after the tonemap) owns its images, created when a frame needs them.
+    Fsr fsr;
+    RgState upscaledState, ldrState;
+    uint32_t sceneWidth = 0, sceneHeight = 0;
+    float scaleApplied = 1.0f;
+    uint32_t jitterPhases = 16;
+    bool upscaleThisFrame = false;
+    bool rcasThisFrame = false;
+    int64_t easuFrames = 0;
+    int64_t rcasFrames = 0;
+    int64_t scaleChanges = 0;
+    void applyScale(const RenderView &view); // picks the internal size for this view and recreates the target when it changed
     struct IndirectBucket {
         VkBuffer indexBuffer = VK_NULL_HANDLE;
         bool doubleSided = false;
@@ -783,9 +801,11 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     imageDesc.height = newHeight;
     imageDesc.format = TARGET_FORMAT;
     imageDesc.usage = GpuImageUsage::TransferDst | GpuImageUsage::TransferSrc | GpuImageUsage::ColorTarget; // the tonemap pass draws it (the blit without vfs)
-    if (uiTarget()) {
-        imageDesc.mutableFormat = true; // the UI is drawn on top through a UNORM view of the sRGB image
+    if (uiTarget() || vfs != nullptr) {
+        imageDesc.mutableFormat = true; // the UI and RCAS (Task 11.3) draw on it through a UNORM view of the sRGB image
     }
+    const uint32_t sceneW = scaledSize(newWidth, scaleApplied);
+    const uint32_t sceneH = scaledSize(newHeight, scaleApplied);
     imageDesc.tag = GpuMemoryTag::RenderTarget;
     imageDesc.name = "renderer.target";
     GpuImageHandle newTarget = device->createImage(imageDesc, error);
@@ -806,8 +826,8 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     }
 
     GpuImageDesc depthDesc;
-    depthDesc.width = newWidth;
-    depthDesc.height = newHeight;
+    depthDesc.width = sceneW;
+    depthDesc.height = sceneH;
     depthDesc.format = GpuFormat::Depth32Float;
     depthDesc.usage = GpuImageUsage::DepthTarget | GpuImageUsage::Sampled; // the depth pyramid reads it
     depthDesc.tag = GpuMemoryTag::RenderTarget;
@@ -820,8 +840,8 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     }
 
     GpuImageDesc hdrDesc;
-    hdrDesc.width = newWidth;
-    hdrDesc.height = newHeight;
+    hdrDesc.width = sceneW;
+    hdrDesc.height = sceneH;
     hdrDesc.format = GpuFormat::Rgba16Float;
     hdrDesc.usage = GpuImageUsage::ColorTarget | GpuImageUsage::TransferSrc | GpuImageUsage::Sampled | // the post chain reads it,
                     GpuImageUsage::Storage;                                                            // compute debug views write it (Task 11.1)
@@ -879,7 +899,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     if (!makeView(newDepthImage, DEPTH_VK_FORMAT, VK_IMAGE_ASPECT_DEPTH_BIT, "renderer.depth.view", &newDepthView) ||
         !makeView(newImage, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.view", &newTargetView) ||
         !makeView(newHdrImage, HDR_VK_FORMAT, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.hdr.view", &newHdrView) ||
-        (uiTarget() && !makeView(newImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.ui_view", &newUiView))) {
+        ((uiTarget() || vfs != nullptr) && !makeView(newImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, "renderer.target.ui_view", &newUiView))) {
         for (const VkImageView created : {newDepthView, newHdrView, newTargetView, newUiView}) {
             if (created != VK_NULL_HANDLE) {
                 vkDestroyImageView(gpu.device.device, created, nullptr);
@@ -909,6 +929,10 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     targetView = newTargetView;
     width = newWidth;
     height = newHeight;
+    sceneWidth = sceneW;
+    sceneHeight = sceneH;
+    fsr.releaseImages(); // Task 11.3: they follow the sizes and point at the old scene target
+    upscaledState = ldrState = {};
     captureRecorded = false; // the new readback buffer is empty
     depthState = hdrState = targetState = readbackState = hdrReadbackState = {}; // new images: undefined layout, nothing to wait for
     if (post.created()) { // the chain's images follow the size and its sets point at the new scene target
@@ -918,14 +942,14 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         }
     }
     if (hiz.created()) { // the pyramid follows the depth buffer
-        if (!hiz.resize(newWidth, newHeight, newDepthView, error)) {
+        if (!hiz.resize(sceneW, sceneH, newDepthView, error)) {
             return false;
         }
         culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
     }
     if (motion.created()) { // Task 11.1: the velocity image follows the target
         velocityState = {};
-        if (!motion.resize(newWidth, newHeight, newDepthView, newHdrView, error)) {
+        if (!motion.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
             return false;
         }
     }
@@ -934,7 +958,7 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
 
 // Task 11.2: the TAA histories at the target size, read by the post chain as its inputs 1 and 2. A new history starts empty.
 bool Renderer::Impl::createTaaTargets(std::string *error) {
-    if (!taa.resize(width, height, width, height, hdrView, motion.view(), depthView, post.exposureView(), hdrView, error)) {
+    if (!taa.resize(width, height, sceneWidth, sceneHeight, hdrView, motion.view(), depthView, post.exposureView(), hdrView, error)) {
         return false;
     }
     post.setInput(1, taa.historyView(0));
@@ -1620,14 +1644,17 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         return false;
     }
     meshlets.create(*device);
-    if (!hiz.create(*device, *vfs, error) || !hiz.resize(width, height, depthView, error)) {
+    if (!hiz.create(*device, *vfs, error) || !hiz.resize(sceneWidth, sceneHeight, depthView, error)) {
         return false;
     }
     culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
-    if (!motion.create(*device, *vfs, error) || !motion.resize(width, height, depthView, hdrView, error)) {
+    if (!motion.create(*device, *vfs, error) || !motion.resize(sceneWidth, sceneHeight, depthView, hdrView, error)) {
         return false;
     }
     if (!taa.create(*device, *vfs, error) || !createTaaTargets(error)) {
+        return false;
+    }
+    if (!fsr.create(*device, *vfs, error)) { // Task 11.3
         return false;
     }
     const VkDescriptorSetLayoutBinding bindings[8] = {
@@ -1726,6 +1753,7 @@ void Renderer::Impl::destroyPipelines() {
     meshlets.destroy();
     hiz.destroy();
     taa.destroy();
+    fsr.destroy();
     motion.destroy();
     culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
@@ -1862,6 +1890,29 @@ void Renderer::Impl::savePipelineCache() {
         return;
     }
     STOK_LOG_INFO(Render, "pipeline cache saved: {} bytes", data.size());
+}
+
+void Renderer::Impl::applyScale(const RenderView &view) {
+    // Only the pictures that go through the post chain can be upscaled; the raw and unlit debug views (entity ids, velocity ...) keep the full size
+    float wanted = 1.0f;
+    const DebugView debugView = view.debugView;
+    if (post.created() && fsr.created() && (debugView == DebugView::None || debugView == DebugView::ShadowAtlas || debugView == DebugView::RenderScale)) {
+        wanted = std::clamp(view.renderScale, 0.5f, 1.0f);
+        if (wanted >= 0.999f) {
+            wanted = 1.0f;
+        }
+    }
+    scaleApplied = wanted;
+    if (scaledSize(width, wanted) == sceneWidth && scaledSize(height, wanted) == sceneHeight) {
+        return;
+    }
+    STOK_PROFILE_ZONE("resize scene");
+    STOK_LOG_INFO(Render, "render scale {:.2f}: scene {}x{} -> {}x{} (output {}x{})", wanted, sceneWidth, sceneHeight, scaledSize(width, wanted),
+                  scaledSize(height, wanted), width, height);
+    retireTarget();
+    std::string error;
+    STOK_VERIFY(createTarget(width, height, &error), "cannot resize the scene target: {}", error);
+    ++scaleChanges;
 }
 
 void Renderer::Impl::retireTarget() {
@@ -2303,6 +2354,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         }
     }
 
+    impl_->applyScale(view); // Task 11.3
     impl_->prepareDraws(view);
 
     // Task 5.8: the post chain runs for a lit view that asks for it; otherwise the tonemap pass (or the blit) only clamps and encodes
@@ -2486,14 +2538,58 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(taaViewPass, velocityRes, RgAccess::SampledRead);
         graph.use(taaViewPass, hdrRes, RgAccess::StorageWrite);
     }
-    // what the post chain, the tonemapper and the HDR capture read: the resolved history with TAA (its debug view shows the scene target)
-    const RgResource resolvedRes = (taaRuns && !taaView) ? historyRes[parity] : hdrRes;
-    const uint32_t postInput = (taaRuns && !taaView) ? 1 + parity : 0;
+    // Task 11.3: a scene smaller than the output is upscaled by EASU when TAA does not do it (the render_scale view draws its checkerboard in the same
+    // picture); RCAS sharpens the tonemapped picture (drawn into an LDR image first)
+    const bool checkerView = hasPost && view.debugView == DebugView::RenderScale;
+    const bool scaledScene = impl_->sceneWidth != impl_->width || impl_->sceneHeight != impl_->height;
+    const bool upscaleRuns = hasPost && !taaRuns && (scaledScene || checkerView);
+    float sharpness = view.sharpness;
+    if (sharpness < 0.0f) {
+        sharpness = scaledScene ? 0.9f : 0.0f; // automatic: sharpen what was upscaled
+    }
+    sharpness = std::min(sharpness, 1.0f);
+    const bool rcasRuns = hasPost && impl_->fsr.created() && sharpness > 0.0f && (view.debugView == DebugView::None || view.debugView == DebugView::ShadowAtlas);
+    impl_->upscaleThisFrame = upscaleRuns;
+    impl_->rcasThisFrame = rcasRuns;
+    RgResource upscaledRes = RG_NO_RESOURCE;
+    RgResource ldrRes = RG_NO_RESOURCE;
+    const Fsr::Push fsrPush = Fsr::makePush(impl_->width, impl_->height, impl_->sceneWidth, impl_->sceneHeight, 2.0f * (1.0f - sharpness));
+    if (upscaleRuns) {
+        std::string fsrError;
+        const VkImageView before = impl_->fsr.upscaledView();
+        STOK_VERIFY(impl_->fsr.ensureUpscaled(impl_->width, impl_->height, impl_->hdrView, &fsrError), "cannot create the upscaled picture: {}", fsrError);
+        if (impl_->fsr.upscaledView() != before) { // new image: the post chain's input 3 points at it, and its layout starts undefined
+            impl_->post.setInput(3, impl_->fsr.upscaledView());
+            impl_->upscaledState = {};
+        }
+        upscaledRes = graph.importImage("fsr_upscaled", impl_->upscaledState);
+        resources.set(upscaledRes, impl_->fsr.upscaledImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    if (rcasRuns) {
+        std::string fsrError;
+        const VkImageView before = impl_->fsr.ldrSrgbView();
+        STOK_VERIFY(impl_->fsr.ensureLdr(impl_->width, impl_->height, &fsrError), "cannot create the LDR picture: {}", fsrError);
+        if (impl_->fsr.ldrSrgbView() != before) {
+            impl_->ldrState = {};
+        }
+        ldrRes = graph.importImage("fsr_ldr", impl_->ldrState);
+        resources.set(ldrRes, impl_->fsr.ldrImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    const RgPass easuPass = upscaleRuns ? graph.addPass(checkerView ? "render_scale" : "easu", true) : 0;
+    if (upscaleRuns) {
+        graph.use(easuPass, hdrRes, RgAccess::SampledRead);
+        graph.use(easuPass, upscaledRes, RgAccess::StorageWrite, true); // every pixel is written
+    }
+    // what the post chain, the tonemapper and the HDR capture read: the resolved history with TAA (its debug view shows the scene target), the
+    // upscaled picture, or the scene target
+    const RgResource resolvedRes = (taaRuns && !taaView) ? historyRes[parity] : (upscaleRuns ? upscaledRes : hdrRes);
+    const uint32_t postInput = (taaRuns && !taaView) ? 1 + parity : (upscaleRuns ? 3u : 0u);
     // Without the post chain (no vfs, so no shaders) the scene target is blitted; with it, `post` (compute) and `tonemap` (a full-screen draw) replace the blit
     const RgPass blitPass = hasPost ? 0 : graph.addPass("blit", true);
     const RgPass hdrCapturePass = (hasPost && capturing) ? graph.addPass("hdr_capture", true) : 0;
     const RgPass postPass = (hasPost && postCompute) ? graph.addPass("post", true) : 0;
     const RgPass tonemapPass = hasPost ? graph.addPass("tonemap", true) : 0;
+    const RgPass rcasPass = rcasRuns ? graph.addPass("rcas", true) : 0;
     if (!hasPost) {
         graph.use(blitPass, hdrRes, RgAccess::TransferSrc);
         if (capturing) {
@@ -2518,7 +2614,11 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(tonemapPass, resolvedRes, RgAccess::SampledRead);
         graph.use(tonemapPass, bloomRes, RgAccess::SampledRead);    // bound, but only sampled when the chain made it (a never-written
         graph.use(tonemapPass, exposureRes, RgAccess::SampledRead); // image is just moved to the read layout)
-        graph.use(tonemapPass, targetRes, RgAccess::ColorTarget, true);
+        graph.use(tonemapPass, rcasRuns ? ldrRes : targetRes, RgAccess::ColorTarget, true);
+        if (rcasRuns) {
+            graph.use(rcasPass, ldrRes, RgAccess::SampledRead);
+            graph.use(rcasPass, targetRes, RgAccess::ColorTarget, true);
+        }
     }
     const RgPass layerPass = hasLayer ? graph.addPass("ui_rml", true) : 0;
     if (hasLayer) {
@@ -2762,12 +2862,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE; // the lit pass tests against it
         depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+        rendering.renderArea = {{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
         rendering.layerCount = 1;
         rendering.pDepthAttachment = &depthAttachment;
         vkCmdBeginRendering(commands, &rendering);
-        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-        const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+        const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
         const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
         VkPipeline bound = VK_NULL_HANDLE;
@@ -2820,7 +2920,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             std::memcpy(color.clearValue.color.float32, view.clearColor, sizeof(color.clearValue.color.float32));
             VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-            rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+            rendering.renderArea = {{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
             rendering.layerCount = 1;
             rendering.colorAttachmentCount = 1;
             rendering.pColorAttachments = &color;
@@ -2834,8 +2934,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             vkCmdBeginRendering(commands, &rendering);
             if (skyVisible) {
                 STOK_PROFILE_ZONE("sky");
-                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
                 const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->skyPipeline);
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
@@ -2858,8 +2958,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 STOK_PROFILE_ZONE("test triangle");
                 STOK_ASSERT(impl_->trianglePipeline != VK_NULL_HANDLE, "drawTestTriangle needs RendererConfig::vfs");
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->trianglePipeline);
-                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
                 vkCmdSetViewport(commands, 0, 1, &viewport);
                 vkCmdSetScissor(commands, 0, 1, &scissor);
                 vkCmdDraw(commands, 3, 1, 0, 0);
@@ -2867,8 +2967,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             }
             if (!impl_->prepared.empty() || !impl_->buckets.empty()) {
                 STOK_PROFILE_ZONE("draw meshes");
-                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
                 const Impl::FrameData &frameData = impl_->frameData[gpu.currentSlot];
                 const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
@@ -2925,8 +3025,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 STOK_PROFILE_ZONE("draw quads");
                 STOK_ASSERT(impl_->quadPipeline != VK_NULL_HANDLE, "drawing quads needs RendererConfig::vfs");
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadPipeline);
-                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
                 vkCmdSetViewport(commands, 0, 1, &viewport);
                 vkCmdSetScissor(commands, 0, 1, &scissor);
                 for (const QuadDraw &draw : view.quads) {
@@ -2951,8 +3051,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 STOK_PROFILE_ZONE("draw debug lines");
                 STOK_ASSERT(impl_->debugLinePipelines[0] != VK_NULL_HANDLE, "drawing debug lines needs RendererConfig::vfs");
                 const uint64_t address = impl_->uploadDebugLines(view);
-                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
-                const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+                const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
+                const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
                 const uint32_t counts[2] = {static_cast<uint32_t>(view.debugLines.size() / 2 * 2), static_cast<uint32_t>(view.debugLinesOverlay.size() / 2 * 2)};
                 uint32_t first = 0;
                 for (int mode = 0; mode < 2; ++mode) {
@@ -2976,9 +3076,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             }
             if (showAtlas) {
                 STOK_PROFILE_ZONE("atlas inset");
-                const float side = static_cast<float>(std::max<uint32_t>(std::min(impl_->width, impl_->height) / 2, 1));
-                const VkViewport viewport{0.0f, static_cast<float>(impl_->height) - side, side, side, 0.0f, 1.0f};
-                const VkRect2D scissor{{0, static_cast<int32_t>(impl_->height - static_cast<uint32_t>(side))}, {static_cast<uint32_t>(side), static_cast<uint32_t>(side)}};
+                const float side = static_cast<float>(std::max<uint32_t>(std::min(impl_->sceneWidth, impl_->sceneHeight) / 2, 1));
+                const VkViewport viewport{0.0f, static_cast<float>(impl_->sceneHeight) - side, side, side, 0.0f, 1.0f};
+                const VkRect2D scissor{{0, static_cast<int32_t>(impl_->sceneHeight - static_cast<uint32_t>(side))}, {static_cast<uint32_t>(side), static_cast<uint32_t>(side)}};
                 const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)], impl_->shadowSet};
                 vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->atlasViewPipeline);
                 vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 3, sets, 0, nullptr);
@@ -3023,16 +3123,16 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+        rendering.renderArea = {{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
         rendering.layerCount = 1;
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         rendering.pDepthAttachment = &depthAttachment;
         vkCmdBeginRendering(commands, &rendering);
-        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->sceneWidth), static_cast<float>(impl_->sceneHeight), 0.0f, 1.0f};
         VkViewport viewModelViewport = viewport;
         viewModelViewport.minDepth = 1.0f - impl_->viewModelDepthRange;
-        const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+        const VkRect2D scissor{{0, 0}, {impl_->sceneWidth, impl_->sceneHeight}};
         const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
         VkBuffer boundIndex = VK_NULL_HANDLE;
@@ -3074,10 +3174,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         Taa::Push push{};
         push.outputSize[0] = static_cast<float>(impl_->taa.outputWidth());
         push.outputSize[1] = static_cast<float>(impl_->taa.outputHeight());
-        push.inputSize[0] = static_cast<float>(impl_->width);
-        push.inputSize[1] = static_cast<float>(impl_->height);
-        push.jitter[0] = impl_->jitterNdc[0] * 0.5f * static_cast<float>(impl_->width);
-        push.jitter[1] = impl_->jitterNdc[1] * 0.5f * static_cast<float>(impl_->height);
+        push.inputSize[0] = static_cast<float>(impl_->sceneWidth);
+        push.inputSize[1] = static_cast<float>(impl_->sceneHeight);
+        push.jitter[0] = impl_->jitterNdc[0] * 0.5f * static_cast<float>(impl_->sceneWidth);
+        push.jitter[1] = impl_->jitterNdc[1] * 0.5f * static_cast<float>(impl_->sceneHeight);
         push.currentWeight = std::clamp(view.taaCurrentWeight, 0.01f, 1.0f);
         push.exposure = impl_->postThisFrame ? postParams.exposure : 1.0f;
         push.autoExposure = impl_->postThisFrame && postParams.autoExposure && impl_->post.exposureWritten() ? 1u : 0u;
@@ -3134,8 +3234,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         VkBufferImageCopy hdrRegion{};
         hdrRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         hdrRegion.imageExtent = {impl_->width, impl_->height, 1};
-        vkCmdCopyImageToBuffer(commands, (taaRuns && !taaView) ? impl_->taa.history(parity) : impl_->hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                               impl_->hdrReadbackBuffer, 1, &hdrRegion);
+        vkCmdCopyImageToBuffer(commands, (taaRuns && !taaView) ? impl_->taa.history(parity) : (upscaleRuns ? impl_->fsr.upscaledImage() : impl_->hdrImage),
+                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->hdrReadbackBuffer, 1, &hdrRegion);
         device.endPass();
     };
 
@@ -3152,9 +3252,32 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.beginPass("tonemap");
         STOK_PROFILE_ZONE("tonemap pass");
         emit();
-        impl_->post.recordTonemap(commands, impl_->targetView, postParams, postInput);
+        impl_->post.recordTonemap(commands, rcasRuns ? impl_->fsr.ldrSrgbView() : impl_->targetView, postParams, postInput);
         device.endPass();
         ++impl_->postFrames;
+    };
+
+    // Task 11.3: EASU (or the render_scale checkerboard) fills the upscaled picture the post chain reads; RCAS sharpens the tonemapped picture
+    const auto recordEasu = [&] {
+        device.beginPass(checkerView ? "render_scale" : "easu");
+        STOK_PROFILE_ZONE("fsr upscale pass");
+        emit();
+        if (checkerView) {
+            impl_->fsr.recordChecker(commands, fsrPush);
+        } else {
+            impl_->fsr.recordEasu(commands, fsrPush);
+            ++impl_->easuFrames;
+        }
+        device.endPass();
+    };
+
+    const auto recordRcas = [&] {
+        device.beginPass("rcas");
+        STOK_PROFILE_ZONE("fsr rcas pass");
+        emit();
+        impl_->fsr.recordRcas(commands, impl_->uiView, fsrPush);
+        device.endPass();
+        ++impl_->rcasFrames;
     };
 
     const auto recordUiLayerPass = [&] {
@@ -3252,6 +3375,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordTaa();
         } else if (taaView && id == taaViewPass) {
             recordTaaView();
+        } else if (upscaleRuns && id == easuPass) {
+            recordEasu();
         } else if (!hasPost && id == blitPass) {
             recordBlit();
         } else if (hasPost && capturing && id == hdrCapturePass) {
@@ -3260,6 +3385,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPost();
         } else if (hasPost && id == tonemapPass) {
             recordTonemap();
+        } else if (rcasRuns && id == rcasPass) {
+            recordRcas();
         } else if (hasLayer && id == layerPass) {
             recordUiLayerPass();
         } else if (hasUi && id == uiPass) {
@@ -3283,6 +3410,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     }
     impl_->hdrState = plan.finalStates[hdrRes];
     impl_->targetState = plan.finalStates[targetRes];
+    if (upscaleRuns) {
+        impl_->upscaledState = plan.finalStates[upscaledRes];
+    }
+    if (rcasRuns) {
+        impl_->ldrState = plan.finalStates[ldrRes];
+    }
     if (motionRuns) {
         impl_->velocityState = plan.finalStates[velocityRes];
     }
@@ -3571,9 +3704,14 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     jitterThisFrame = (view.jitter || taaWanted) && !unlitDebugView(view.debugView);
     jitterNdc[0] = jitterNdc[1] = 0.0f;
     if (jitterThisFrame) {
-        jitterIndex = static_cast<uint32_t>(frames % JITTER_PHASES) + 1;
-        jitterNdc[0] = (halton(jitterIndex, 2) - 0.5f) * 2.0f / static_cast<float>(width);
-        jitterNdc[1] = (halton(jitterIndex, 3) - 0.5f) * 2.0f / static_cast<float>(height);
+        // a smaller scene needs more phases to cover each output pixel (the upscaling reconstructs from the jittered samples): 16 / scale^2, 16 .. 64
+        const float ratio = static_cast<float>(sceneWidth) / static_cast<float>(width);
+        jitterPhases = (sceneWidth == width && sceneHeight == height)
+                           ? JITTER_PHASES
+                           : std::clamp(static_cast<uint32_t>(std::ceil(static_cast<float>(JITTER_PHASES) / (ratio * ratio))), JITTER_PHASES, 4 * JITTER_PHASES);
+        jitterIndex = static_cast<uint32_t>(frames % jitterPhases) + 1;
+        jitterNdc[0] = (halton(jitterIndex, 2) - 0.5f) * 2.0f / static_cast<float>(sceneWidth);
+        jitterNdc[1] = (halton(jitterIndex, 3) - 0.5f) * 2.0f / static_cast<float>(sceneHeight);
     }
     {
         glm::mat4 jittered = glm::make_mat4(view.list.camera.viewProjection);
@@ -3928,7 +4066,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     // Task 10.5: the level of detail of a colour draw. Screen-space error of a level = its object-space error, scaled by the model, over the distance
     // to the nearest point of the draw's bounding sphere, times the pixels of one unit at distance 1.
     const float *viewProjectionData = view.list.camera.viewProjection;
-    const float pixelsAtOne = 0.5f * static_cast<float>(height) *
+    const float pixelsAtOne = 0.5f * static_cast<float>(sceneHeight) *
                               std::sqrt(viewProjectionData[1] * viewProjectionData[1] + viewProjectionData[5] * viewProjectionData[5] +
                                         viewProjectionData[9] * viewProjectionData[9]);
     const float lodBudget = std::exp2(view.lodBias);
@@ -4679,6 +4817,15 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.taa.frames", impl_->taaFrames);
     stats.setCounter("render.taa.resets", impl_->taaResets);
     stats.setCounter("render.taa.bytes", static_cast<int64_t>(impl_->taa.bytes()));
+    stats.setCounter("render.scale.permille", impl_->width == 0 ? 1000 : std::llround(1000.0 * impl_->sceneWidth / impl_->width)); // Task 11.3
+    stats.setCounter("render.scale.internalWidth", impl_->sceneWidth);
+    stats.setCounter("render.scale.internalHeight", impl_->sceneHeight);
+    stats.setCounter("render.scale.changes", impl_->scaleChanges);
+    stats.setCounter("render.fsr.easu", impl_->upscaleThisFrame ? 1 : 0);
+    stats.setCounter("render.fsr.rcas", impl_->rcasThisFrame ? 1 : 0);
+    stats.setCounter("render.fsr.easuFrames", impl_->easuFrames);
+    stats.setCounter("render.fsr.rcasFrames", impl_->rcasFrames);
+    stats.setCounter("render.fsr.bytes", static_cast<int64_t>(impl_->fsr.bytes()));
     stats.setCounter("render.jitter.index", impl_->jitterThisFrame ? static_cast<int64_t>(impl_->jitterIndex) : 0);
     stats.setCounter("render.culled", impl_->drawsCulled);
     stats.setCounter("render.instances.total", impl_->instancesTotal);
@@ -4724,7 +4871,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection"};
+                                        "velocity", "taa_rejection", "render_scale"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -4987,6 +5134,8 @@ void registerRenderCVars(CVarRegistry &registry) {
             return (v >= low && v <= high) ? std::string() : std::format("{} must be between {} and {}, got {}", name, low, high, v);
         });
     };
+    ranged("render.scale", 1.0, 0.5, 1.0, "Render scale: the scene renders at this share of the output size and TAA (or FSR 1 EASU without TAA) upscales it; the UI stays at full size (Task 11.3, decision 094; read when the player starts)");
+    ranged("render.sharpness", -1.0, -1.0, 1.0, "FSR 1 RCAS sharpening after the tonemap: -1 = automatic (0.9 when render.scale < 1, else off), 0 = off, up to 1 = strongest (Task 11.3; read when the player starts)");
     registry.add<bool>("render.shadow", true, "Cascaded shadow maps for the first directional light that casts shadows (Task 5.5; read when the player starts)");
     registry.add<int64_t>("render.shadow.size", 2048, "Texels per side of one shadow cascade, 256..8192 (Task 5.5; read when the renderer is created)",
                           CVAR_NONE, [](const CVarValue &value) -> std::string {

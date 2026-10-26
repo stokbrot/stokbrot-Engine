@@ -20,8 +20,8 @@ class Post {
     static constexpr uint32_t MAX_BLOOM_LEVELS = 5;
     static constexpr uint32_t HISTOGRAM_BINS = 256;
     // Task 11.2: the chain can read one of several pictures of the output size: input 0 is the scene target (set by resize), inputs 1 and 2 the
-    // TAA histories (setInput). Each input has its own descriptor sets, so switching between frames in flight is safe.
-    static constexpr uint32_t MAX_INPUTS = 3;
+    // TAA histories and input 3 the FSR upscaled picture (Task 11.3), all set with setInput. Each input has its own descriptor sets, so switching between frames in flight is safe.
+    static constexpr uint32_t MAX_INPUTS = 4;
 
     // What one frame of the chain does (settings already resolved by the renderer)
     struct Params {

@@ -76,5 +76,18 @@ with tempfile.TemporaryDirectory() as tmp_name:
                  "render.debug_view": "taa_rejection"},
                 lambda c: c.get("render.taa.active") == 1, "TAA rejection view")
 
+    # Task 11.3: render scale 0.67 (the scene renders at 215x121 and is upscaled): TAA does the upscaling, EASU does it without TAA, and the
+    # render_scale view shows a checker of the internal pixels
+    golden_case(tmp, "taa_scale067_320x180", 32,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "taa", "render.taa": "true", "render.scale": "0.67"},
+                lambda c: c.get("render.taa.active") == 1 and c.get("render.scale.internalWidth") == 214 and c.get("render.fsr.rcas") == 1,
+                "TAA upscales from 0.67")
+    golden_case(tmp, "easu_scale067_320x180", 4,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "taa", "render.taa": "false", "render.scale": "0.67"},
+                lambda c: c.get("render.fsr.easu") == 1 and c.get("render.fsr.rcas") == 1, "EASU upscales from 0.67")
+    golden_case(tmp, "render_scale_view_320x180", 2,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "taa", "render.scale": "0.67", "render.debug_view": "render_scale"},
+                lambda c: c.get("render.scale.internalWidth") == 214, "render_scale checker view")
+
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

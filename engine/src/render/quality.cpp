@@ -23,6 +23,7 @@ constexpr std::array QUALITY_TABLE = {
     QualityPresetRow{"render.max_anisotropy", {"4", "8", "16", "16"}},
     QualityPresetRow{"render.bloom.strength", {"0", "0.04", "0.04", "0.04"}},
     QualityPresetRow{"render.taa", {"false", "true", "true", "true"}}, // Task 11.2: +0.28 ms on `level` at 1080p (with the motion vectors)
+    QualityPresetRow{"render.scale", {"0.67", "0.77", "1", "1"}}, // Task 11.3: the scene renders smaller on low and medium, TAA/FSR 1 upscale
 };
 
 constexpr const char *LEVEL_NAMES[] = {"low", "medium", "high", "ultra"};

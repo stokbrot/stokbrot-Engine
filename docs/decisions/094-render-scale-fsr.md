@@ -1,0 +1,5 @@
+# 094 Render scale: TAA upscales, FSR 1 EASU only without TAA, RCAS after the tonemap
+
+- `render.scale` (0.5-1, presets low 0.67 / medium 0.77 / high and ultra 1) renders hdr, depth, Hi-Z, velocity and the scene passes at the internal size; the target, post chain, TAA histories and UI stay at the output size. A change of the effective scale recreates the target (`applyScale`); raw debug views and the no-post path force scale 1.
+- With TAA the resolve pass reconstructs the output pixel from the 3x3 jittered input pixels (Gaussian weight by distance of the jittered sample), and the jitter has 16 / scale^2 phases (16..64). Without TAA a compute pass runs FSR 1 EASU (shaders/fsr.slang, ported with the MIT license) into an RGBA16F picture that the post chain reads as input 3.
+- RCAS (`render.sharpness`: -1 automatic = 0.9 when scaled, 0 = off) runs after the tonemap: the tonemap draws an sRGB LDR image, RCAS draws it sharpened into the target through a UNORM view. Cost: easu/rcas passes, the Fsr images are created lazily.
