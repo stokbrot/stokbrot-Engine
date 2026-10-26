@@ -1,0 +1,119 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "tools/make_showcase_project.py"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "name": "cylinder"
+  }
+ ],
+ "meshes": [
+  {
+   "name": "cylinder",
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "iron",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.06,
+     0.06,
+     0.07,
+     1.0
+    ],
+    "metallicFactor": 0.9,
+    "roughnessFactor": 0.5
+   }
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "cylinder_1_1.bin",
+   "byteLength": 5824
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 1608,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 1608,
+   "byteLength": 1608,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 3216,
+   "byteLength": 1072,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 4288,
+   "byteLength": 1536,
+   "target": 34963
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 134,
+   "type": "VEC3",
+   "min": [
+    -0.5,
+    -0.5,
+    -0.5
+   ],
+   "max": [
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 134,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 134,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5125,
+   "count": 384,
+   "type": "SCALAR"
+  }
+ ]
+}

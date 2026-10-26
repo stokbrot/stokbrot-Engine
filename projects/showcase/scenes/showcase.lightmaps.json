@@ -1,0 +1,18 @@
+{
+  "atlases": [
+    {
+      "guid": "04e8f15ce8ca17a82273859cd8e7fc93",
+      "height": 128,
+      "index": 0,
+      "source": "assets/lightmaps/showcase/atlas_0.hdr",
+      "width": 256
+    }
+  ],
+  "bounces": 3,
+  "encoding": "V = E / pi, linear, BC6H (cooked from an RGBE .hdr); lit = albedo * V",
+  "format": "stok.lightmaps",
+  "samples": 256,
+  "scene": "scenes/showcase.scene",
+  "seed": 1337,
+  "version": 1
+}

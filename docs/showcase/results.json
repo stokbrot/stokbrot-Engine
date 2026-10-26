@@ -1,0 +1,184 @@
+{
+  "taa_off": {
+    "gpuMs": 2.448,
+    "validationErrors": 0,
+    "cvars": {
+      "render.taa": "false"
+    },
+    "view": "taa"
+  },
+  "taa_on": {
+    "gpuMs": 2.449,
+    "validationErrors": 0,
+    "cvars": {
+      "render.taa": "true"
+    },
+    "view": "taa"
+  },
+  "fsr_off": {
+    "gpuMs": 2.358,
+    "validationErrors": 0,
+    "cvars": {
+      "render.scale": "1"
+    },
+    "view": "hero"
+  },
+  "fsr_on": {
+    "gpuMs": 2.025,
+    "validationErrors": 0,
+    "cvars": {
+      "render.scale": "0.67"
+    },
+    "view": "hero"
+  },
+  "gtao_off": {
+    "gpuMs": 2.309,
+    "validationErrors": 0,
+    "cvars": {
+      "render.gtao": "false"
+    },
+    "view": "gtao"
+  },
+  "gtao_on": {
+    "gpuMs": 2.48,
+    "validationErrors": 0,
+    "cvars": {
+      "render.gtao": "true",
+      "render.gtao.intensity": "3",
+      "render.gtao.radius": "1.5"
+    },
+    "view": "gtao"
+  },
+  "ssr_off": {
+    "gpuMs": 2.379,
+    "validationErrors": 0,
+    "cvars": {
+      "render.ssr": "false"
+    },
+    "view": "reflections"
+  },
+  "ssr_on": {
+    "gpuMs": 2.8,
+    "validationErrors": 0,
+    "cvars": {
+      "render.ssr": "true"
+    },
+    "view": "reflections"
+  },
+  "probes_off": {
+    "gpuMs": 2.363,
+    "validationErrors": 0,
+    "cvars": {
+      "render.reflection_probes": "false"
+    },
+    "view": "reflections"
+  },
+  "probes_on": {
+    "gpuMs": 2.38,
+    "validationErrors": 0,
+    "cvars": {
+      "render.reflection_probes": "true"
+    },
+    "view": "reflections"
+  },
+  "lightmaps_off": {
+    "gpuMs": 2.353,
+    "validationErrors": 0,
+    "cvars": {
+      "render.lightmaps": "false"
+    },
+    "view": "lightmaps"
+  },
+  "lightmaps_on": {
+    "gpuMs": 2.353,
+    "validationErrors": 0,
+    "cvars": {
+      "render.lightmaps": "true"
+    },
+    "view": "lightmaps"
+  },
+  "fog_off": {
+    "gpuMs": 2.579,
+    "validationErrors": 0,
+    "cvars": {
+      "render.fog": "false"
+    },
+    "view": "hero"
+  },
+  "fog_on": {
+    "gpuMs": 2.619,
+    "validationErrors": 0,
+    "cvars": {
+      "render.fog": "true"
+    },
+    "view": "hero"
+  },
+  "decals_off": {
+    "gpuMs": 2.288,
+    "validationErrors": 0,
+    "cvars": {
+      "render.decals": "false"
+    },
+    "view": "decals"
+  },
+  "decals_on": {
+    "gpuMs": 2.324,
+    "validationErrors": 0,
+    "cvars": {
+      "render.decals": "true"
+    },
+    "view": "decals"
+  },
+  "particles_off": {
+    "gpuMs": 2.296,
+    "validationErrors": 0,
+    "cvars": {
+      "render.particles": "false"
+    },
+    "view": "particles"
+  },
+  "particles_on": {
+    "gpuMs": 2.36,
+    "validationErrors": 0,
+    "cvars": {
+      "render.particles": "true"
+    },
+    "view": "particles"
+  },
+  "clustered_off": {
+    "gpuMs": 7.631,
+    "validationErrors": 0,
+    "cvars": {
+      "render.clustered": "false"
+    },
+    "view": "lights"
+  },
+  "clustered_on": {
+    "gpuMs": 3.181,
+    "validationErrors": 0,
+    "cvars": {
+      "render.clustered": "true"
+    },
+    "view": "lights"
+  },
+  "hero": {
+    "gpuMs": 5.784,
+    "validationErrors": 0
+  },
+  "preset_low": {
+    "gpuMs": 3.507,
+    "validationErrors": 0
+  },
+  "preset_medium": {
+    "gpuMs": 4.291,
+    "validationErrors": 0
+  },
+  "preset_high": {
+    "gpuMs": 5.191,
+    "validationErrors": 0
+  },
+  "preset_ultra": {
+    "gpuMs": 5.493,
+    "validationErrors": 0
+  }
+}

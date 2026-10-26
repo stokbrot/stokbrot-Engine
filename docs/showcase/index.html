@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Stokbrot Phase 11 showcase</title>
+<style>
+:root{color-scheme:dark;--bg:#111317;--fg:#e6e8ec;--mut:#9aa1ad;--card:#1a1d23}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;padding:0 16px 48px}
+main{max-width:1200px;margin:0 auto}h1{margin:32px 0 4px}p{color:var(--mut)}code{background:var(--card);padding:2px 6px;border-radius:4px}
+a{color:#8ab4ff}section{background:var(--card);border-radius:8px;padding:12px 16px;margin:20px 0}h2{margin:4px 0 8px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pair figure{margin:0}.pair img,.wide img{width:100%;display:block;border-radius:4px}
+figcaption{color:var(--mut);font-size:14px}.slider{position:relative;cursor:ew-resize;touch-action:none}
+.slider img{width:100%;display:block}.slider .top{position:absolute;inset:0;clip-path:inset(0 50% 0 0)}
+.slider .bar{position:absolute;top:0;bottom:0;left:50%;width:2px;background:#fff}
+@media(max-width:700px){.pair{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Phase 11 showcase</h1>
+<p>Run it: <code>build\dev\bin\stok_player.exe --project projects/showcase</code>. Move over a picture to compare OFF (left of the line) and ON (right). Cvars and costs: <a href="../SHOWCASE.md">SHOWCASE.md</a>.</p>
+<div id="g"></div>
+<section><h2>Quality presets, 1920x1080, SSR and fog on</h2><div class="pair">
+<figure><img src="preset_low_1080p.png" alt="low"><figcaption>low</figcaption></figure>
+<figure><img src="preset_medium_1080p.png" alt="medium"><figcaption>medium</figcaption></figure>
+<figure><img src="preset_high_1080p.png" alt="high"><figcaption>high</figcaption></figure>
+<figure><img src="preset_ultra_1080p.png" alt="ultra"><figcaption>ultra</figcaption></figure></div></section>
+<section class="wide"><h2>Everything on</h2><img src="hero_1080p.png" alt="hero"></section>
+<section class="wide"><h2>Cluster debug view</h2><img src="clustered_debug.png" alt="clusters"></section>
+<script>
+const F=[["taa","TAA","render.taa"],["fsr","Render scale 1.0 vs 0.67","render.scale"],["gtao","GTAO","render.gtao"],["ssr","Screen-space reflections","render.ssr"],
+["probes","Reflection probes","render.reflection_probes"],["lightmaps","Baked lightmaps","render.lightmaps"],["fog","Volumetric fog","render.fog"],
+["decals","Decals","render.decals"],["particles","GPU particles","render.particles"],["clustered","Clustered lights","render.clustered"]];
+const g=document.getElementById("g");
+for(const [id,t,cv] of F){const s=document.createElement("section");
+s.innerHTML=`<h2>${t} <small style="color:#9aa1ad">${cv}</small></h2><div class="slider"><img src="${id}_on.png" alt="${t} on"><div class="top"><img src="${id}_off.png" alt="${t} off"></div><div class="bar"></div></div>`;
+const sl=s.querySelector(".slider"),top=s.querySelector(".top"),bar=s.querySelector(".bar");
+const mv=e=>{const r=sl.getBoundingClientRect();const p=Math.min(1,Math.max(0,(e.clientX-r.left)/r.width))*100;top.style.clipPath=`inset(0 ${100-p}% 0 0)`;bar.style.left=p+"%"};
+sl.addEventListener("pointermove",mv);sl.addEventListener("pointerdown",mv);g.appendChild(s)}
+</script></main></body></html>
