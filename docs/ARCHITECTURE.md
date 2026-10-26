@@ -12,7 +12,7 @@ engine/
   include/stok/    PUBLIC API: core/  (export, version, log, assert, crash, profile, cvar, vfs, memory, handle, jobs,
                    frame_clock, frame_stats, project, image), asset/ (guid, asset_database, cooked_asset), platform/ (window, input, input_script, input_trace), gpu/ (gpu_device, gpu_resources) and render/ (renderer, camera, test_scene)
   src/             private implementation, mirrors include/ without the stok/ prefix
-editor/            stok_editor program: shell, project browser, templates (see "The editor" below)
+editor/            stok_editor program: shell, project browser, templates (see "The editor" below). Editor round 2: `scene_files` (New/Open/Save As, unsaved-changes prompt, scene picker), `player_process` (Play in Player: child `stok_player.exe`, log to the Console), `game_overlay` (ImGui popup/prompt in Play), `primitives` (Cube/Plane assets). The player and the editor share the gameplay wiring through `stok/runtime/gameplay_glue.hpp` (runtime may include game, decision 108).
 templates/         project templates (`empty`): copied to build/<preset>/bin/templates, used by the editor (Task 6.1, decision 041)
 player/            stok_player program: the observability harness (see below)
 cooker/            stok_cooker program: `scan` (Task 3.1), `cook` and the importers (`stok_importers`, Task 3.3a)

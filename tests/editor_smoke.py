@@ -340,7 +340,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # Task 6.7: Play, drag the cube's gizmo while playing (not recorded for undo), Stop: the scene is restored to what it was before Play
     play = tmp / "play.json"
     play.write_text(json.dumps({"version": 1, "events": [
-        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 516, "y": 53},
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 712, "y": 56},
         {"frame": 4, "type": "mouse_down", "button": "Left"},
         {"frame": 5, "type": "mouse_up", "button": "Left"},
         {"frame": 6, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
@@ -351,17 +351,36 @@ with tempfile.TemporaryDirectory() as tmp:
         {"frame": 12, "type": "mouse_move", "dx": 0, "dy": 0, "x": 710, "y": 296},
         {"frame": 13, "type": "mouse_move", "dx": 0, "dy": 0, "x": 740, "y": 296},
         {"frame": 14, "type": "mouse_up", "button": "Left"},
-        {"frame": 16, "type": "mouse_move", "dx": 0, "dy": 0, "x": 562, "y": 53},
+        {"frame": 16, "type": "mouse_move", "dx": 0, "dy": 0, "x": 758, "y": 56},
         {"frame": 17, "type": "mouse_down", "button": "Left"},
         {"frame": 18, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
     played_editor = run(*common, "--project", str(cube_file), "--frames", "22", "--input-script", str(play))
     c = counters(stats)
     check("the play run exits 0 with zero validation messages", played_editor.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, played_editor.stdout + played_editor.stderr)
     check("Play and Stop were pressed once and the editor is stopped again", c.get("editor.play.starts") == 1 and c.get("editor.play.stops") == 1 and c.get("editor.play.state") == 0, str(c))
-    check("the cube was dragged while playing but nothing was recorded for undo", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 0, str(c))
+    # Editor round 2: a click in the viewport while playing captures the pointer for the game, the gizmo is off, nothing is recorded for undo
+    check("while playing the viewport click goes to the game: no gizmo drag, nothing recorded for undo", c.get("editor.gizmo.drags") == 0 and c.get("editor.undo.steps") == 0, str(c))
     check("after Stop the scene serializes identically to before Play", c.get("editor.play.stop_identical") == 1, str(c.get("editor.play.stop_identical")))
     # Task 6.8: the Console panel is the visible tab of the bottom dock and lists the log lines of the run
     check("the Console panel read the log and kept the lines", c.get("editor.console.log_lines", 0) > 0 and "editor.console.log_shown" in c, str({k: v for k, v in c.items() if "console" in k}))
+
+    # Editor round 2: New Scene asks first when dirty, Save As names the scene, Entity > Cube / Plane write the primitive assets, Duplicate copies
+    files_dir = projects / "FilesProject"
+    shutil.copytree(projects / "CubeProject", files_dir, ignore=shutil.ignore_patterns(".cache"))
+    (files_dir / "CubeProject.stokproj").rename(files_dir / "FilesProject.stokproj")
+    scene_run = run(*common, "--project", str(files_dir / "FilesProject.stokproj"), "--frames", "40",
+                    "--test-do", "3:add_cube", "--test-do", "5:new_scene", "--test-do", "8:answer_discard", "--test-do", "10:save_as:scenes/made",
+                    "--test-do", "12:add_cube", "--test-do", "14:add_plane", "--test-do", "16:select:Cube", "--test-do", "18:duplicate", "--test-do", "20:close",
+                    "--test-do", "22:answer_cancel")
+    c = counters(stats)
+    check("the scene files run exits 0 with zero validation messages and no log errors", scene_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0
+          and c.get("log.errors") == 0, scene_run.stdout + scene_run.stderr)
+    check("New Scene on a changed scene asked and was discarded, Save As saved once, close was asked and cancelled",
+          c.get("editor.files.prompts") == 2 and c.get("editor.files.discards") == 1 and c.get("editor.files.cancels") == 1 and c.get("editor.files.save_as") == 1
+          and c.get("editor.scene.new") == 1, str({k: v for k, v in c.items() if k.startswith("editor.files") or k.startswith("editor.scene")}))
+    check("the named scene file and both primitive assets exist", (files_dir / "scenes" / "made.scene").exists() and (files_dir / "assets" / "primitives" / "cube.glb").exists()
+          and (files_dir / "assets" / "primitives" / "plane.glb.meta").exists())
+    check("the scene has plane, cube and the copy", c.get("scene.entities") == 3, str(c.get("scene.entities")))
 
     # Task 6.6: the Assets panel lists the project's assets with thumbnails of the textures. A project with two textures and a model, cooked by stok_cooker
     cooker = str(Path(EDITOR).parent / "stok_cooker.exe")
@@ -409,7 +428,7 @@ with tempfile.TemporaryDirectory() as tmp:
     with_module = run(*common, "--project", str(module_dir / "ModuleProject.stokproj"), "--frames", "4")
     c = counters(stats)
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
-          and c.get("game.module.components") == 9 and c.get("game.module.systems") == 11 and c.get("game.module.refused") == 0, str(c))
+          and c.get("game.module.components") == 10 and c.get("game.module.systems") == 12 and c.get("game.module.refused") == 0, str(c))
 
     # Task 12.1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
     # background, the cooked file appears in .cache, the status is reported and the asset manager hot-reloads the model.

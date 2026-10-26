@@ -7,7 +7,10 @@
 #include "exit_codes.hpp"
 #include "project_browser.hpp"
 #include "perf_panel.hpp"
+#include "player_process.hpp"
+#include "primitives.hpp"
 #include "project_settings.hpp"
+#include "scene_files.hpp"
 #include "project_templates.hpp"
 
 #include "stok/core/crash.hpp"
@@ -27,16 +30,20 @@
 #include "stok/render/camera.hpp"
 #include "stok/render/renderer.hpp"
 
+#include <imgui.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -194,6 +201,12 @@ int main(int argc, char **argv) {
     std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
     bool saveNoticeIsError = false;
     bool sceneDirtyShown = false; // whether the project name shows the unsaved-changes star
+    std::string sceneLabelShown;  // the scene name in the title
+    SceneFiles sceneFiles;        // Task 13.2 / 13.3: which scene is open, New / Open / Save As and the unsaved-changes question
+    PlayerProcess playerProcess;  // Task 13.1: "Play in Player"
+    bool quitConfirmed = false;   // the close request was answered (nothing unsaved, Save or Discard)
+    bool testCloseRequested = false;
+    bool playCaptured = false;    // Play: the viewport holds the mouse (a click starts it, Esc ends it)
     std::chrono::steady_clock::time_point saveNoticeTime;
     PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
     int64_t perfDrawCalls = 0;
@@ -219,6 +232,8 @@ int main(int argc, char **argv) {
         editorCamera.publishStats(stats);
         console.publishStats(stats);
         projectSettings.publishStats(stats);
+        sceneFiles.publishStats(stats);
+        playerProcess.publishStats(stats);
         if (gameModule) {
             gameModule->publishStats(stats);
         }
@@ -285,11 +300,83 @@ int main(int argc, char **argv) {
     if (options.perfPanel) {
         shell.openPanel("Performance");
     }
-    shell.setOverlay([&] { projectSettings.draw(project ? &*project : nullptr); });
+    shell.setOverlay([&] {
+        projectSettings.draw(project ? &*project : nullptr);
+        if (project) {
+            sceneFiles.draw();
+        }
+    });
+
+    // Task 13.4: Entity > Cube / Plane: the shape's files are written into the project the first time, then the entity is one undo step
+    const auto addPrimitive = [&](PrimitiveKind kind) {
+        if (!scene || !project || scene->playState() != EditorScene::PlayState::Stopped) {
+            return;
+        }
+        std::string error;
+        bool written = false;
+        if (!ensurePrimitiveAssets(project->rootDirectory(), kind, &error, &written)) {
+            STOK_LOG_ERROR(Editor, "{}", error);
+            saveNotice = error;
+            saveNoticeIsError = true;
+            saveNoticeTime = std::chrono::steady_clock::now();
+            return;
+        }
+        if (written && autoCooker) {
+            autoCooker->requestCook(); // the cook turns the new .glb into the model the MeshRenderer names
+        }
+        scene->editing().select(scene->editing().createPrimitive(primitiveName(kind), primitiveGuid(kind)));
+    };
+
+    // Task 13.1: "Play in Player": save the open scene, then run stok_player.exe on it in a window of its own
+    const auto launchPlayer = [&] {
+        if (!scene || !project) {
+            return;
+        }
+        const auto notice = [&](std::string text, bool isError) {
+            saveNotice = std::move(text);
+            saveNoticeIsError = isError;
+            saveNoticeTime = std::chrono::steady_clock::now();
+        };
+        if (scene->playState() != EditorScene::PlayState::Stopped) {
+            notice("Stop Play first.", true);
+            return;
+        }
+        if (playerProcess.running()) {
+            notice("The player is running already.", true);
+            return;
+        }
+        if (sceneFiles.current().empty()) {
+            notice("Give the scene a name first (File > Save Scene As).", true);
+            sceneFiles.openSaveAs();
+            return;
+        }
+        std::string error;
+        if (scene->dirty() && !scene->save(project->rootDirectory() / sceneFiles.current(), &error)) {
+            notice("Save failed: " + error, true);
+            return;
+        }
+        const fs::path exe = executableDirectory(argv[0]) / "stok_player.exe";
+        if (!fs::exists(exe)) {
+            notice("stok_player.exe is not next to the editor.", true);
+            STOK_LOG_ERROR(Editor, "play in player: {} does not exist", exe.string());
+            return;
+        }
+        std::vector<std::string> arguments = {"--project", project->projectFile().string(), "--scene", (project->rootDirectory() / sceneFiles.current()).string()};
+        if (options.headless) { // tests: no window
+            arguments.insert(arguments.end(), {"--headless", "--frames", "90"});
+        }
+        if (!playerProcess.start(exe, arguments, &error)) {
+            notice(error, true);
+            STOK_LOG_ERROR(Editor, "play in player: {}", error);
+            return;
+        }
+        notice("Started the player on " + sceneFiles.current(), false);
+    };
 
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
+        shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
@@ -300,6 +387,7 @@ int main(int argc, char **argv) {
             return;
         }
         scene = std::make_unique<EditorScene>(*renderer, vfs);
+        scene->setAudioDevice(!options.headless); // Task 13.1: Play makes sound only in a shown editor
         std::string error;
         // the project's game module: its components must be known before the scene file is read. A module that is missing or does not match is
         // a logged error; the project opens without it.
@@ -315,21 +403,38 @@ int main(int argc, char **argv) {
         const fs::path file = project->rootDirectory() / project->startScene();
         if (!scene->load(file, &error)) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
+            sceneFiles.setCurrent({}); // an empty world with no file yet
+        } else {
+            sceneFiles.setCurrent(project->startScene());
         }
+        playCaptured = false;
+        scene->panels().setPrimitiveHandler(addPrimitive);
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
-        shell.setSaveHandler([&] {
-            std::string saveError;
-            if (scene->save(project->rootDirectory() / project->startScene(), &saveError)) {
-                saveNotice = "Saved " + project->startScene();
-                saveNoticeIsError = false;
-            } else {
-                saveNotice = "Save failed: " + saveError;
-                saveNoticeIsError = true;
-                STOK_LOG_ERROR(Editor, "save scene: {}", saveError);
+        shell.setFileMenu([&] {
+            sceneFiles.drawMenuItems();
+            if (ImGui::MenuItem("Play in Player", nullptr, false, !playerProcess.running())) {
+                launchPlayer();
             }
-            saveNoticeTime = std::chrono::steady_clock::now();
+            ImGui::Separator();
         });
-        shell.setPanelContent("Viewport", [&] { scene->tools().draw(); });
+        shell.setSaveHandler([&] { sceneFiles.saveCurrentOrAsk(); });
+        ViewportTools::SceneControls sceneControls;
+        sceneControls.sceneName = [&]() -> std::string { return (sceneFiles.current().empty() ? "Untitled" : sceneFiles.current()) + (scene->dirty() ? " *" : ""); };
+        sceneControls.listScenes = [&] { return SceneFiles::listScenes(project->rootDirectory()); };
+        sceneControls.openScene = [&](const std::string &file) {
+            if (file != sceneFiles.current()) {
+                sceneFiles.request(SceneFiles::Action::OpenScene, file);
+            }
+        };
+        sceneControls.playerRunning = [&] { return playerProcess.running(); };
+        sceneControls.playInPlayer = launchPlayer;
+        scene->tools().setSceneControls(std::move(sceneControls));
+        shell.setPanelContent("Viewport", [&] {
+            scene->tools().draw();
+            if (scene->playState() != EditorScene::PlayState::Stopped) {
+                scene->overlay().draw(); // the game's prompt and popups (decision 108)
+            }
+        });
         shell.setPanelContent("Assets", [&] { scene->assetBrowser().draw(); });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
@@ -399,6 +504,7 @@ int main(int argc, char **argv) {
         });
         shell.setProjectName(project->name());
         sceneDirtyShown = false;
+        sceneLabelShown = "?"; // not a scene name: the title is rebuilt
         if (window) {
             window->setTitle("Stokbrot Editor - " + project->name());
         }
@@ -419,6 +525,7 @@ int main(int argc, char **argv) {
         }
         projectSettings.close();
         shell.setEditMenu(nullptr);
+        shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
@@ -437,11 +544,81 @@ int main(int argc, char **argv) {
         project.reset();
         shell.setProjectName("");
         sceneDirtyShown = false;
+        sceneLabelShown = "?"; // not a scene name: the title is rebuilt
         if (window) {
             window->setTitle("Stokbrot Editor");
         }
         ++projectsClosed;
     };
+
+    std::function<void(SceneFiles::Action, const std::string &)> performNow;
+    std::vector<std::pair<SceneFiles::Action, std::string>> queuedActions;
+    {
+        SceneFiles::Hooks hooks;
+        hooks.dirty = [&] { return scene && scene->dirty(); };
+        hooks.projectRoot = [&] { return project ? project->rootDirectory() : fs::path(); };
+        hooks.save = [&](const std::string &relative, std::string *error) {
+            if (!scene || !project) {
+                *error = "no scene";
+                return false;
+            }
+            const fs::path file = project->rootDirectory() / relative;
+            std::error_code ec;
+            fs::create_directories(file.parent_path(), ec);
+            if (!scene->save(file, error)) {
+                STOK_LOG_ERROR(Editor, "save scene: {}", *error);
+                return false;
+            }
+            return true;
+        };
+        hooks.notify = [&](const std::string &text, bool isError) {
+            saveNotice = text;
+            saveNoticeIsError = isError;
+            saveNoticeTime = std::chrono::steady_clock::now();
+        };
+        hooks.cancelled = [&] {
+            window->cancelClose();
+            shell.cancelClose();
+            testCloseRequested = false;
+        };
+        // a confirmed action runs after the frame was drawn (the panels hold the scene while the UI is built)
+        hooks.perform = [&](SceneFiles::Action action, const std::string &argument) { queuedActions.emplace_back(action, argument); };
+        performNow = [&](SceneFiles::Action action, const std::string &argument) {
+            std::string error;
+            switch (action) {
+            case SceneFiles::Action::NewScene:
+                if (scene && scene->newScene(&error)) {
+                    sceneFiles.setCurrent({});
+                    sceneFiles.openSaveAs(); // a new scene gets its name (and file) at once
+                    editorCamera.reset(glm::vec3(0.0f, 3.0f, 8.0f), glm::vec3(0.0f));
+                } else {
+                    STOK_LOG_ERROR(Editor, "new scene: {}", error);
+                }
+                break;
+            case SceneFiles::Action::OpenScene:
+                if (scene && scene->openScene(project->rootDirectory() / argument, &error)) {
+                    sceneFiles.setCurrent(argument);
+                    const std::optional<stok::Camera> &pose = scene->sceneCamera();
+                    editorCamera.reset(pose ? pose->position : glm::vec3(0.0f, 3.0f, 8.0f), pose ? pose->target : glm::vec3(0.0f));
+                } else {
+                    saveNotice = "Cannot open " + argument + ": " + error;
+                    saveNoticeIsError = true;
+                    saveNoticeTime = std::chrono::steady_clock::now();
+                    STOK_LOG_ERROR(Editor, "open scene: {}", error);
+                }
+                break;
+            case SceneFiles::Action::Quit:
+                quitConfirmed = true;
+                break;
+            case SceneFiles::Action::CloseProject:
+                closeProject();
+                break;
+            case SceneFiles::Action::None:
+                break;
+            }
+        };
+        sceneFiles.setHooks(std::move(hooks));
+    }
 
     {
         const std::optional<std::string> saved = vfs.exists(RECENT_FILE) ? vfs.readText(RECENT_FILE, nullptr) : std::nullopt;
@@ -564,10 +741,17 @@ int main(int argc, char **argv) {
     while (!options.frames || renderedFrames < *options.frames || cookStillBusy()) {
         stok::Window::pollEvents(script ? nullptr : &input); // a scripted run ignores the real devices
         const stok::WindowState &state = window->state();
-        if (state.closeRequested || shell.closeRequested()) {
-            if (scene && scene->dirty()) {
-                STOK_LOG_WARN(Editor, "closing with unsaved scene changes (File > Save Scene, Ctrl+S, saves them)");
-            }
+        if ((state.closeRequested || shell.closeRequested() || testCloseRequested) && !sceneFiles.asking()) {
+            // Task 13.3: unsaved scene changes are asked about first; Cancel takes the request back
+            window->cancelClose();
+            shell.cancelClose();
+            testCloseRequested = false;
+            sceneFiles.request(SceneFiles::Action::Quit);
+        } else if (state.closeRequested || shell.closeRequested()) {
+            window->cancelClose(); // the question is open already
+            shell.cancelClose();
+        }
+        if (quitConfirmed || (!queuedActions.empty() && queuedActions.front().first == SceneFiles::Action::Quit)) {
             STOK_LOG_INFO(Editor, "closing");
             break;
         }
@@ -599,12 +783,23 @@ int main(int argc, char **argv) {
             EditorCameraSettings cameraSettings;
             cameraSettings.flySpeed = static_cast<float>(std::get<double>(cvars.info("editor.camera.fly_speed")->value));
             cameraSettings.lookSensitivity = static_cast<float>(std::get<double>(cvars.info("editor.camera.look_sensitivity")->value));
-            editorCamera.update(input, shell.viewportHovered(), view.deltaSeconds, cameraSettings);
+            const bool playing = scene->playState() != EditorScene::PlayState::Stopped;
+            editorCamera.update(input, shell.viewportHovered() && !playing, view.deltaSeconds, cameraSettings);
             if (const auto focus = scene->tools().takeFocusRequest()) { // F over the viewport
                 editorCamera.focus(focus->center, focus->distance);
             }
-            if (!options.headless && editorCamera.grabbing() != pointerCaptured) {
-                pointerCaptured = editorCamera.grabbing();
+            // Task 13.1: during Play the game gets the keys and the mouse while the pointer is over the Viewport; holding the right mouse button
+            // captures the pointer for mouse look (as in the player), releasing it gives the pointer back
+            // (Task 13.1, round 2) a click in the Viewport while playing captures the mouse for the game, Esc gives it back (and so does Stop or Pause)
+            if (!playing || scene->playState() != EditorScene::PlayState::Playing || input.pressed(stok::Key::Escape)) {
+                playCaptured = false;
+            } else if (shell.viewportHovered() && input.pressed(stok::MouseButton::Left)) {
+                playCaptured = true;
+            }
+            const bool gameInput = playing && scene->playState() == EditorScene::PlayState::Playing && (shell.viewportHovered() || playCaptured);
+            const bool wantCapture = playing ? (gameInput && (playCaptured || input.down(stok::MouseButton::Right))) : editorCamera.grabbing();
+            if (!options.headless && wantCapture != pointerCaptured) {
+                pointerCaptured = wantCapture;
                 window->setRelativeMouseMode(pointerCaptured);
             }
 
@@ -623,18 +818,22 @@ int main(int argc, char **argv) {
                 scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); }, [&] { autoCooker->requestCook(); });
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
-            scene->update(view.deltaSeconds, width / height);
-            if (project && scene->dirty() != sceneDirtyShown) { // a * after the project name (status bar and window title) while the scene differs from the file
+            scene->update(view.deltaSeconds, width / height, gameInput ? &input : nullptr);
+            // the open scene's name and a * after it (status bar and window title) while the scene differs from the file
+            if (project && (scene->dirty() != sceneDirtyShown || sceneFiles.current() != sceneLabelShown)) {
                 sceneDirtyShown = scene->dirty();
-                shell.setProjectName(project->name() + (sceneDirtyShown ? " *" : ""));
-                window->setTitle("Stokbrot Editor - " + project->name() + (sceneDirtyShown ? " *" : ""));
+                sceneLabelShown = sceneFiles.current();
+                const std::string label = project->name() + " - " + (sceneLabelShown.empty() ? "Untitled" : sceneLabelShown) + (sceneDirtyShown ? " *" : "");
+                shell.setProjectName(label);
+                window->setTitle("Stokbrot Editor - " + label);
             }
             view.list = scene->renderList();
-            const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(editorCamera.camera(), targetWidth, targetHeight, x, y, width, height);
+            const stok::Camera &shownCamera = scene->playCamera() ? *scene->playCamera() : editorCamera.camera();
+            const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(shownCamera, targetWidth, targetHeight, x, y, width, height);
             std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));
             std::memcpy(view.list.camera.previousViewProjection, &previousViewProjection[0][0], sizeof(view.list.camera.previousViewProjection));
             previousViewProjection = viewProjection;
-            const glm::vec3 eye = editorCamera.position();
+            const glm::vec3 eye = shownCamera.position;
             view.list.camera.position[0] = eye.x;
             view.list.camera.position[1] = eye.y;
             view.list.camera.position[2] = eye.z;
@@ -708,7 +907,60 @@ int main(int argc, char **argv) {
             projectSettings.open();
         }
         if (shell.takeCloseProjectRequest()) {
-            closeProject();
+            sceneFiles.request(SceneFiles::Action::CloseProject); // asks first when the scene has unsaved changes
+        }
+        // tests (--test-do FRAME:ACTION[:ARG]): what a person would click or press, at a frame
+        for (const CommandLine::TestAction &test : options.testActions) {
+            if (test.frame != renderedFrames) {
+                continue;
+            }
+            std::string error;
+            const std::string &what = test.action;
+            if (what == "new_scene") {
+                sceneFiles.request(SceneFiles::Action::NewScene);
+            } else if (what == "open_scene") {
+                sceneFiles.request(SceneFiles::Action::OpenScene, test.arg);
+            } else if (what == "save_as") {
+                if (!sceneFiles.saveAs(test.arg, &error)) {
+                    STOK_LOG_ERROR(Editor, "--test-do save_as: {}", error);
+                }
+            } else if (what == "save") {
+                sceneFiles.saveCurrentOrAsk();
+            } else if (what == "answer_save") {
+                sceneFiles.answerUnsaved(SceneFiles::Answer::Save);
+            } else if (what == "answer_discard") {
+                sceneFiles.answerUnsaved(SceneFiles::Answer::Discard);
+            } else if (what == "answer_cancel") {
+                sceneFiles.answerUnsaved(SceneFiles::Answer::Cancel);
+            } else if (what == "close") {
+                testCloseRequested = true;
+            } else if (what == "add_cube" || what == "add_plane") {
+                addPrimitive(what == "add_cube" ? PrimitiveKind::Cube : PrimitiveKind::Plane);
+            } else if (scene && what == "duplicate") {
+                scene->editing().duplicate(scene->editing().selected());
+            } else if (scene && what == "delete") {
+                scene->editing().destroyEntity(scene->editing().selected());
+            } else if (scene && what == "undo") {
+                scene->editing().undo();
+            } else if (scene && what == "select") {
+                for (const HierarchyRow &row : scene->editing().rows()) {
+                    if (row.label == test.arg) {
+                        scene->editing().select(row.entity);
+                    }
+                }
+            } else if (scene && what == "play") {
+                scene->play();
+            } else if (scene && what == "stop") {
+                scene->stop();
+            } else if (what == "play_in_player") {
+                launchPlayer();
+            } else {
+                STOK_LOG_ERROR(Editor, "--test-do: unknown action '{}'", what);
+            }
+        }
+        playerProcess.poll();
+        for (auto &queued : std::exchange(queuedActions, {})) {
+            performNow(queued.first, queued.second);
         }
         // tests: what a person would click, at a frame (the Cancel button, File > Close Project, opening another project from the start screen)
         if (options.testCancelCookFrame && renderedFrames == *options.testCancelCookFrame && autoCooker) {

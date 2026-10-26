@@ -85,6 +85,19 @@ void ViewportTools::draw() {
         const char *label;
         GizmoMode mode;
     } modes[] = {{"Move (W)", GizmoMode::Translate}, {"Rotate (E)", GizmoMode::Rotate}, {"Scale (R)", GizmoMode::Scale}};
+    if (scenes_.sceneName) {
+        ImGui::SetNextItemWidth(190.0f);
+        if (ImGui::BeginCombo("##scene", scenes_.sceneName().c_str())) {
+            for (const std::string &file : scenes_.listScenes()) {
+                if (ImGui::Selectable(file.c_str())) {
+                    scenes_.openScene(file);
+                }
+            }
+            ImGui::EndCombo();
+        }
+        toolbarHovered |= ImGui::IsItemHovered() || ImGui::IsPopupOpen("##scene");
+        ImGui::SameLine();
+    }
     for (const auto &entry : modes) {
         const bool active = gizmo_.mode == entry.mode;
         if (active) {
@@ -115,6 +128,16 @@ void ViewportTools::draw() {
         ImGui::EndDisabled();
         toolbarHovered |= ImGui::IsItemHovered();
         ImGui::SameLine();
+        if (scenes_.playInPlayer) {
+            const bool running = scenes_.playerRunning && scenes_.playerRunning();
+            ImGui::BeginDisabled(state != 0 || running);
+            if (ImGui::SmallButton(running ? "Player running" : "Play in Player")) {
+                scenes_.playInPlayer();
+            }
+            ImGui::EndDisabled();
+            toolbarHovered |= ImGui::IsItemHovered();
+            ImGui::SameLine();
+        }
         if (state != 0) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), state == 1 ? "PLAYING" : "PAUSED");
             ImGui::SameLine();
@@ -122,7 +145,9 @@ void ViewportTools::draw() {
     }
     ImGui::NewLine();
 
-    const bool flying = io.MouseDown[1] || io.MouseDown[2] || io.KeyAlt;
+    // while Play runs the picture belongs to the game: no gizmo, no picking, no editing shortcuts (RMB held there drives the game's look)
+    const bool playing = play_.state && play_.state() != 0;
+    const bool flying = playing || io.MouseDown[1] || io.MouseDown[2] || io.KeyAlt;
     if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
         if (ImGui::IsKeyPressed(ImGuiKey_W, false)) {
             gizmo_.mode = GizmoMode::Translate;
@@ -134,7 +159,7 @@ void ViewportTools::draw() {
     }
 
     GizmoTarget target;
-    const bool haveTarget = viewSet_ && currentTarget(&target);
+    const bool haveTarget = viewSet_ && !playing && currentTarget(&target);
     if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
         if (haveTarget && ImGui::IsKeyPressed(ImGuiKey_F, false)) { // look at the selected entity
             focusRequest_ = FocusRequest{target.position, 3.0f + 2.0f * std::max({target.scale.x, target.scale.y, target.scale.z})};

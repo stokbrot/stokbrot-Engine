@@ -33,6 +33,7 @@
 #include "stok/platform/input_actions.hpp"
 #include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
+#include "stok/runtime/gameplay_glue.hpp"
 #include "stok/runtime/nav_runtime.hpp"
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
@@ -487,19 +488,12 @@ int main(int argc, char **argv) {
     }
 
     // Task 9.1: the physics world is the player's; its systems come first in their stages. Without a game module nobody listens to the events.
-    stok::PhysicsConfig physicsConfig;
-    physicsConfig.surfaces = {"default", "stone", "metal", "flesh", "wood", "dirt"}; // Task 9.8: what a Collider's `surface` may name (impact and footstep sounds)
-    physics.emplace(world, physicsConfig);
+    physics.emplace(world, stok::gameplayPhysicsConfig()); // Task 9.8: includes the surface names (decision 108: shared with the editor's Play)
     physics->install();
     nav.emplace(world); // Task 9.9: after the physics step, before player_move (which hands the agents' velocity to their characters)
     nav->install();
     player.emplace(world, *physics); // Task 9.2: its systems run after the physics ones
     player->install();
-    triggerForward = world.events().subscribe<stok::PhysicsTriggerEvent>([&](const stok::PhysicsTriggerEvent &event) {
-        if (gameplay) {
-            gameplay->emit(event.name, event.subject == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(event.subject));
-        }
-    });
 
     // Task 9.11: an exported folder starts without arguments. stok_launch.txt next to the exe holds the project folder (relative to the exe).
     std::optional<fs::path> projectPath = options.project;
@@ -537,26 +531,8 @@ int main(int argc, char **argv) {
             // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
             gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
             gameplay->setDecalLimit(static_cast<size_t>(std::max<int64_t>(1, std::get<int64_t>(cvars.info("render.decals.max")->value)))); // Task 11.5
-            gameplay->setRaycastBackend([&physics, &player](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, stok::game::EntityId ignore) -> std::optional<stok::game::RayHit> {
-                const std::optional<stok::PhysicsRayHit> hit = physics ? physics->raycast(origin, direction, maxDistance, ignore == stok::game::NO_ENTITY ? entt::null : static_cast<stok::Entity>(ignore),
-                                                                                        player && ignore != stok::game::NO_ENTITY ? player->characterBodyOf(static_cast<stok::Entity>(ignore)) : stok::PhysicsBodyId{})
-                                      : std::nullopt;
-                if (!hit) {
-                    return std::nullopt;
-                }
-                return stok::game::RayHit{hit->entity == entt::null ? stok::game::NO_ENTITY : static_cast<stok::game::EntityId>(hit->entity), hit->point,
-                                          hit->normal, hit->distance, hit->surface};
-            });
-            gameplay->setNavPathBackend([&nav](const glm::vec3 &from, const glm::vec3 &to) {
-                stok::game::NavRoute route;
-                if (nav) {
-                    stok::NavPath path = nav->findPath(from, to);
-                    route.found = path.found();
-                    route.points = std::move(path.points);
-                    route.length = path.length;
-                }
-                return route;
-            });
+            stok::connectGameplay(*gameplay, &*physics, &*player, &*nav); // raycast, nav path (look backends too: decision 108)
+            triggerForward = stok::forwardPhysicsTriggers(world, *gameplay);
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);
             gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");
@@ -682,12 +658,6 @@ int main(int argc, char **argv) {
             player->setActions(&*actionState);
             if (gameplay) {
                 gameplay->setActions(&*actionState);
-                gameplay->setLookBackend([&player] { return player ? player->lookAngles() : glm::vec2(0.0f); });
-                gameplay->setLookKickBackend([&player](float yaw, float pitch) {
-                    if (player) {
-                        player->addLook(yaw, pitch);
-                    }
-                });
             }
         } else {
             STOK_LOG_ERROR(Player, "input map: {}", actionError);
@@ -714,7 +684,7 @@ int main(int argc, char **argv) {
         player->setFootsteps([audioRaw](const std::string &surface, const glm::vec3 &feet, bool) { audioRaw->footstep(surface, feet); },
                              audio->footstepStride(false), audio->footstepStride(true));
         if (gameplay) {
-            gameplay->setSoundBackend([audioRaw](std::string_view name, const glm::vec3 &position) { audioRaw->play(name, position); });
+            stok::connectGameplayAudio(*gameplay, *audio);
         }
     }
     std::optional<stok::InputTrace> inputTrace;

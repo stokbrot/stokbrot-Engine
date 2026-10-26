@@ -3,6 +3,8 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/core/vfs.hpp"
+#include "stok/platform/input.hpp"
 #include "stok/render/renderer.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/serialization.hpp"
@@ -12,9 +14,20 @@ STOK_DECLARE_LOG_CATEGORY(Editor)
 
 namespace stok::editor {
 
-EditorScene::EditorScene(Renderer &renderer, Vfs &vfs) : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_) {
+EditorScene::EditorScene(Renderer &renderer, Vfs &vfs)
+    : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_), vfs_(vfs), physics_(world_, gameplayPhysicsConfig()), nav_(world_),
+      player_(world_, physics_), gameplay_(world_) {
     registerBuiltinComponents(types_);
     runtime_.install();
+    // Task 13.1: the systems Play needs, in the order the player installs them (physics, navigation, player, gameplay timers, then the module's)
+    physics_.install();
+    nav_.install();
+    player_.install();
+    gameplay_.registerSystems();
+    game::attachGameplay(world_, &gameplay_);
+    connectGameplay(gameplay_, &physics_, &player_, &nav_);
+    triggers_ = forwardPhysicsTriggers(world_, gameplay_);
+    gameplay_.setUiBackend(overlay_.backend());
     tools_.setPlayControls({[this] { return static_cast<int>(playState_); }, [this] { play(); }, [this] { pause(); }, [this] { stop(); }});
 }
 
@@ -44,6 +57,38 @@ bool EditorScene::load(const std::filesystem::path &sceneFile, std::string *erro
     return true;
 }
 
+bool EditorScene::newScene(std::string *error) {
+    STOK_PROFILE_ZONE("editor scene new");
+    if (playState_ != PlayState::Stopped) {
+        *error = "stop Play first";
+        return false;
+    }
+    editing_.clearAll();
+    savedRevision_ = editing_.revision();
+    ++newScenes_;
+    STOK_LOG_INFO(Editor, "new scene");
+    return true;
+}
+
+bool EditorScene::openScene(const std::filesystem::path &sceneFile, std::string *error) {
+    STOK_PROFILE_ZONE("editor scene open");
+    if (playState_ != PlayState::Stopped) {
+        *error = "stop Play first";
+        return false;
+    }
+    const std::string before = saveSceneToString(world_, types_);
+    const Guid selected = editing_.selectedId();
+    editing_.clearAll();
+    if (!load(sceneFile, error)) {
+        editing_.restore(before, selected); // the old scene stays
+        editing_.clearHistory();
+        return false;
+    }
+    savedRevision_ = editing_.revision();
+    ++opens_;
+    return true;
+}
+
 bool EditorScene::save(const std::filesystem::path &sceneFile, std::string *error) {
     STOK_PROFILE_ZONE("editor scene save");
     if (playState_ != PlayState::Stopped) {
@@ -59,7 +104,47 @@ bool EditorScene::save(const std::filesystem::path &sceneFile, std::string *erro
     return true;
 }
 
-void EditorScene::update(double deltaSeconds, float aspect) {
+// The input map, the sounds and the audio mixer: made when Play is first pressed (a project that is only edited never opens a sound device).
+void EditorScene::ensureGameServices() {
+    if (gameServices_) {
+        return;
+    }
+    gameServices_ = true;
+    STOK_PROFILE_ZONE("editor game services");
+    if (vfs_.exists("project://config/input.json")) {
+        std::string error;
+        const std::optional<std::string> text = vfs_.readText("project://config/input.json", &error);
+        actionMap_ = text ? ActionMap::parse(*text, "project://config/input.json", &error) : std::nullopt;
+        if (actionMap_) {
+            actionState_.emplace(*actionMap_);
+            player_.setActions(&*actionState_);
+            gameplay_.setActions(&*actionState_);
+        } else {
+            STOK_LOG_ERROR(Editor, "play: input map: {}", error);
+        }
+    } else {
+        STOK_LOG_INFO(Editor, "play: the project has no config/input.json, so the game gets no input");
+    }
+    std::string error;
+    audio_ = AudioRuntime::create(world_, vfs_, 1, &error);
+    if (!audio_) {
+        STOK_LOG_ERROR(Editor, "play: audio: {}", error);
+        return;
+    }
+    if (!audio_->loadSounds("project://sounds/sounds.json", &error)) {
+        STOK_LOG_ERROR(Editor, "play: sounds: {}", error);
+    }
+    audio_->install();
+    if (audioDevice_ && !audio_->openDevice(&error)) {
+        STOK_LOG_WARN(Editor, "play: no audio device, Play is silent: {}", error);
+    }
+    AudioRuntime *raw = audio_.get();
+    player_.setFootsteps([raw](const std::string &surface, const glm::vec3 &feet, bool) { raw->footstep(surface, feet); }, audio_->footstepStride(false),
+                         audio_->footstepStride(true));
+    connectGameplayAudio(gameplay_, *audio_);
+}
+
+void EditorScene::update(double deltaSeconds, float aspect, InputState *input) {
     STOK_PROFILE_ZONE("editor scene update");
     assets_.update();
     runtime_.setAspect(aspect);
@@ -68,7 +153,12 @@ void EditorScene::update(double deltaSeconds, float aspect) {
     if (playState_ == PlayState::Playing) {
         STOK_PROFILE_ZONE("play simulation");
         const FrameStep step = clock_.advance(static_cast<int64_t>(deltaSeconds * 1e9));
+        InputState idle;
+        if (actionState_) {
+            actionState_->update(input ? *input : idle); // the actions of this frame (pressed() is frame-level)
+        }
         for (int i = 0; i < step.ticks; ++i) {
+            player_.setTickInput(input ? input->consumeForTick() : TickInput{});
             world_.runFixedTick(clock_.tickSeconds());
         }
         playTicks_ += step.ticks;
@@ -76,6 +166,23 @@ void EditorScene::update(double deltaSeconds, float aspect) {
         alpha = step.alpha;
     }
     world_.runFrame(deltaSeconds, alpha);
+    playCamera_.reset();
+    if (playState_ != PlayState::Stopped) {
+        if (audio_ && !audio_->hasDevice() && playState_ == PlayState::Playing) {
+            audio_->renderOffline(deltaSeconds); // headless: the stream follows the frame clock
+        }
+        updateTransforms(world_); // the rig moved the camera entity in Presentation
+        for (auto [entity, camera, transform] : world_.registry().view<CameraComponent, WorldTransform>().each()) {
+            if (camera.active) {
+                Camera pose;
+                pose.position = glm::vec3(transform.world[3]);
+                pose.target = pose.position + glm::normalize(glm::vec3(transform.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+                pose.fovY = camera.fovY;
+                playCamera_ = pose;
+                break;
+            }
+        }
+    }
 }
 
 bool EditorScene::play() {
@@ -88,6 +195,14 @@ bool EditorScene::play() {
         clock_ = FrameClock();
         playSeconds_ = 0.0;
         editing_.setRecording(false);
+        ensureGameServices();
+        gameplay_.clearCallbacks(); // the module's handlers of an earlier Play are gone
+        overlay_.clear();
+        player_.resetRig();
+        if (actionState_) {
+            InputState idle;
+            actionState_->update(idle);
+        }
         ++playStarts_;
         STOK_LOG_INFO(Editor, "play: scene stored ({} bytes)", playSnapshot_.size());
     }
@@ -106,6 +221,9 @@ void EditorScene::stop() {
         return;
     }
     STOK_PROFILE_ZONE("play stop restore");
+    gameplay_.clearCallbacks();
+    overlay_.clear();
+    playCamera_.reset();
     editing_.restore(playSnapshot_, playSelection_);
     editing_.setRecording(true);
     updateTransforms(world_);
@@ -129,6 +247,9 @@ void EditorScene::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
     stats.setCounter("editor.scene.saves", saves_);
     stats.setCounter("editor.scene.dirty", dirty() ? 1 : 0);
+    overlay_.publishStats(stats);
+    stats.setCounter("editor.scene.new", newScenes_);
+    stats.setCounter("editor.scene.opens", opens_);
     stats.setCounter("editor.play.state", static_cast<int64_t>(playState_));
     stats.setCounter("editor.play.starts", playStarts_);
     stats.setCounter("editor.play.stops", playStops_);
