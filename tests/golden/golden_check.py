@@ -560,6 +560,37 @@ c = json.loads(stats_gt_off.read_text()) if stats_gt_off.exists() else {}
 c = c.get("counters", c)
 check("gtao off: no pass runs", c.get("render.gtao.active") == 0, {k: v for k, v in c.items() if k.startswith("render.gtao")})
 
+# Task 11.8a: reflection probes (decision 100). The scene `probes` (an open-fronted room with an orange back wall, a blue left wall and three spheres) matches its
+# golden and its debug view (what each pixel reflects) matches too; render.reflection_probes=false draws the picture without the probe (the walls are missing from
+# the spheres) and bakes nothing.
+rp_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=probes", "--set", "render.taa=false", "--set", "render.environment=sky"]
+for variant, extra, golden in (("lit", ["--set", "render.reflection_probes=true"], "probes_320x180.png"),
+                               ("debug", ["--set", "render.debug_view=reflections"], "probes_debug_320x180.png")):
+    shot_rp, stats_rp = tmp / f"probes_{variant}.png", tmp / f"probes_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "rp_user"), "--frames", "6", "--screenshot", str(shot_rp), "--stats", str(stats_rp),
+         "--set", "gpu.validation=true"] + rp_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"probes {variant}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_rp, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"probes {variant}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_rp.read_text()) if stats_rp.exists() else {}
+    c = c.get("counters", c)
+    check(f"probes {variant}: zero validation errors, one probe baked and shaded",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.reflection_probes.bakes") == 1
+          and c.get("render.reflection_probes.inUse") == 1,
+          {k: v for k, v in c.items() if k.startswith("render.reflection_probes") or k.startswith("gpu.v")})
+shot_rp_off, stats_rp_off = tmp / "probes_off.png", tmp / "probes_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "rp_user"), "--frames", "6", "--screenshot", str(shot_rp_off), "--stats", str(stats_rp_off)] + rp_args +
+    ["--set", "render.reflection_probes=false"], capture_output=True, text=True, timeout=60)
+check("probes off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_rp_off, GOLDEN_DIR / "probes_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("probes off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_rp_off.read_text()) if stats_rp_off.exists() else {}
+c = c.get("counters", c)
+check("probes off: nothing baked, nothing created", c.get("render.reflection_probes.bakes") == 0 and c.get("render.reflection_probes.bytes") == 0,
+      {k: v for k, v in c.items() if k.startswith("render.reflection_probes")})
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

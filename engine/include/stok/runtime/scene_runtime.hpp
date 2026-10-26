@@ -36,6 +36,7 @@ struct SceneRuntimeStats {
     int64_t draws = 0;     // in the latest list
     int64_t lights = 0;
     int64_t decals = 0;    // Task 11.5: Decal entities in the latest list
+    int64_t reflectionProbes = 0; // Task 11.8a: ReflectionProbe entities in the latest list
     int64_t particles = 0; // Task 11.6: ParticleEmitter entities in the latest list (the ones whose effect is known)
     int64_t renderers = 0; // MeshRenderer entities
     int64_t resolved = 0;  // model references made so far
@@ -79,6 +80,7 @@ class STOK_API SceneRuntime {
     std::vector<RenderDecal> decals_;
     std::vector<MaterialRef> decalMaterials_; // keeps the materials of the decals loaded
     std::vector<Guid> decalMaterialGuids_;
+    std::vector<RenderReflectionProbe> reflectionProbes_;
     std::vector<RenderParticleEmitter> particles_;
     std::vector<std::string> particleNames_;
     RenderList list_;

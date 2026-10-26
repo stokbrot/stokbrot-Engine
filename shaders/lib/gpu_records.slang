@@ -48,6 +48,13 @@ struct DecalGpu {
     uint4 info;                // x: index in the material buffer
 };
 
+// Task 11.8a (decision 100): one box reflection probe (48 bytes, mirrored by ProbeGpu in engine/src/render/renderer.cpp), stored after the decals.
+struct ProbeGpu {
+    float4 centerBlend;        // xyz: the capture point and the centre of the box, w: blend distance
+    float4 extentsImportance;  // xyz: half size of the box, w: importance
+    uint4 info;                // x: the probe's layer group (slot) in the probe cube array
+};
+
 struct SceneGpu {
     float4 cameraExposure;     // xyz: camera position in world space, w: exposure (linear multiplier applied to the lit colour)
     float4 ambient;            // xyz: constant ambient radiance (used while iblParams.y is 0)
@@ -87,6 +94,9 @@ struct SceneGpu {
     DecalGpu *decals;
     // Task 11.7, GTAO (decision 098): gtaoInfo.x = 1: the lit shader reads the occlusion image (set 2, binding 8) at its own pixel
     uint2 gtaoInfo;
+    // Task 11.8a, reflection probes (decision 100): probeInfo.x = number of probes (0 = the lit shader never touches set 2, binding 9)
+    uint2 probeInfo;
+    ProbeGpu *probes;
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)

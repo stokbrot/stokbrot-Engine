@@ -216,6 +216,41 @@ void SceneRuntime::buildRenderList(double alpha) {
         }
     }
 
+    // Task 11.8a: the reflection probes (the first MAX_REFLECTION_PROBES, by entity id). The version is a hash of the fields: the renderer bakes the
+    // probe again when it changes.
+    reflectionProbes_.clear();
+    for (auto [entity, component, wt] : reg.view<ReflectionProbe, WorldTransform>().each()) {
+        RenderReflectionProbe probe;
+        probe.id = static_cast<uint32_t>(entt::to_integral(entity)) + 1u;
+        uint32_t hash = 2166136261u;
+        const auto mix = [&hash](float value) {
+            uint32_t bits;
+            std::memcpy(&bits, &value, sizeof(bits));
+            hash = (hash ^ bits) * 16777619u;
+        };
+        mix(component.extents.x);
+        mix(component.extents.y);
+        mix(component.extents.z);
+        mix(component.blendDistance);
+        mix(static_cast<float>(component.resolution));
+        mix(static_cast<float>(component.importance));
+        probe.version = hash;
+        probe.position[0] = wt.world[3].x;
+        probe.position[1] = wt.world[3].y;
+        probe.position[2] = wt.world[3].z;
+        probe.extents[0] = std::max(component.extents.x, 0.01f);
+        probe.extents[1] = std::max(component.extents.y, 0.01f);
+        probe.extents[2] = std::max(component.extents.z, 0.01f);
+        probe.blendDistance = component.blendDistance;
+        probe.resolution = static_cast<uint32_t>(std::clamp(component.resolution, 32, 512));
+        probe.importance = component.importance;
+        reflectionProbes_.push_back(probe);
+    }
+    std::sort(reflectionProbes_.begin(), reflectionProbes_.end(), [](const RenderReflectionProbe &a, const RenderReflectionProbe &b) { return a.id < b.id; });
+    if (reflectionProbes_.size() > MAX_REFLECTION_PROBES) {
+        reflectionProbes_.resize(MAX_REFLECTION_PROBES);
+    }
+
     // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned effect has its own serial (bit 31 clear), any other
     // emitter takes the entity (bit 31 set), so an entity slot that is reused never looks like the emitter that was there before.
     particles_.clear();
@@ -241,6 +276,8 @@ void SceneRuntime::buildRenderList(double alpha) {
     list_.lights = lights_;
     list_.decals = decals_;
     list_.particles = particles_;
+    list_.reflectionProbes = reflectionProbes_;
+    stats_.reflectionProbes = static_cast<int64_t>(reflectionProbes_.size());
     stats_.particles = static_cast<int64_t>(particles_.size());
     stats_.decals = static_cast<int64_t>(decals_.size());
     stats_.draws = static_cast<int64_t>(draws_.size());
@@ -254,6 +291,7 @@ void SceneRuntime::publishStats(FrameStats &out) const {
     out.setCounter("runtime.extract.draws", stats_.draws);
     out.setCounter("runtime.extract.lights", stats_.lights);
     out.setCounter("runtime.extract.decals", stats_.decals);
+    out.setCounter("runtime.extract.reflectionProbes", stats_.reflectionProbes);
     out.setCounter("runtime.extract.particles", stats_.particles);
     out.setCounter("runtime.extract.us", stats_.extractMicroseconds);
     out.setCounter("runtime.renderers", stats_.renderers);

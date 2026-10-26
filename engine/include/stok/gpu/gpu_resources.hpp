@@ -96,7 +96,7 @@ struct GpuImageDesc {
     std::string name;
     // Views of other formats of the same size class are allowed (an sRGB image seen as UNORM, Task 2.12b).
     bool mutableFormat = false;
-    // Array layers (Task 5.4a). 1 = a plain 2D image. A cube image has exactly 6 layers (+X -X +Y -Y +Z -Z) and width == height;
+    // Array layers (Task 5.4a). 1 = a plain 2D image. A cube image has 6 layers (+X -X +Y -Y +Z -Z; a multiple of 6 makes a cube array, Task 11.8a) and width == height;
     // `cube` makes it cube-compatible so a cube view can be made of it (and still per-face 2D views). Uploads (uploadToImage,
     // uploadMipChain) fill layer 0 of a single-layer image only; array and cube images are written by passes.
     uint32_t layers = 1;

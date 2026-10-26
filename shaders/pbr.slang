@@ -19,6 +19,9 @@
 [[vk::binding(6, 2)]] SamplerState iblSampler;
 // Task 11.7 (decision 098): the ground-truth ambient occlusion of the frame (R16F, the scene's size, 1 = open), read at the fragment's own pixel
 [[vk::binding(8, 2)]] Texture2D<float> aoMap;
+// Task 11.8a (decision 100): the baked reflection probes, one cube per probe slot (6 layers each), the same prefiltered layout as specularMap (the
+// binding is partially bound: nothing is behind it while SceneGpu::probeInfo.x is 0)
+[[vk::binding(9, 2)]] TextureCubeArray<float4> probeMap;
 
 // The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
 // specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
@@ -38,7 +41,86 @@ float specularOcclusion(float nDotV, float ao, float roughness) {
     return saturate(pow(nDotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
 }
 
-float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao) {
+// Task 11.8a: the reflection probes at a world position. Returns the probes' radiance for the direction `dir` at `roughness`, already multiplied by
+// each probe's weight, and the total weight (0 = no probe applies, 1 = the probes cover the fragment entirely) in `weight`: the global environment
+// gets the rest. A probe's weight is the distance from the box's nearest face over its blend distance, clamped to 1. Of the probes whose box holds the
+// position the two with the highest importance (then the highest weight) are used: a probe of higher importance takes its weight first and the other
+// fills what is left; of equal importance both weights are scaled down together when they add up to more than 1. The direction is parallax-corrected:
+// the probe is sampled towards the point where the ray from the position along `dir` leaves the box, seen from the capture point.
+float3 probeRadiance(SceneGpu *scene, float3 p, float3 dir, float roughness, out float weight) {
+    weight = 0.0;
+    const uint count = min(scene->probeInfo.x, 8u);
+    int i0 = -1;
+    int i1 = -1;
+    float w0 = 0.0;
+    float w1 = 0.0;
+    float im0 = 0.0;
+    float im1 = 0.0;
+    for (uint i = 0; i < count; ++i) {
+        ProbeGpu *probe = &scene->probes[i];
+        const float3 inside = probe->extentsImportance.xyz - abs(p - probe->centerBlend.xyz);
+        const float edge = min(inside.x, min(inside.y, inside.z));
+        if (edge <= 0.0) {
+            continue;
+        }
+        const float w = saturate(edge / max(probe->centerBlend.w, 1e-4));
+        const float im = probe->extentsImportance.w;
+        if (i0 < 0 || im > im0 || (im == im0 && w > w0)) {
+            i1 = i0;
+            w1 = w0;
+            im1 = im0;
+            i0 = int(i);
+            w0 = w;
+            im0 = im;
+        } else if (i1 < 0 || im > im1 || (im == im1 && w > w1)) {
+            i1 = int(i);
+            w1 = w;
+            im1 = im;
+        }
+    }
+    if (i0 < 0) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float a = w0;
+    float b = 0.0;
+    if (i1 >= 0) {
+        if (im0 > im1) {
+            b = w1 * (1.0 - a);
+        } else {
+            b = w1;
+            const float sum = a + b;
+            if (sum > 1.0) {
+                a /= sum;
+                b /= sum;
+            }
+        }
+    }
+    weight = a + b;
+    const float lod = roughness * scene->iblParams.z;
+    float3 result = float3(0.0, 0.0, 0.0);
+    for (int k = 0; k < 2; ++k) {
+        const int index = k == 0 ? i0 : i1;
+        const float w = k == 0 ? a : b;
+        if (index < 0 || w <= 0.0) {
+            continue;
+        }
+        ProbeGpu *probe = &scene->probes[index];
+        const float3 center = probe->centerBlend.xyz;
+        const float3 extents = probe->extentsImportance.xyz;
+        // the ray leaves the box at the nearest of the three far faces (a direction component near 0 never leaves through its axis)
+        const float3 safeDir = float3(abs(dir.x) < 1e-5 ? 1e-5 : dir.x, abs(dir.y) < 1e-5 ? 1e-5 : dir.y, abs(dir.z) < 1e-5 ? 1e-5 : dir.z);
+        const float3 inv = float3(1.0, 1.0, 1.0) / safeDir;
+        const float3 t1 = (center + extents - p) * inv;
+        const float3 t2 = (center - extents - p) * inv;
+        const float3 tFar = max(t1, t2);
+        const float t = max(min(tFar.x, min(tFar.y, tFar.z)), 0.0);
+        const float3 sampleDir = p + dir * t - center;
+        result += probeMap.SampleLevel(iblSampler, float4(sampleDir, float(probe->info.x)), lod).rgb * w;
+    }
+    return result;
+}
+
+float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao) {
     if (scene->iblParams.y < 0.5) {
         const float diffuseAo = gtao >= 1.0 ? 1.0 : multiBounceAo(gtao, baseColor);
         return scene->ambient.xyz * baseColor * (1.0 - metallic) * (occlusion * diffuseAo);
@@ -46,7 +128,13 @@ float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float
     const float nDotV = max(dot(n, v), 1e-4);
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
     const float2 ab = brdfLut.SampleLevel(iblSampler, float2(nDotV, roughness), 0).rg;
-    const float3 radiance = specularMap.SampleLevel(iblSampler, reflect(-v, n), roughness * scene->iblParams.z).rgb;
+    float3 radiance = specularMap.SampleLevel(iblSampler, reflect(-v, n), roughness * scene->iblParams.z).rgb;
+    if (scene->probeInfo.x != 0) {
+        // the probes carry the environment's intensity already (baked in), the final multiplication below must not scale them again
+        float probeWeight;
+        const float3 probes = probeRadiance(scene, worldPosition, reflect(-v, n), roughness, probeWeight);
+        radiance = radiance * (1.0 - probeWeight) + probes / max(scene->iblParams.x, 1e-4);
+    }
     const float3 irradiance = irradianceMap.SampleLevel(iblSampler, n, 0).rgb;
     const float3 singleScatter = f0 * ab.x + ab.y;
     const float missing = max(1.0 - (ab.x + ab.y), 0.0);
@@ -162,6 +250,7 @@ static const uint DEBUG_OVERDRAW = 10;
 static const uint DEBUG_CLUSTERS = 11;
 static const uint DEBUG_DECALS = 12;
 static const uint DEBUG_GTAO = 13;
+static const uint DEBUG_REFLECTIONS = 14;
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -318,8 +407,19 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         const float3 tint = (scene->cameraForward.w > 0.0 && viewDepth < scene->cameraForward.w) ? tints[cascade] : float3(0.5, 0.5, 0.5);
         return float4(tint * (0.35 + 0.65 * saturate(n.y * 0.5 + 0.5)), 1.0);
     }
+    if (mode == DEBUG_REFLECTIONS) {
+        // the specular light of the reflection vector at the pixel's roughness; outside every probe the global environment at a quarter of the brightness
+        const float3 r = reflect(-v, n);
+        const float3 environment = specularMap.SampleLevel(iblSampler, r, roughness * scene->iblParams.z).rgb * scene->iblParams.x;
+        float probeWeight = 0.0;
+        float3 probes = float3(0.0, 0.0, 0.0);
+        if (scene->probeInfo.x != 0) {
+            probes = probeRadiance(scene, input.worldPosition, r, roughness, probeWeight);
+        }
+        return float4((environment * (1.0 - probeWeight) + probes) * lerp(0.25, 1.0, probeWeight), 1.0);
+    }
     if (mode == DEBUG_IBL_ONLY) {
-        return float4(ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion, gtao), 1.0);
+        return float4(ambientLight(scene, input.worldPosition, n, v, base.rgb, metallic, roughness, occlusion, gtao), 1.0);
     }
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
@@ -369,7 +469,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_LIGHT_COUNT) {
         return float4(litLights == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(litLights) / 8.0), 1.0);
     }
-    color += ambientLight(scene, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao);
+    color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene->cameraExposure.w, alpha);

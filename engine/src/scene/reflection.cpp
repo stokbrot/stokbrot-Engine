@@ -266,6 +266,11 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("fadeDistance", &Decal::fadeDistance).range(0.1, 100000.0).tooltip("Metres from the camera where it has faded out")
         .field("normalStrength", &Decal::normalStrength).range(0.0, 4.0).step(0.05)
         .field("serial", &Decal::serial).range(0, 1000000000).tooltip("Spawn order: lower = older (the renderer keeps the newest)");
+    registry.registerComponent<ReflectionProbe>("ReflectionProbe")
+        .field("extents", &ReflectionProbe::extents).range(0.1, 1000.0).step(0.1).tooltip("Half size of the influence box in metres (axis-aligned, centred on the entity)")
+        .field("blendDistance", &ReflectionProbe::blendDistance).range(0.0, 100.0).step(0.1).tooltip("Metres inside the box faces over which the probe fades out")
+        .field("resolution", &ReflectionProbe::resolution).range(32, 512).tooltip("Side of the captured faces in pixels")
+        .field("importance", &ReflectionProbe::importance).range(-100, 100).tooltip("Overlapping probes: the higher wins, equal ones are mixed");
     registry.registerComponent<ParticleEmitter>("ParticleEmitter")
         .field("effect", &ParticleEmitter::effect).tooltip("Name of a project://particles/<name>.json (unknown = nothing)")
         .field("rateScale", &ParticleEmitter::rateScale).range(0.0, 100.0).step(0.05).tooltip("Multiplies the effect's rate")

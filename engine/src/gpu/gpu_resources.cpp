@@ -352,8 +352,8 @@ GpuImageHandle GpuDevice::createImage(const GpuImageDesc &desc, std::string *err
     if (desc.layers == 0 || desc.layers > 2048) {
         return fail(std::format("{} layers (1 to 2048 allowed)", desc.layers));
     }
-    if (desc.cube && (desc.layers != 6 || desc.width != desc.height)) {
-        return fail(std::format("a cube image needs 6 layers and a square size (got {} layers, {}x{})", desc.layers, desc.width, desc.height));
+    if (desc.cube && (desc.layers % 6 != 0 || desc.width != desc.height)) {
+        return fail(std::format("a cube image needs 6 layers (or a multiple of 6 for a cube array) and a square size (got {} layers, {}x{})", desc.layers, desc.width, desc.height));
     }
     const VkFormat format = toVk(desc.format);
     if (format == VK_FORMAT_UNDEFINED) {

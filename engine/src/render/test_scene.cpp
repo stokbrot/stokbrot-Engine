@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao", "probes"};
     return NAMES;
 }
 
@@ -872,6 +872,69 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.4f;
         scene.ambient[1] = 0.4f;
         scene.ambient[2] = 0.4f;
+        scene.ownLighting = true;
+    } else if (name == "probes") {
+        // Task 11.8a (decision 100): the sky alone cannot reflect the walls of the room; the probe baked in the middle of it can. The camera stands in the
+        // open front of the room (inside the probe's box), the spheres are on the floor in front of the orange back wall.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "probes_box", error);
+        const MeshHandle sphere = box.isNull() ? MeshHandle{} : renderer.createMesh(makeUvSphere(0.7f), "probes_sphere", error);
+        if (box.isNull() || sphere.isNull()) {
+            return false;
+        }
+        auto material = [&](const char *label, float r, float g, float b, float metallic, float roughness) {
+            MaterialDesc desc;
+            desc.baseColor[0] = r;
+            desc.baseColor[1] = g;
+            desc.baseColor[2] = b;
+            desc.metallic = metallic;
+            desc.roughness = roughness;
+            return renderer.createMaterial(desc, std::string("probes_") + label, error);
+        };
+        const MaterialHandle floor = material("floor", 0.55f, 0.55f, 0.55f, 0.0f, 0.12f);
+        const MaterialHandle orange = material("orange", 0.95f, 0.35f, 0.05f, 0.0f, 0.8f);
+        const MaterialHandle blue = material("blue", 0.1f, 0.25f, 0.95f, 0.0f, 0.8f);
+        const MaterialHandle chrome = material("chrome", 0.95f, 0.95f, 0.95f, 1.0f, 0.04f);
+        const MaterialHandle brushed = material("brushed", 0.9f, 0.75f, 0.45f, 1.0f, 0.3f);
+        const MaterialHandle glossy = material("glossy", 0.8f, 0.8f, 0.8f, 0.0f, 0.08f);
+        if (floor.isNull() || orange.isNull() || blue.isNull() || chrome.isNull() || brushed.isNull() || glossy.isNull()) {
+            return false;
+        }
+        auto add = [&](MeshHandle mesh, MaterialHandle surface, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = surface;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(box, floor, {0.0f, -0.1f, 0.0f}, {12.0f, 0.2f, 12.0f});     // floor, top at y = 0
+        add(box, orange, {0.0f, 2.0f, -5.1f}, {12.0f, 4.0f, 0.2f});     // back wall, front face at z = -5
+        add(box, blue, {-6.1f, 2.0f, 0.0f}, {0.2f, 4.0f, 12.0f});       // left wall, inner face at x = -6
+        add(sphere, chrome, {-1.8f, 0.7f, -1.0f}, {1.0f, 1.0f, 1.0f});
+        add(sphere, brushed, {0.0f, 0.7f, -2.0f}, {1.0f, 1.0f, 1.0f});
+        add(sphere, glossy, {1.8f, 0.7f, -1.0f}, {1.0f, 1.0f, 1.0f});
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.3f;
+        sun.direction[1] = -0.8f;
+        sun.direction[2] = -0.5f;
+        sun.intensity = 1.0f;
+        scene.lights = {sun};
+        RenderReflectionProbe probe;
+        probe.id = 1;
+        probe.position[0] = 0.0f;
+        probe.position[1] = 1.2f;
+        probe.position[2] = 0.0f;
+        probe.extents[0] = 6.0f;
+        probe.extents[1] = 3.0f;
+        probe.extents[2] = 6.0f;
+        probe.blendDistance = 1.0f;
+        probe.resolution = 128;
+        scene.reflectionProbes = {probe};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 1.7f, 4.5f};
+        scene.camera.target = {0.0f, 0.8f, -2.0f};
+        scene.camera.farPlane = 60.0f;
         scene.ownLighting = true;
     } else if (name == "particles" || name == "many_particles") {
         // Task 11.6 (decision 097): the decals scene's ground, wall and pillar with three effects. "puff": grey alpha-blended smoke rising from the ground

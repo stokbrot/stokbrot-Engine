@@ -95,6 +95,16 @@ struct Decal {
     int64_t serial = 0;                  // spawn order (the facade counter); lower = older
 };
 
+// A box reflection probe (Task 11.8a, decision 100): the entity's world position is where the scene is captured from and the centre of the influence
+// box (axis-aligned in world space: the rotation and scale of the entity are ignored). `extents` is the half size of the box in metres. The renderer
+// bakes the probe once when the scene shows up and again when a field or the position changes (Renderer::requestProbeBake does it on demand).
+struct ReflectionProbe {
+    glm::vec3 extents{5.0f, 5.0f, 5.0f};
+    float blendDistance = 1.0f; // metres inside the faces of the box over which the probe fades into the global environment
+    int resolution = 128;       // side of the captured faces (32 .. 512); the prefiltered map is 128
+    int importance = 0;         // overlapping probes: higher wins, equal ones are mixed
+};
+
 // A GPU particle emitter (Task 11.6, decision 097): the entity's transform places it, the effect points along local +Z. `effect` is the name of a
 // project://particles/<name>.json; an unknown name emits nothing. The burst of the effect fires when the entity first shows up in a frame.
 struct ParticleEmitter {

@@ -211,12 +211,14 @@ struct QuadDraw {
 // (blue 1 to red 32, dark grey none); it turns the clustered lights on. Decals (Task 11.5) tints each pixel by the number of decals that touch it (blue 1
 // to red 4, dark grey none). Particles (Task 11.6) is the lit scene (raw) with every particle quad added in a flat orange: overdraw of the particles
 // shows as a brighter spot (it runs the particle passes even with render.particles off). Gtao (Task 11.7) shows the screen-space occlusion that darkens the
-// ambient light (white = open; it runs the GTAO pass even with render.gtao off).
+// ambient light (white = open; it runs the GTAO pass even with render.gtao off). Reflections (Task 11.8a) shows the specular light the lit shader
+// reads for each pixel's reflection vector (at its roughness): from the reflection probes where they apply, from the global environment elsewhere,
+// the pixels outside every probe at a quarter of the brightness (it turns the probes on, and bakes them, even with render.reflection_probes off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -311,6 +313,23 @@ struct RenderParticleEmitter {
 inline constexpr uint32_t MAX_PARTICLE_EFFECTS = 64;
 inline constexpr uint32_t MAX_PARTICLE_EMITTERS = 256;
 
+// Task 11.8a (decision 100): a box reflection probe. The renderer bakes the lit scene seen from `position` into a cube map (six faces of
+// `resolution` pixels, prefiltered like the environment's specular map) and the lit shader reflects it, parallax-corrected by the axis-aligned box
+// position +- extents, wherever a fragment lies inside the box: fully inside by more than `blendDistance` from the box's faces, faded out
+// towards the faces, so the global environment shows through at the edge. Where boxes overlap the two with the highest `importance` (then the
+// highest weight) are mixed. `id` identifies the probe from frame to frame (a new id is baked); the probe is baked again when `version`,
+// `position` or `resolution` change, or on Renderer::requestProbeBake. The box is axis-aligned in world space (a rotation is ignored).
+struct RenderReflectionProbe {
+    uint32_t id = 0;
+    uint32_t version = 0;
+    float position[3] = {0, 0, 0};
+    float extents[3] = {5, 5, 5}; // half size of the box in metres
+    float blendDistance = 1.0f;   // metres inside the box over which the weight rises from 0 (at a face) to 1
+    uint32_t resolution = 128;    // side of the baked faces, 32 .. 512 (the prefiltered map is always 128)
+    int32_t importance = 0;
+};
+inline constexpr uint32_t MAX_REFLECTION_PROBES = 8; // probes baked and shaded at once (the first ones of the list)
+
 struct RenderList {
     RenderCamera camera;
     uint32_t owner = 0;        // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw is owner-only or hidden from it
@@ -323,6 +342,7 @@ struct RenderList {
     std::span<const RenderLight> lights;
     std::span<const RenderDecal> decals; // Task 11.5: oldest first; with more than RenderView::decalLimit the newest are kept
     std::span<const RenderParticleEmitter> particles; // Task 11.6: at most MAX_PARTICLE_EMITTERS are read
+    std::span<const RenderReflectionProbe> reflectionProbes; // Task 11.8a: at most MAX_REFLECTION_PROBES are read
 };
 
 // Task 5.5: the sun's cascaded shadow maps. The first directional light with RenderLight::castsShadows is shadowed; the casters are the draws with
@@ -462,6 +482,12 @@ struct RenderView {
     bool gtao = false;
     float gtaoRadius = 1.0f;    // metres
     float gtaoIntensity = 2.0f; // exponent of the occlusion
+    // Task 11.8a (render.reflection_probes, decision 100): RenderList::reflectionProbes are baked (the first frame they appear, and again when they
+    // change) and applied by the lit shader to the specular ambient light. Lit views with a perspective camera only; the debug view Reflections turns
+    // it on. Off, or no probes in the list: nothing is created and the picture is exactly the one without it.
+    bool reflectionProbes = false;
+    // False holds the baking back (the scene is still loading); the probes already baked keep working.
+    bool probeBakeAllowed = true;
     uint32_t particleCapacity = 16384;
     float particleDeltaSeconds = 1.0f / 60.0f;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
@@ -543,6 +569,14 @@ class STOK_API Renderer {
     // is also copied to the readback buffer, replacing the previous capture. Main thread only.
     void renderFrame(const RenderView &view, bool captureForReadback);
 
+    // Task 11.8a: bake the reflection probes again at the start of the next lit frame that has some (id 0xFFFFFFFF = all of them; scene content that
+    // moved or changed since the first bake is not noticed otherwise). The bake renders six extra frames per probe into a square target and
+    // restores the size afterwards; it is outside the frame budget (stats render.reflection_probes.bakeMs).
+    void requestProbeBake(uint32_t id = 0xFFFFFFFFu);
+    // The prefiltered map of the probe in `slot` (0 .. MAX_REFLECTION_PROBES - 1): mip `mip` as six size x size faces (+X -X +Y -Y +Z -Z, RGBA floats,
+    // row 0 at the top), for tests. Waits for the GPU. False and a message if that slot was never baked.
+    bool readProbeMap(uint32_t slot, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error);
+
     // The picture of the last frame rendered with captureForReadback, as the 8-bit sRGB RGBA a PNG holds. Waits until the
     // GPU is idle. False and a message if no frame was captured yet.
     bool readLastCapture(ImageRgba8 *out, std::string *error);
@@ -584,6 +618,7 @@ class STOK_API Renderer {
 
   private:
     explicit Renderer(std::unique_ptr<Impl> impl);
+    void bakeReflectionProbes(const RenderView &view); // Task 11.8a: at the start of renderFrame
     std::unique_ptr<Impl> impl_;
 };
 

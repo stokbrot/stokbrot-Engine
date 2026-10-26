@@ -8,7 +8,9 @@
 #include "render/post.hpp"
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
+#include "stok/render/camera.hpp"
 #include "render/gtao.hpp"
+#include "render/reflection_probes.hpp"
 #include "render/hiz.hpp"
 #include "render/light_clusters.hpp"
 #include "render/motion_vectors.hpp"
@@ -38,6 +40,8 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +50,7 @@
 #include <sstream>
 
 STOK_DEFINE_LOG_CATEGORY(Render, "render")
+STOK_DECLARE_LOG_CATEGORY(ProbesLog)
 
 namespace stok {
 
@@ -122,6 +127,7 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Clusters: return 11;
     case DebugView::Decals: return 12;
     case DebugView::Gtao: return 13;
+    case DebugView::Reflections: return 14;
     default: return 0;
     }
 }
@@ -168,6 +174,14 @@ struct DecalGpu {
 };
 static_assert(sizeof(DecalGpu) == 176);
 
+// Task 11.8a: one reflection probe (48 bytes), mirrored by ProbeGpu in shaders/lib/gpu_records.slang. Stored after the decals in the scene buffer.
+struct ProbeGpu {
+    float centerBlend[4];       // xyz capture point and box centre, w blend distance
+    float extentsImportance[4]; // xyz half extents, w importance
+    uint32_t info[4];           // x: slot in the probe cube array
+};
+static_assert(sizeof(ProbeGpu) == 48);
+
 // The head of the per-frame scene buffer, followed by the lights: SceneGpu in shaders/lib/mesh_common.slang.
 struct SceneGpu {
     float cameraExposure[4]; // xyz camera position, w exposure
@@ -201,8 +215,10 @@ struct SceneGpu {
     uint64_t decalIndices;
     uint64_t decals;
     uint32_t gtaoInfo[2];     // Task 11.7: x = 1: the lit shader reads the GTAO image (set 2, binding 8)
+    uint32_t probeInfo[2];    // Task 11.8a: x: number of reflection probes (ProbeGpu, stored after the decals; the cube array is set 2, binding 9)
+    uint64_t probes;
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8 + 16);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -518,6 +534,30 @@ struct Renderer::Impl {
     bool particleDebugThisFrame = false;
     uint32_t particleEmittersThisFrame = 0;
     int64_t particleFrames = 0;
+    // Task 11.8a (decision 100): reflection probes. `probes` is made when the first bake runs. Slot i holds the probe at position i of the list.
+    struct ProbeSlot {
+        bool baked = false;
+        uint32_t id = 0;
+        uint32_t version = 0;
+        uint32_t resolution = 0;
+        float position[3] = {0, 0, 0};
+        uint64_t environmentKey = 0;
+    };
+    ReflectionProbes probes;
+    ProbeSlot probeSlots[ReflectionProbes::MAX_PROBES];
+    std::vector<uint32_t> probeRequested; // ids to bake again at the next opportunity
+    bool probeRequestAll = false;
+    bool probeBaking = false;             // inside a bake (its six frames are ordinary frames of this renderer)
+    bool probeFailed = false;             // creating the probe resources failed once: not tried again
+    bool probesThisFrame = false;
+    uint32_t probeCountThisFrame = 0;
+    uint32_t probeSubmittedThisFrame = 0;
+    uint32_t probeDroppedThisFrame = 0;
+    int64_t probeBakes = 0;
+    int64_t probeFrames = 0;              // frames that shaded probes
+    double probeBakeMsLast = 0.0;         // the last bake of one probe, in milliseconds
+    double probeBakeMsTotal = 0.0;
+    void writeProbeDescriptor();
     MaterialHandle decalMaterial; // the bullet hole, made when the first decal without a material of its own is submitted
     TextureHandle decalTextures[2];
     bool createTaaTargets(std::string *error);
@@ -1048,6 +1088,21 @@ void Renderer::Impl::writeAoDescriptor() {
     vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
 }
 
+// Task 11.8a: binding 9 of the lit shader's set points at the probe cube array (the GPU must be idle: the set is shared by both frames in flight)
+void Renderer::Impl::writeProbeDescriptor() {
+    if (shadowSet == VK_NULL_HANDLE || !probes.created()) {
+        return;
+    }
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, probes.arrayView(), VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = shadowSet;
+    write.dstBinding = 9;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
+}
+
 // Task 11.2: the TAA histories at the target size, read by the post chain as its inputs 1 and 2. A new history starts empty.
 bool Renderer::Impl::createTaaTargets(std::string *error) {
     if (!taa.resize(width, height, sceneWidth, sceneHeight, hdrView, motion.view(), depthView, post.exposureView(), hdrView, error)) {
@@ -1526,7 +1581,7 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     }
 
     // + 6 sampled images and 2 samplers and a set for the shadow maps and the environment maps (Task 5.5, 5.6, 5.7)
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 6}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 8}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
@@ -1755,7 +1810,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!gtao.create(*device, *vfs, error) || !gtao.resize(sceneWidth, sceneHeight, depthView, error)) { // Task 11.7
         return false;
     }
-    const VkDescriptorSetLayoutBinding bindings[9] = {
+    const VkDescriptorSetLayoutBinding bindings[10] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1765,9 +1820,17 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         {6, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.7: the GTAO result
+        {9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.8a: the reflection probe cube array (unbound until the first bake)
     };
+    // only binding 9 may stay unwritten: the lit shader reads it only when SceneGpu::probeInfo.x is not 0
+    VkDescriptorBindingFlags bindingFlags[10] = {};
+    bindingFlags[9] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    VkDescriptorSetLayoutBindingFlagsCreateInfo layoutFlags{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+    layoutFlags.bindingCount = 10;
+    layoutFlags.pBindingFlags = bindingFlags;
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutInfo.bindingCount = 9;
+    layoutInfo.pNext = &layoutFlags;
+    layoutInfo.bindingCount = 10;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1853,6 +1916,10 @@ void Renderer::Impl::destroyPipelines() {
     meshlets.destroy();
     hiz.destroy();
     gtao.destroy();
+    probes.destroy(); // the GPU is idle here; the slots must be baked again
+    for (Impl::ProbeSlot &slot : probeSlots) {
+        slot = {};
+    }
     taa.destroy();
     clusters.destroy();
     particles.destroy();
@@ -2432,11 +2499,151 @@ void Renderer::Impl::destroyUi() {
     imgui = nullptr;
 }
 
+// Task 11.8a (decision 100): bakes the reflection probes of the list that are new or changed (see RenderReflectionProbe), at the start of a lit frame
+// with a perspective camera. Every probe is six ordinary frames of this renderer (the lit pass with the sky, the lights and the shadows, without the
+// probes, TAA, GTAO, particles, post chain and UI) into a square target, read back and prefiltered into the probe cube array; the target is
+// restored to the window's size afterwards. The GPU is idle for the whole bake (outside the frame budget; stats render.reflection_probes.bakeMs).
+void Renderer::bakeReflectionProbes(const RenderView &view) {
+    Impl &im = *impl_;
+    const size_t total = std::min<size_t>(view.list.reflectionProbes.size(), ReflectionProbes::MAX_PROBES);
+    if (im.probeBaking || im.probeFailed || total == 0 || !view.probeBakeAllowed || view.list.draws.empty() ||
+        !(view.reflectionProbes || view.debugView == DebugView::Reflections) || unlitDebugView(view.debugView) || im.vfs == nullptr) {
+        return;
+    }
+    const float *vp = view.list.camera.viewProjection;
+    if (!(std::abs(vp[3]) + std::abs(vp[7]) + std::abs(vp[11]) > 1e-6f)) {
+        return;
+    }
+    // what a probe's picture depends on besides its own fields: the global environment (the sky and the light it gives)
+    uint64_t key = 1469598103934665603ull;
+    const auto mix = [&key](const void *data, size_t bytes) {
+        const auto *p = static_cast<const uint8_t *>(data);
+        for (size_t i = 0; i < bytes; ++i) {
+            key = (key ^ p[i]) * 1099511628211ull;
+        }
+    };
+    const EnvironmentSettings &env = view.environment;
+    const uint32_t mode = static_cast<uint32_t>(env.mode);
+    const void *hdri = env.hdri.get();
+    mix(&mode, sizeof(mode));
+    mix(env.sunDirection, sizeof(env.sunDirection));
+    mix(env.color, sizeof(env.color));
+    mix(&hdri, sizeof(hdri));
+    mix(&env.intensity, sizeof(env.intensity));
+    std::vector<uint32_t> dirty;
+    for (size_t i = 0; i < total; ++i) {
+        const RenderReflectionProbe &probe = view.list.reflectionProbes[i];
+        const Impl::ProbeSlot &slot = im.probeSlots[i];
+        const uint32_t resolution = std::clamp(probe.resolution, ReflectionProbes::MIN_FACE, ReflectionProbes::MAX_FACE);
+        const bool requested = im.probeRequestAll || std::find(im.probeRequested.begin(), im.probeRequested.end(), probe.id) != im.probeRequested.end();
+        const bool moved = std::memcmp(slot.position, probe.position, sizeof(slot.position)) != 0;
+        if (!slot.baked || slot.id != probe.id || slot.version != probe.version || slot.resolution != resolution || slot.environmentKey != key || moved ||
+            requested) {
+            dirty.push_back(static_cast<uint32_t>(i));
+        }
+    }
+    if (dirty.empty()) {
+        return;
+    }
+    STOK_PROFILE_ZONE("Renderer bakeReflectionProbes");
+    im.probeRequestAll = false;
+    im.probeRequested.clear();
+    GpuDevice &device = *im.device;
+    device.waitIdle();
+    std::string error;
+    if (!im.probes.ensure(device, *im.vfs, &error)) {
+        STOK_LOG_ERROR(ProbesLog, "the reflection probes are off: {}", error);
+        im.probeFailed = true;
+        return;
+    }
+    im.probeBaking = true;
+    const uint32_t outputWidth = im.width;
+    const uint32_t outputHeight = im.height;
+    // the six look directions and up vectors of the cube faces (+X -X +Y -Y +Z -Z)
+    const glm::vec3 forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const glm::vec3 ups[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+    for (const uint32_t index : dirty) {
+        const auto start = std::chrono::steady_clock::now();
+        const RenderReflectionProbe &probe = view.list.reflectionProbes[index];
+        const uint32_t resolution = std::clamp(probe.resolution, ReflectionProbes::MIN_FACE, ReflectionProbes::MAX_FACE);
+        im.retireTarget();
+        if (!im.createTarget(resolution, resolution, &error)) {
+            STOK_LOG_ERROR(ProbesLog, "cannot make the {0}x{0} bake target: {1}", resolution, error);
+            im.probeFailed = true;
+            break;
+        }
+        const glm::vec3 eye(probe.position[0], probe.position[1], probe.position[2]);
+        const float farPlane = std::max(2.0f * glm::length(glm::vec3(probe.extents[0], probe.extents[1], probe.extents[2])), 20.0f);
+        const glm::mat4 projection = makePerspective(glm::radians(90.0f), 1.0f, 0.05f, farPlane);
+        std::vector<float> faces[6];
+        bool ok = true;
+        for (int face = 0; face < 6 && ok; ++face) {
+            const glm::mat4 viewProjection = projection * makeLookAt(eye, eye + forwards[face], ups[face]);
+            RenderView bake = view;
+            std::memcpy(bake.list.camera.viewProjection, &viewProjection[0][0], sizeof(float) * 16);
+            std::memcpy(bake.list.camera.previousViewProjection, &viewProjection[0][0], sizeof(float) * 16);
+            std::copy(probe.position, probe.position + 3, bake.list.camera.position);
+            bake.list.owner = 0;
+            bake.list.particles = {};
+            bake.list.reflectionProbes = {};
+            bake.reflectionProbes = false;
+            bake.probeBakeAllowed = false;
+            bake.debugView = DebugView::None;
+            bake.offscreen = true;
+            bake.exposure = 1.0f; // the picture is the radiance; the frame that reflects it applies its own exposure
+            bake.post.enabled = false;
+            bake.taa = bake.jitter = bake.motionVectors = bake.gtao = bake.particles = false;
+            bake.renderScale = 1.0f;
+            bake.sharpness = 0.0f;
+            bake.resetHistory = false;
+            bake.occlusion = false;
+            bake.quads = {};
+            bake.debugLines = {};
+            bake.debugLinesOverlay = {};
+            bake.ui = nullptr;
+            bake.uiInput = nullptr;
+            bake.uiLayer = nullptr;
+            renderFrame(bake, true);
+            ok = readLastHdrCapture(&faces[face], &error);
+        }
+        // back to the window's size, whatever happened
+        im.retireTarget();
+        STOK_VERIFY(im.createTarget(outputWidth, outputHeight, &error), "cannot restore the render target after a probe bake: {}", error);
+        if (!ok) {
+            STOK_LOG_ERROR(ProbesLog, "probe {} was not baked: {}", probe.id, error);
+            im.probeFailed = true;
+            break;
+        }
+        device.waitIdle();
+        const std::vector<float> *pointers[6] = {&faces[0], &faces[1], &faces[2], &faces[3], &faces[4], &faces[5]};
+        if (!im.probes.bake(index, resolution, pointers, &error)) {
+            STOK_LOG_ERROR(ProbesLog, "probe {} was not baked: {}", probe.id, error);
+            im.probeFailed = true;
+            break;
+        }
+        im.writeProbeDescriptor();
+        Impl::ProbeSlot &slot = im.probeSlots[index];
+        slot.baked = true;
+        slot.id = probe.id;
+        slot.version = probe.version;
+        slot.resolution = resolution;
+        std::copy(probe.position, probe.position + 3, slot.position);
+        slot.environmentKey = key;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        im.probeBakeMsLast = ms;
+        im.probeBakeMsTotal += ms;
+        ++im.probeBakes;
+        STOK_LOG_INFO(ProbesLog, "probe {} baked at {}x{} in {:.1f} ms", probe.id, resolution, resolution, ms);
+    }
+    im.probeBaking = false;
+}
+
 void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     impl_->lightsSubmitted += static_cast<int64_t>(view.list.lights.size());
     STOK_PROFILE_ZONE("Renderer renderFrame");
     GpuDevice &device = *impl_->device;
     impl_->pipelinesAtFrameStart = device.pipelineStats().created;
+    bakeReflectionProbes(view);
     device.beginFrame();
     GpuDevice::Impl &gpu = gpuInternal(device);
     const VkCommandBuffer commands = gpu.frames[gpu.currentSlot].commands;
@@ -3885,6 +4092,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     decalsThisFrame = false;
     decalSelected.clear();
     decalCountThisFrame = decalDroppedThisFrame = decalSubmittedThisFrame = 0;
+    probesThisFrame = false;
+    probeCountThisFrame = probeSubmittedThisFrame = probeDroppedThisFrame = 0;
     particlesThisFrame = false;
     particleDebugThisFrame = false;
     particleEmittersThisFrame = 0;
@@ -4641,7 +4850,23 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         lightsDropped += static_cast<int64_t>(view.list.lights.size() - count);
         lightsShaded += static_cast<int64_t>(count);
         const size_t decalCount = decalSelected.size();
-        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu);
+        // Task 11.8a: the probes the shader applies: the first ones of the list that are baked (a probe not baked yet, or waiting for the assets, is skipped)
+        std::array<uint32_t, ReflectionProbes::MAX_PROBES> probeSelected;
+        size_t probeCount = 0;
+        if ((view.reflectionProbes || view.debugView == DebugView::Reflections) && probes.created()) {
+            const size_t total = view.list.reflectionProbes.size();
+            probeSubmittedThisFrame = static_cast<uint32_t>(total);
+            const size_t limit = std::min<size_t>(total, ReflectionProbes::MAX_PROBES);
+            const float *vp = view.list.camera.viewProjection;
+            const bool perspective = std::abs(vp[3]) + std::abs(vp[7]) + std::abs(vp[11]) > 1e-6f;
+            for (size_t i = 0; i < limit && perspective; ++i) {
+                if (probeSlots[i].baked && probeSlots[i].id == view.list.reflectionProbes[i].id) {
+                    probeSelected[probeCount++] = static_cast<uint32_t>(i);
+                }
+            }
+            probeDroppedThisFrame = static_cast<uint32_t>(total - probeCount);
+        }
+        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu) + probeCount * sizeof(ProbeGpu);
         ensure(frame.sceneBuffer, frame.sceneCapacity, bytes, sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
         auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
         *scene = {};
@@ -4782,6 +5007,26 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                     scene->clusterGrid[3] &= ~2u;
                 }
             }
+        }
+        if (probeCount > 0) {
+            STOK_PROFILE_ZONE("upload probes");
+            auto *probeRecords = reinterpret_cast<ProbeGpu *>(reinterpret_cast<uint8_t *>(scene) + sizeof(SceneGpu) + count * sizeof(LightGpu) +
+                                                         decalCount * sizeof(DecalGpu));
+            for (size_t k = 0; k < probeCount; ++k) {
+                const RenderReflectionProbe &probe = view.list.reflectionProbes[probeSelected[k]];
+                ProbeGpu &out = probeRecords[k];
+                out = {};
+                std::copy(probe.position, probe.position + 3, out.centerBlend);
+                out.centerBlend[3] = std::max(probe.blendDistance, 0.0f);
+                std::copy(probe.extents, probe.extents + 3, out.extentsImportance);
+                out.extentsImportance[3] = static_cast<float>(probe.importance);
+                out.info[0] = probeSelected[k];
+            }
+            scene->probeInfo[0] = static_cast<uint32_t>(probeCount);
+            scene->probes = frame.sceneAddress + sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu);
+            probeCountThisFrame = static_cast<uint32_t>(probeCount);
+            probesThisFrame = true;
+            ++probeFrames;
         }
         bool haveCascades = false;
         if (shadowLight >= 0) {
@@ -5165,6 +5410,23 @@ bool Renderer::readEnvironmentMap(EnvironmentMap map, uint32_t mip, std::vector<
     return impl_->environment.readMap(map, mip, rgba, size, error);
 }
 
+void Renderer::requestProbeBake(uint32_t id) {
+    if (id == 0xFFFFFFFFu) {
+        impl_->probeRequestAll = true;
+    } else {
+        impl_->probeRequested.push_back(id);
+    }
+}
+
+bool Renderer::readProbeMap(uint32_t slot, uint32_t mip, std::vector<float> *rgba, uint32_t *size, std::string *error) {
+    STOK_PROFILE_ZONE("Renderer readProbeMap");
+    STOK_ASSERT(rgba != nullptr && size != nullptr, "readProbeMap needs output arguments");
+    if (!impl_->probes.created()) {
+        return fail(error, "no reflection probe was baked yet");
+    }
+    return impl_->probes.readMap(slot, mip, rgba, size, error);
+}
+
 uint32_t Renderer::width() const { return impl_->width; }
 uint32_t Renderer::height() const { return impl_->height; }
 int64_t Renderer::framesRendered() const { return impl_->frames; }
@@ -5282,6 +5544,16 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.clusters.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().maxPerCluster));
     stats.setCounter("render.clusters.bytes", static_cast<int64_t>(impl_->clusters.bytes()));
     // Task 11.5: decals (decision 096). overflow/maxPerCluster/entries are the GPU's, two frames late.
+    // Task 11.8a: reflection probes (decision 100). bakes/bakeMs are the work done at the start of a frame, outside the frame's own cost.
+    stats.setCounter("render.reflection_probes.active", impl_->probesThisFrame ? 1 : 0);
+    stats.setCounter("render.reflection_probes.inUse", static_cast<int64_t>(impl_->probeCountThisFrame));
+    stats.setCounter("render.reflection_probes.submitted", static_cast<int64_t>(impl_->probeSubmittedThisFrame));
+    stats.setCounter("render.reflection_probes.dropped", static_cast<int64_t>(impl_->probeDroppedThisFrame));
+    stats.setCounter("render.reflection_probes.frames", impl_->probeFrames);
+    stats.setCounter("render.reflection_probes.bakes", impl_->probeBakes);
+    stats.setCounter("render.reflection_probes.bakeMs", static_cast<int64_t>(std::llround(impl_->probeBakeMsLast)));
+    stats.setCounter("render.reflection_probes.bakeMsTotal", static_cast<int64_t>(std::llround(impl_->probeBakeMsTotal)));
+    stats.setCounter("render.reflection_probes.bytes", static_cast<int64_t>(impl_->probes.bytes()));
     stats.setCounter("render.decals.active", impl_->decalsThisFrame ? 1 : 0);
     stats.setCounter("render.decals.count", static_cast<int64_t>(impl_->decalCountThisFrame));
     stats.setCounter("render.decals.submitted", static_cast<int64_t>(impl_->decalSubmittedThisFrame));
@@ -5352,7 +5624,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5607,6 +5879,8 @@ void registerRenderCVars(CVarRegistry &registry) {
                              return (v >= 0.01 && v <= 1.0) ? std::string() : "must be between 0.01 and 1";
                          });
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
+    registry.add<bool>("render.reflection_probes", true,
+                       "Box reflection probes: baked from the scene at load and reflected parallax-corrected by the lit shader (Task 11.8a, decision 100)");
     registry.add<bool>("render.decals", true, "Box-projected decals applied in the lit shader (base colour, normal, roughness; Task 11.5, decision 096)");
     registry.add<int64_t>("render.decals.max", 256, "Most decals shaded per frame and the size of the gameplay decal pool (oldest are reused first; 1..1024)");
     registry.add<bool>("render.particles", true, "GPU particles: emitters are simulated in compute passes and drawn as soft billboards after the opaque scene (Task 11.6, decision 097)");

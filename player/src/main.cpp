@@ -937,6 +937,7 @@ int main(int argc, char **argv) {
         renderView.decals = std::get<bool>(cvars.info("render.decals")->value);
         renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
         renderView.gtao = std::get<bool>(cvars.info("render.gtao")->value);
+        renderView.reflectionProbes = std::get<bool>(cvars.info("render.reflection_probes")->value); // Task 11.8a
         renderView.gtaoRadius = static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
         renderView.gtaoIntensity = static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
         renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
@@ -1379,6 +1380,7 @@ int main(int argc, char **argv) {
                 }
                 if (renderer && sceneRuntime) {
                     renderView.list = sceneRuntime->renderList();
+                    renderView.probeBakeAllowed = !(assets && assets->busy()); // Task 11.8a: bake once the scene's assets are in
                     if (renderView.list.lights.empty()) { // no light entities yet (Task 5.3): the player's default sun
                         renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
                     }
@@ -1408,6 +1410,7 @@ int main(int argc, char **argv) {
                     renderView.list.draws = testScene->draws;
                     renderView.list.decals = testScene->decals;
                     renderView.list.particles = testScene->particles;
+                    renderView.list.reflectionProbes = testScene->reflectionProbes;
                     renderView.list.owner = testScene->owner;
                     {
                         stok::Camera viewModelCamera = testScene->camera;

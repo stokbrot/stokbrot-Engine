@@ -48,6 +48,8 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //                that turned a little to the left: the motion vectors are the camera motion everywhere except on the moving box.
 //   taa          (Task 11.2) thin leaning poles, a fence of thin slats and fine stripes on a wall: what aliases without anti-aliasing.
 //   particles    (Task 11.6) the decals scene's ground, wall and pillar with three emitters: rising smoke, a burst of sparks off the wall, a flame.
+//   probes       (Task 11.8a) an open-fronted room with a bright orange back wall and a blue left wall, a glossy floor, two metal spheres and a glossy
+//                dielectric one, and one reflection probe over the room: the walls show in the spheres only with the probe.
 //   many_particles (Task 11.6) the benchmark: ten big soft smoke emitters that fill the pool (render.particles.max).
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
@@ -68,6 +70,8 @@ struct TestScene {
     // Task 11.6: the particle emitters of the scene and the effects they use (buildTestScene already handed the effects to the renderer)
     std::vector<ParticleEffect> particleEffects;
     std::vector<RenderParticleEmitter> particles;
+    // Task 11.8a: the reflection probes of the scene; the player passes them on when render.reflection_probes is on
+    std::vector<RenderReflectionProbe> reflectionProbes;
     float ambient[3] = {0.0f, 0.0f, 0.0f};
     bool ownLighting = false;
     // Task 5.9: the owner of the view (RenderList::owner; draws with MeshDraw::owner = this are the owner's) and the field of view of the
