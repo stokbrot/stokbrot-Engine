@@ -13,7 +13,7 @@ Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week
 | No sign that the scene has unsaved changes: the project name and window title now end with ` *`, closing logs a warning | `scene_editing.*` (`revision()`), `editor_scene.*` (`dirty()`), `main.cpp` |
 | No way to look at the selection: F over the viewport focuses it | `viewport_tools.*`, `editor_camera.*` |
 | Delete only worked in the Hierarchy: it now also works over the viewport | `viewport_tools.cpp` |
-| First cook of a big glTF took minutes with no feedback | decision 100 (parallel textures, `--fast`, progress, Cancel) |
+| First cook of a big glTF took minutes with no feedback | decision 101 (parallel textures, `--fast`, progress, Cancel) |
 
 ## P1: blocks normal work
 

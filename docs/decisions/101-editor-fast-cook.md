@@ -1,4 +1,4 @@
-# 100 Editor cooks are fast (editor quality), visible (JSON-lines progress) and cancellable
+# 101 Editor cooks are fast (editor quality), visible (JSON-lines progress) and cancellable
 
 - A 43-texture glTF took 5+ minutes in the editor (BC7 of 2048 px textures). The lever is resolution, not the encoder (BC7 quick mode was already on): `stok_cooker cook --fast` shrinks textures by powers of two to at most 512 px before the mip chain and records `quality = 1` in the cooked header (byte 12, was reserved; old files read as 0 = full, so no format bump). `needsCook(acceptFast)` treats a fast file as up to date for the editor and stale for a plain cook, so the player/release build cooks full quality over it.
 - A model's textures are compressed in parallel (cores-1 workers, one thread each). Progress goes to a JSON-lines file (`--progress-file`), which the editor polls: status bar, Assets panel progress bar. Cancel and shutdown terminate the cooker process (a half-written cooked file fails its size check and is cooked again), so closing the project during a cook no longer waits for the cooker.
