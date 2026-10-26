@@ -938,6 +938,10 @@ int main(int argc, char **argv) {
         renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
         renderView.gtao = std::get<bool>(cvars.info("render.gtao")->value);
         renderView.reflectionProbes = std::get<bool>(cvars.info("render.reflection_probes")->value); // Task 11.8a
+        renderView.ssr = std::get<bool>(cvars.info("render.ssr")->value); // Task 11.8b
+        renderView.ssrMaxSteps = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.ssr.max_steps")->value), 4, 256));
+        renderView.ssrThickness = static_cast<float>(std::get<double>(cvars.info("render.ssr.thickness")->value));
+        renderView.ssrIntensity = static_cast<float>(std::get<double>(cvars.info("render.ssr.intensity")->value));
         renderView.gtaoRadius = static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
         renderView.gtaoIntensity = static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
         renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));

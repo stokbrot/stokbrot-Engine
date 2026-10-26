@@ -22,6 +22,10 @@
 // Task 11.8a (decision 100): the baked reflection probes, one cube per probe slot (6 layers each), the same prefiltered layout as specularMap (the
 // binding is partially bound: nothing is behind it while SceneGpu::probeInfo.x is 0)
 [[vk::binding(9, 2)]] TextureCubeArray<float4> probeMap;
+// Task 11.8b (decision 102): the depth pyramid with the maximum of 2x2 per level (nearest surface, reversed-Z) and the previous frame's scene colour
+// (scene-referred radiance, mip chain), both partially bound: nothing is behind them while SceneGpu::ssrInfo.x is 0
+[[vk::binding(10, 2)]] Texture2D<float> ssrPyramid;
+[[vk::binding(11, 2)]] Texture2D<float4> ssrHistory;
 
 // The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
 // specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
@@ -120,7 +124,127 @@ float3 probeRadiance(SceneGpu *scene, float3 p, float3 dir, float roughness, out
     return result;
 }
 
-float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao) {
+// Task 11.8b (decision 102): screen-space reflections. Marches the reflection ray through the max depth pyramid in pixel space (the depth is affine in
+// screen space along a line, so z interpolates linearly; a cell whose nearest surface the ray stays in front of is skipped at a coarser level, a cell the
+// ray may dip behind is refined), then reads the previous frame's colour where the ray hit, reprojected by the camera motion. Returns the radiance in
+// the units of specularMap (before the final multiplication by iblParams.x) and the confidence in alpha: 0 = missed or left the screen (the caller
+// keeps the probe/IBL light), -1 = not traced at all (rough surface, history empty).
+static const float SSR_MAX_ROUGHNESS = 0.8;
+static const float SSR_RAY_LENGTH = 100.0;
+
+float4 traceSsr(SceneGpu *scene, float4 fragCoord, float3 worldPosition, float3 n, float3 v, float roughness) {
+    if (roughness > SSR_MAX_ROUGHNESS || scene->ssrInfo.y == 0) {
+        return float4(0.0, 0.0, 0.0, -1.0);
+    }
+    const float2 size = float2(float(scene->ssrInfo.z), float(scene->ssrInfo.w));
+    const int pyramidTop = int(scene->ssrDepth.z) - 1;
+    float3 dir = reflect(-v, n);
+    if (roughness > 0.04) {
+        // a per-pixel, per-frame jitter inside the lobe (interleaved gradient noise rotated by the frame seed); TAA averages it, the history mip blurs the rest
+        const float seed = scene->ssrParams.w;
+        const float a = frac(52.9829189 * frac(dot(fragCoord.xy, float2(0.06711056, 0.00583715)) + seed * 0.61803399));
+        const float b = frac(52.9829189 * frac(dot(fragCoord.xy, float2(0.00583715, 0.06711056)) + seed * 0.75487766 + 0.37));
+        const float phi = 6.2831853 * a;
+        const float cosTheta = 1.0 - 2.0 * b;
+        const float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+        const float3 jittered = normalize(dir + float3(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi)) * (roughness * roughness * 0.6));
+        if (dot(jittered, n) > 0.02) {
+            dir = jittered;
+        }
+    }
+    const float viewDepth = dot(worldPosition - scene->cameraExposure.xyz, scene->cameraForward.xyz);
+    const float3 origin = worldPosition + n * (0.01 + 0.004 * max(viewDepth, 0.0)); // off the surface, so the ray does not hit the pixel it starts in
+    float rayLength = SSR_RAY_LENGTH;
+    const float towards = dot(dir, scene->cameraForward.xyz);
+    if (towards < -1e-4) {
+        rayLength = min(rayLength, max(dot(origin - scene->cameraExposure.xyz, scene->cameraForward.xyz) - 0.1, 0.0) / (-towards)); // stop at the near plane
+    }
+    const float4 h0 = mul(scene->viewProj, float4(origin, 1.0));
+    const float4 h1 = mul(scene->viewProj, float4(origin + dir * rayLength, 1.0));
+    if (h0.w <= 1e-4 || h1.w <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float2 s0 = (h0.xy / h0.w * 0.5 + 0.5) * size;
+    const float2 s1 = (h1.xy / h1.w * 0.5 + 0.5) * size;
+    const float z0 = h0.z / h0.w;
+    const float2 d = s1 - s0;
+    const float dz = h1.z / h1.w - z0;
+    const float2 invD = float2(1.0, 1.0) / float2(abs(d.x) < 1e-6 ? 1e-6 : d.x, abs(d.y) < 1e-6 ? 1e-6 : d.y);
+    const float2 positive = float2(d.x >= 0.0 ? 1.0 : 0.0, d.y >= 0.0 ? 1.0 : 0.0);
+    // the part of the ray that is on the screen
+    float tMax = 1.0;
+    if (d.x > 0.0) { tMax = min(tMax, (size.x - s0.x) * invD.x); }
+    if (d.x < 0.0) { tMax = min(tMax, (0.0 - s0.x) * invD.x); }
+    if (d.y > 0.0) { tMax = min(tMax, (size.y - s0.y) * invD.y); }
+    if (d.y < 0.0) { tMax = min(tMax, (0.0 - s0.y) * invD.y); }
+    const float pixelLength = length(d);
+    const float eps = 0.001 / max(pixelLength, 1e-3);
+    // leave the pixel the ray starts in
+    float t;
+    {
+        const float2 cell = floor(s0);
+        const float2 tb = ((cell + positive) - s0) * invD;
+        t = min(tb.x, tb.y) + eps;
+    }
+    const float thickness = scene->ssrParams.y;
+    const uint steps = uint(scene->ssrParams.x);
+    int level = 0;
+    bool hit = false;
+    int2 hitCell = int2(0, 0);
+    float hitZ = 0.0;
+    for (uint i = 0; i < steps && t < tMax; ++i) {
+        const float2 position = s0 + d * t;
+        const float cellSize = float(1 << level);
+        const float2 cell = floor(position / cellSize);
+        const float2 tb = ((cell + positive) * cellSize - s0) * invD;
+        const float tExit = min(min(tb.x, tb.y), tMax);
+        const float zEnter = z0 + dz * t;
+        const float zExit = z0 + dz * tExit;
+        if (min(zEnter, zExit) <= 0.0) {
+            break; // beyond the far plane
+        }
+        const int2 levelSize = int2(max(int(size.x) >> level, 1), max(int(size.y) >> level, 1));
+        const int2 index = min(int2(cell), levelSize - 1);
+        const float surface = ssrPyramid.Load(int3(index, level));
+        const float zMin = min(zEnter, zExit);
+        if (zMin >= surface || surface <= 1e-7) { // in front of everything in the cell (or only sky): on to the next cell, a coarser level
+            t = tExit + eps;
+            level = min(level + 1, pyramidTop);
+        } else if (level > 0) {
+            level -= 1; // the ray may dip behind a surface in this cell: look at its quarters
+        } else {
+            const float rayZ = clamp(surface, zMin, max(zEnter, zExit));
+            const float behind = 1.0 / (scene->ssrDepth.x + scene->ssrDepth.y * rayZ) - 1.0 / (scene->ssrDepth.x + scene->ssrDepth.y * surface);
+            if (behind < thickness) {
+                hit = true;
+                hitCell = index;
+                hitZ = surface;
+                break;
+            }
+            t = tExit + eps; // behind a thin thing: the ray passes
+        }
+    }
+    if (!hit) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float2 hitUv = (float2(hitCell) + 0.5) / size;
+    const float w = 1.0 / (scene->ssrDepth.x + scene->ssrDepth.y * hitZ);
+    const float4 previous = mul(scene->ssrReproject, float4((hitUv * 2.0 - 1.0) * w, hitZ * w, w));
+    if (previous.w <= 1e-4) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    const float2 previousUv = previous.xy / previous.w * 0.5 + 0.5;
+    const float2 inside = min(min(previousUv, 1.0 - previousUv), min(hitUv, 1.0 - hitUv));
+    float confidence = saturate(min(inside.x, inside.y) / 0.08); // fades towards the border of the screen
+    confidence *= saturate((SSR_MAX_ROUGHNESS - roughness) / 0.25);
+    const float hitPixels = t * pixelLength;
+    const float lod = clamp(log2(max(1.0, roughness * hitPixels * 0.35)) + roughness * 2.0, 0.0, scene->ssrDepth.w - 1.0);
+    const float3 colour = ssrHistory.SampleLevel(iblSampler, previousUv, lod).rgb;
+    return float4(colour * (scene->ssrParams.z / max(scene->iblParams.x, 1e-4)), confidence);
+}
+
+float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao,
+                    float4 ssr) {
     if (scene->iblParams.y < 0.5) {
         const float diffuseAo = gtao >= 1.0 ? 1.0 : multiBounceAo(gtao, baseColor);
         return scene->ambient.xyz * baseColor * (1.0 - metallic) * (occlusion * diffuseAo);
@@ -134,6 +258,9 @@ float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, f
         float probeWeight;
         const float3 probes = probeRadiance(scene, worldPosition, reflect(-v, n), roughness, probeWeight);
         radiance = radiance * (1.0 - probeWeight) + probes / max(scene->iblParams.x, 1e-4);
+    }
+    if (ssr.a > 0.0) {
+        radiance = lerp(radiance, ssr.rgb, ssr.a); // the traced reflection where the ray hit, the probes and the environment elsewhere
     }
     const float3 irradiance = irradianceMap.SampleLevel(iblSampler, n, 0).rgb;
     const float3 singleScatter = f0 * ab.x + ab.y;
@@ -251,6 +378,7 @@ static const uint DEBUG_CLUSTERS = 11;
 static const uint DEBUG_DECALS = 12;
 static const uint DEBUG_GTAO = 13;
 static const uint DEBUG_REFLECTIONS = 14;
+static const uint DEBUG_SSR = 15;
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -390,6 +518,18 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_GTAO) {
         return float4(gtao, gtao, gtao, 1.0);
     }
+    // Task 11.8b: the traced reflection (not for the view model, blended materials, nor a frame without environment lighting)
+    float4 ssr = float4(0.0, 0.0, 0.0, -1.0);
+    if (scene->ssrInfo.x != 0 && scene->iblParams.y >= 0.5 && (draw->flags & 2u) == 0 && (material->info.x & 2u) == 0) {
+        ssr = traceSsr(scene, input.position, input.worldPosition, n, v, roughness);
+    }
+    if (mode == DEBUG_SSR) {
+        // grey: not traced, dark red: the ray missed or left the screen, else green by the confidence of the hit
+        if (ssr.a < 0.0) {
+            return float4(0.1, 0.1, 0.1, 1.0);
+        }
+        return float4(ssr.a > 0.0 ? float3(0.0, ssr.a, 0.0) : float3(0.35, 0.0, 0.0), 1.0);
+    }
     if (mode == DEBUG_DEPTH) {
         const float viewDepth = length(input.worldPosition - scene->cameraExposure.xyz);
         const float grey = 1.0 / (1.0 + max(viewDepth, 0.0) * 0.15); // 1 at the camera, 0.4 at 10 m, 0.12 at 50 m
@@ -419,7 +559,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         return float4((environment * (1.0 - probeWeight) + probes) * lerp(0.25, 1.0, probeWeight), 1.0);
     }
     if (mode == DEBUG_IBL_ONLY) {
-        return float4(ambientLight(scene, input.worldPosition, n, v, base.rgb, metallic, roughness, occlusion, gtao), 1.0);
+        return float4(ambientLight(scene, input.worldPosition, n, v, base.rgb, metallic, roughness, occlusion, gtao, ssr), 1.0);
     }
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
@@ -469,7 +609,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_LIGHT_COUNT) {
         return float4(litLights == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(litLights) / 8.0), 1.0);
     }
-    color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao);
+    color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao, ssr);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene->cameraExposure.w, alpha);

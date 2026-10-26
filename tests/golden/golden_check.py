@@ -591,6 +591,44 @@ c = c.get("counters", c)
 check("probes off: nothing baked, nothing created", c.get("render.reflection_probes.bakes") == 0 and c.get("render.reflection_probes.bytes") == 0,
       {k: v for k, v in c.items() if k.startswith("render.reflection_probes")})
 
+# Task 11.8b: screen-space reflections (decision 102). The scene `ssr` (a mirror floor, two boxes and two spheres under the sky) matches its golden and its debug
+# view (what was traced) matches too; render.ssr=false draws the picture without the reflections of the objects and creates nothing. With the cvar off the
+# existing pictures (the spheres under the sky, the probes) are the ones from before the change at tolerance 0.
+ssr_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=ssr", "--set", "render.taa=false", "--set", "render.environment=sky"]
+for variant, extra, golden in (("lit", ["--set", "render.ssr=true"], "ssr_320x180.png"), ("debug", ["--set", "render.debug_view=ssr"], "ssr_debug_320x180.png")):
+    shot_ssr, stats_ssr = tmp / f"ssr_{variant}.png", tmp / f"ssr_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "ssr_user"), "--frames", "6", "--screenshot", str(shot_ssr), "--stats", str(stats_ssr),
+         "--set", "gpu.validation=true"] + ssr_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"ssr {variant}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_ssr, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"ssr {variant}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_ssr.read_text()) if stats_ssr.exists() else {}
+    c = c.get("counters", c)
+    check(f"ssr {variant}: zero validation errors, the passes ran every frame",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.ssr.active") == 1
+          and c.get("render.ssr.frames") == 6, {k: v for k, v in c.items() if k.startswith("render.ssr") or k.startswith("gpu.v")})
+shot_ssr_off, stats_ssr_off = tmp / "ssr_off.png", tmp / "ssr_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "ssr_user"), "--frames", "6", "--screenshot", str(shot_ssr_off), "--stats", str(stats_ssr_off)] + ssr_args +
+    ["--set", "render.ssr=false"], capture_output=True, text=True, timeout=60)
+check("ssr off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_ssr_off, GOLDEN_DIR / "ssr_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("ssr off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_ssr_off.read_text()) if stats_ssr_off.exists() else {}
+c = c.get("counters", c)
+check("ssr off: nothing created, no pass ran", c.get("render.ssr.active") == 0 and c.get("render.ssr.bytes") == 0 and c.get("render.ssr.frames") == 0,
+      {k: v for k, v in c.items() if k.startswith("render.ssr")})
+for label, golden, scene_args, frames in (
+        ("spheres_sky", "spheres_sky_256x256.png", ["--set", "render.width=256", "--set", "render.height=256", "--set", "render.test_scene=spheres", "--set", "render.environment=sky"], "3"),
+        ("probes", "probes_320x180.png", rp_args + ["--set", "render.reflection_probes=true"], "6")):
+    shot_old = tmp / f"ssr_off_{label}.png"
+    r = subprocess.run([PLAYER, "--headless", "--user-dir", str(tmp / "ssr_user"), "--frames", frames, "--screenshot", str(shot_old), "--set", "render.ssr=false"] + scene_args,
+                       capture_output=True, text=True, timeout=60)
+    check(f"ssr off: {label} player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_old, GOLDEN_DIR / golden, "--tolerance", "0")
+    check(f"ssr off: {label} is the picture from before SSR (tolerance 0)", r.returncode == 0, r.stdout + r.stderr)
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

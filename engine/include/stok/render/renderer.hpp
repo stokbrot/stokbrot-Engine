@@ -214,11 +214,13 @@ struct QuadDraw {
 // ambient light (white = open; it runs the GTAO pass even with render.gtao off). Reflections (Task 11.8a) shows the specular light the lit shader
 // reads for each pixel's reflection vector (at its roughness): from the reflection probes where they apply, from the global environment elsewhere,
 // the pixels outside every probe at a quarter of the brightness (it turns the probes on, and bakes them, even with render.reflection_probes off).
+// Ssr (Task 11.8b) shows what the screen-space reflections do for each pixel: dark grey = not traced (rough surface, no history yet), dark red = the ray
+// missed or left the screen (the probes and the environment show), else the light the ray found weighted by its confidence (it runs the SSR passes even with render.ssr off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Ssr, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -486,6 +488,14 @@ struct RenderView {
     // change) and applied by the lit shader to the specular ambient light. Lit views with a perspective camera only; the debug view Reflections turns
     // it on. Off, or no probes in the list: nothing is created and the picture is exactly the one without it.
     bool reflectionProbes = false;
+    // Task 11.8b (render.ssr, render.ssr.max_steps, render.ssr.thickness, render.ssr.intensity, decision 102): screen-space reflections. The lit shader marches
+    // the reflection ray through a max depth pyramid of the pre-pass depth and reads the previous frame's colour where it hit; where it misses or leaves the
+    // screen the probes and the environment stay. Lit views with a perspective camera, the depth pre-pass and environment lighting only; the debug view Ssr
+    // turns it on (the hit is reprojected with RenderCamera::previousViewProjection). Off: nothing is created and the picture is exactly the one without it.
+    bool ssr = false;
+    uint32_t ssrMaxSteps = 48;
+    float ssrThickness = 0.5f; // metres a ray may pass behind a surface and still hit it
+    float ssrIntensity = 1.0f; // scales the traced light
     // False holds the baking back (the scene is still loading); the probes already baked keep working.
     bool probeBakeAllowed = true;
     uint32_t particleCapacity = 16384;

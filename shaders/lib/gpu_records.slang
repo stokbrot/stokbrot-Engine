@@ -80,6 +80,12 @@ struct SceneGpu {
     column_major float4x4 viewModelNoJitter;
     column_major float4x4 viewModelPrevious;
     float4 jitter;             // xy: this frame's jitter in NDC (0 without it), zw: unused
+    // Task 11.8b, screen-space reflections (decision 102): the lit shader ray marches the depth pyramid (set 2, binding 10) and reads the previous frame's
+    // colour (binding 11). ssrInfo.x = 1: it does; y = 1: the history holds the last frame; zw: the size of both images in pixels.
+    float4 ssrParams;          // x: most steps, y: thickness in metres, z: intensity, w: noise seed
+    float4 ssrDepth;           // linear depth = 1 / (x + y * depth); z: pyramid levels, w: history levels
+    uint4 ssrInfo;
+    column_major float4x4 ssrReproject; // this frame's jittered clip -> the previous frame's clip (the camera motion)
     // Task 11.4, clustered lights (engine/src/render/light_clusters.hpp): a froxel grid of light lists in the camera's view, found from the world
     // position with viewProjNoJitter. clusterGrid.w = 0: the lit shader loops over all lights as before.
     uint4 clusterGrid;         // xyz: tiles in x and y, slices in depth; w: 1 = the lit shader reads the lists

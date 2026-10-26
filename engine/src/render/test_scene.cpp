@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao", "probes"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao", "probes", "ssr"};
     return NAMES;
 }
 
@@ -935,6 +935,57 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.camera.position = {0.0f, 1.7f, 4.5f};
         scene.camera.target = {0.0f, 0.8f, -2.0f};
         scene.camera.farPlane = 60.0f;
+        scene.ownLighting = true;
+    } else if (name == "ssr") {
+        // Task 11.8b (decision 102): a dark mirror floor in front of a red box, a green box, a blue sphere and a chrome sphere under the sky. The floor reflects
+        // the objects (screen-space reflections, where the ray finds them) and the sky (the environment, where it misses); the chrome sphere reflects the floor
+        // and the other objects. No walls and no probe: the environment alone is what the rays fall back to.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "ssr_box", error);
+        const MeshHandle sphere = box.isNull() ? MeshHandle{} : renderer.createMesh(makeUvSphere(0.7f), "ssr_sphere", error);
+        if (box.isNull() || sphere.isNull()) {
+            return false;
+        }
+        auto material = [&](const char *label, float r, float g, float b, float metallic, float roughness) {
+            MaterialDesc desc;
+            desc.baseColor[0] = r;
+            desc.baseColor[1] = g;
+            desc.baseColor[2] = b;
+            desc.metallic = metallic;
+            desc.roughness = roughness;
+            return renderer.createMaterial(desc, std::string("ssr_") + label, error);
+        };
+        const MaterialHandle mirror = material("mirror", 0.6f, 0.6f, 0.65f, 1.0f, 0.03f);
+        const MaterialHandle red = material("red", 0.9f, 0.08f, 0.05f, 0.0f, 0.7f);
+        const MaterialHandle green = material("green", 0.1f, 0.75f, 0.15f, 0.0f, 0.7f);
+        const MaterialHandle blue = material("blue", 0.1f, 0.2f, 0.95f, 0.0f, 0.5f);
+        const MaterialHandle chrome = material("chrome", 0.95f, 0.95f, 0.95f, 1.0f, 0.05f);
+        if (mirror.isNull() || red.isNull() || green.isNull() || blue.isNull() || chrome.isNull()) {
+            return false;
+        }
+        auto add = [&](MeshHandle mesh, MaterialHandle surface, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = mesh;
+            draw.material = surface;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(box, mirror, {0.0f, -0.1f, 0.0f}, {30.0f, 0.2f, 30.0f}); // floor, top at y = 0
+        add(box, red, {-1.6f, 0.6f, -1.5f}, {1.2f, 1.2f, 1.2f});
+        add(box, green, {1.7f, 0.9f, -2.5f}, {1.0f, 1.8f, 1.0f});
+        add(sphere, blue, {0.0f, 0.7f, -0.2f}, {1.0f, 1.0f, 1.0f});
+        add(sphere, chrome, {3.4f, 0.7f, -0.6f}, {1.0f, 1.0f, 1.0f});
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.3f;
+        sun.direction[1] = -0.8f;
+        sun.direction[2] = -0.5f;
+        sun.intensity = 1.0f;
+        scene.lights = {sun};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 2.0f, 5.0f};
+        scene.camera.target = {0.3f, 0.5f, -1.5f};
+        scene.camera.farPlane = 80.0f;
         scene.ownLighting = true;
     } else if (name == "particles" || name == "many_particles") {
         // Task 11.6 (decision 097): the decals scene's ground, wall and pillar with three effects. "puff": grey alpha-blended smoke rising from the ground

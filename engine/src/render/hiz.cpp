@@ -27,7 +27,7 @@ bool failWith(std::string *error, const std::string &message) {
 
 } // namespace
 
-bool Hiz::create(GpuDevice &device, Vfs &vfs, std::string *error) {
+bool Hiz::create(GpuDevice &device, Vfs &vfs, std::string *error, bool maxReduction) {
     STOK_PROFILE_ZONE("create hiz");
     device_ = &device;
     GpuDevice::Impl &gpu = gpuInternal(device);
@@ -90,7 +90,8 @@ bool Hiz::create(GpuDevice &device, Vfs &vfs, std::string *error) {
         return failWith(error, "cannot create the depth pyramid descriptors");
     }
     copyPipeline_ = gpu.createComputePipeline(layout_, module_, "csHizCopy", "pipeline.hiz_copy", message);
-    downPipeline_ = gpu.createComputePipeline(layout_, module_, "csHizDown", "pipeline.hiz_down", message);
+    downPipeline_ = gpu.createComputePipeline(layout_, module_, maxReduction ? "csHizDownMax" : "csHizDown",
+                                              maxReduction ? "pipeline.hiz_down_max" : "pipeline.hiz_down", message);
     if (copyPipeline_ == VK_NULL_HANDLE || downPipeline_ == VK_NULL_HANDLE) {
         destroy();
         return failWith(error, message.empty() ? "cannot create the depth pyramid pipelines" : message);
@@ -223,13 +224,14 @@ bool Hiz::resize(uint32_t width, uint32_t height, VkImageView depthView, std::st
     return true;
 }
 
-void Hiz::record(VkCommandBuffer commands) {
+void Hiz::record(VkCommandBuffer commands, bool forFragment) {
+    const VkPipelineStageFlags2 fragment = forFragment ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : 0;
     STOK_PROFILE_ZONE("hiz build");
     {
         // every level is rewritten, so the old contents are dropped (UNDEFINED); the barrier also orders this frame's writes after the last
         // frame's reads of the pyramid by the culling shader
         VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | fragment;
         barrier.srcAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
         barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
@@ -256,7 +258,7 @@ void Hiz::record(VkCommandBuffer commands) {
         VkMemoryBarrier2 memory{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         memory.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         memory.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        memory.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        memory.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | fragment;
         memory.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT; // the last level goes on to the culling shader (sampled)
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.memoryBarrierCount = 1;

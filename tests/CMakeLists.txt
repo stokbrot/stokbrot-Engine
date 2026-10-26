@@ -95,6 +95,7 @@ add_executable(stok_tests
     render/decal_tests.cpp
     render/gtao_tests.cpp
     render/probe_tests.cpp
+    render/ssr_tests.cpp
     render/particle_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp

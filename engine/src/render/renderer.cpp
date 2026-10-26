@@ -11,6 +11,7 @@
 #include "stok/render/camera.hpp"
 #include "render/gtao.hpp"
 #include "render/reflection_probes.hpp"
+#include "render/ssr.hpp"
 #include "render/hiz.hpp"
 #include "render/light_clusters.hpp"
 #include "render/motion_vectors.hpp"
@@ -128,6 +129,7 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Decals: return 12;
     case DebugView::Gtao: return 13;
     case DebugView::Reflections: return 14;
+    case DebugView::Ssr: return 15;
     default: return 0;
     }
 }
@@ -204,6 +206,11 @@ struct SceneGpu {
     float viewModelNoJitter[16];
     float viewModelPrevious[16];
     float jitter[4]; // xy: this frame's jitter in NDC
+    // Task 11.8b: screen-space reflections (see SceneGpu in shaders/lib/gpu_records.slang)
+    float ssrParams[4];     // x: most steps, y: thickness in metres, z: intensity, w: noise seed
+    float ssrDepth[4];      // linear depth = 1 / (x + y * depth); z: pyramid levels, w: history levels
+    uint32_t ssrInfo[4];    // x: 1 = the lit shader traces, y: 1 = the history holds the last frame, zw: the images' size
+    float ssrReproject[16]; // this frame's jittered clip -> the previous frame's clip
     // Task 11.4: the cluster grid of the clustered lights (see SceneGpu in shaders/lib/gpu_records.slang)
     uint32_t clusterGrid[4];  // xyz: tiles x, y and slices; w: 1 = the lit shader reads the lists
     float clusterParams[4];   // x near, y far, z slices / ln(far / near), w lights per cluster
@@ -218,7 +225,7 @@ struct SceneGpu {
     uint32_t probeInfo[2];    // Task 11.8a: x: number of reflection probes (ProbeGpu, stored after the decals; the cube array is set 2, binding 9)
     uint64_t probes;
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8 + 16);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8 + 16 + 16 + 16 + 16 + 64);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -487,6 +494,16 @@ struct Renderer::Impl {
     Gtao::Push gtaoPush{};
     int64_t gtaoFrames = 0;
     void writeAoDescriptor();
+    // Task 11.8b (decision 102): screen-space reflections. `ssr` (max depth pyramid and colour history) is made the first frame that traces; the lit
+    // shader reads both (set 2, bindings 10 and 11), the passes ssr_hiz (before the scene pass) and ssr_history (after the particles) write them.
+    Ssr ssr;
+    bool ssrThisFrame = false;     // the last prepared frame traces
+    bool ssrFailed = false;        // creating the resources failed once: not tried again
+    bool ssrHistoryValid = false;  // the history holds the last frame
+    float ssrScale = 1.0f;         // 1 / the exposure of the frame: the history keeps scene-referred radiance
+    int64_t ssrFrames = 0;
+    uint32_t ssrSteps = 0;
+    void writeSsrDescriptors();
     MotionVectors motion;
     RgState velocityState;
     VkPipeline velocityPipelines[2] = {};
@@ -1061,6 +1078,13 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         }
         writeAoDescriptor();
     }
+    if (ssr.created()) { // Task 11.8b: the pyramid follows the depth buffer, the history the scene target
+        ssrHistoryValid = false;
+        if (!ssr.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
+            return false;
+        }
+        writeSsrDescriptors();
+    }
     if (motion.created()) { // Task 11.1: the velocity image follows the target
         velocityState = {};
         if (!motion.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
@@ -1086,6 +1110,25 @@ void Renderer::Impl::writeAoDescriptor() {
     write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     write.pImageInfo = &info;
     vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
+}
+
+// Task 11.8b: bindings 10 and 11 of the lit shader's set point at the SSR pyramid and history (the GPU must be idle; the images stay in GENERAL)
+void Renderer::Impl::writeSsrDescriptors() {
+    if (shadowSet == VK_NULL_HANDLE || !ssr.created() || ssr.historyView() == VK_NULL_HANDLE) {
+        return;
+    }
+    const VkDescriptorImageInfo infos[2] = {{VK_NULL_HANDLE, ssr.pyramidView(), VK_IMAGE_LAYOUT_GENERAL},
+                                            {VK_NULL_HANDLE, ssr.historyView(), VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet writes[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet = shadowSet;
+        writes[i].dstBinding = 10 + i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[i].pImageInfo = &infos[i];
+    }
+    vkUpdateDescriptorSets(gpuInternal(*device).device.device, 2, writes, 0, nullptr);
 }
 
 // Task 11.8a: binding 9 of the lit shader's set points at the probe cube array (the GPU must be idle: the set is shared by both frames in flight)
@@ -1581,7 +1624,7 @@ bool Renderer::Impl::createQuadPipeline(std::string *error) {
     }
 
     // + 6 sampled images and 2 samplers and a set for the shadow maps and the environment maps (Task 5.5, 5.6, 5.7)
-    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 8}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
+    const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, MAX_TEXTURES + FALLBACK_TEXTURES + 10}, {VK_DESCRIPTOR_TYPE_SAMPLER, SAMPLER_KIND_COUNT + 2}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     poolInfo.maxSets = 2 + SAMPLER_KIND_COUNT;
@@ -1810,7 +1853,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!gtao.create(*device, *vfs, error) || !gtao.resize(sceneWidth, sceneHeight, depthView, error)) { // Task 11.7
         return false;
     }
-    const VkDescriptorSetLayoutBinding bindings[10] = {
+    const VkDescriptorSetLayoutBinding bindings[12] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1821,16 +1864,18 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         {7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.7: the GTAO result
         {9, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.8a: the reflection probe cube array (unbound until the first bake)
+        {10, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.8b: the SSR depth pyramid (unbound until the first traced frame)
+        {11, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // ... and the colour history
     };
-    // only binding 9 may stay unwritten: the lit shader reads it only when SceneGpu::probeInfo.x is not 0
-    VkDescriptorBindingFlags bindingFlags[10] = {};
-    bindingFlags[9] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    // only bindings 9 to 11 may stay unwritten: the lit shader reads them only when SceneGpu::probeInfo.x / ssrInfo.x is not 0
+    VkDescriptorBindingFlags bindingFlags[12] = {};
+    bindingFlags[9] = bindingFlags[10] = bindingFlags[11] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo layoutFlags{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-    layoutFlags.bindingCount = 10;
+    layoutFlags.bindingCount = 12;
     layoutFlags.pBindingFlags = bindingFlags;
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layoutInfo.pNext = &layoutFlags;
-    layoutInfo.bindingCount = 10;
+    layoutInfo.bindingCount = 12;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1916,6 +1961,7 @@ void Renderer::Impl::destroyPipelines() {
     meshlets.destroy();
     hiz.destroy();
     gtao.destroy();
+    ssr.destroy();
     probes.destroy(); // the GPU is idle here; the slots must be baked again
     for (Impl::ProbeSlot &slot : probeSlots) {
         slot = {};
@@ -2592,7 +2638,7 @@ void Renderer::bakeReflectionProbes(const RenderView &view) {
             bake.offscreen = true;
             bake.exposure = 1.0f; // the picture is the radiance; the frame that reflects it applies its own exposure
             bake.post.enabled = false;
-            bake.taa = bake.jitter = bake.motionVectors = bake.gtao = bake.particles = false;
+            bake.taa = bake.jitter = bake.motionVectors = bake.gtao = bake.particles = bake.ssr = false;
             bake.renderScale = 1.0f;
             bake.sharpness = 0.0f;
             bake.resetHistory = false;
@@ -2802,6 +2848,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(gtaoPass, depthRes, RgAccess::SampledRead);
         graph.use(gtaoPass, aoRes, RgAccess::StorageWrite, true); // every pixel is written
     }
+    // Task 11.8b: the max depth pyramid the lit shader's rays read (after a resize without tracing it only puts the images into their layout)
+    const bool ssrHizRuns = impl_->litThisFrame && prepass && impl_->ssr.created() && (impl_->ssrThisFrame || impl_->ssr.needsInit());
+    const RgPass ssrHizPass = ssrHizRuns ? graph.addPass("ssr_hiz", true) : 0;
+    if (ssrHizRuns) {
+        graph.use(ssrHizPass, depthRes, RgAccess::SampledRead);
+    }
     const RgPass scenePass = graph.addPass("scene", true);
     graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
@@ -2824,6 +2876,12 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     if (particlesRun) {
         graph.use(particlesPass, hdrRes, RgAccess::ColorTarget);
         graph.use(particlesPass, depthRes, RgAccess::SampledRead); // the soft fade reads the opaque depth
+    }
+    // Task 11.8b: the scene target (opaque draws and particles, before TAA) becomes the colour the next frame's rays reflect
+    const bool ssrHistoryRuns = impl_->ssrThisFrame && impl_->ssr.created();
+    const RgPass ssrHistoryPass = ssrHistoryRuns ? graph.addPass("ssr_history", true) : 0;
+    if (ssrHistoryRuns) {
+        graph.use(ssrHistoryPass, hdrRes, RgAccess::SampledRead);
     }
     // Task 11.1: the motion vectors (camera motion from the depth, then the draws that move over it) and their debug view
     const bool motionRuns = impl_->motionThisFrame;
@@ -3041,6 +3099,23 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         emit();
         impl_->gtao.record(commands, impl_->gtaoPush);
         ++impl_->gtaoFrames;
+        device.endPass();
+    };
+
+    const auto recordSsrHiz = [&] {
+        device.beginPass("ssr_hiz");
+        STOK_PROFILE_ZONE("ssr hiz pass");
+        emit();
+        impl_->ssr.recordHiz(commands, impl_->ssrThisFrame);
+        device.endPass();
+    };
+
+    const auto recordSsrHistory = [&] {
+        device.beginPass("ssr_history");
+        STOK_PROFILE_ZONE("ssr history pass");
+        emit();
+        impl_->ssr.recordHistory(commands, impl_->ssrScale);
+        ++impl_->ssrFrames;
         device.endPass();
     };
 
@@ -3741,10 +3816,14 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordGtao();
         } else if (particlesRun && id == particleSimPass) {
             recordParticleSim();
+        } else if (ssrHizRuns && id == ssrHizPass) {
+            recordSsrHiz();
         } else if (id == scenePass) {
             recordScene();
         } else if (particlesRun && id == particlesPass) {
             recordParticles();
+        } else if (ssrHistoryRuns && id == ssrHistoryPass) {
+            recordSsrHistory();
         } else if (motionRuns && id == velocityPass) {
             recordVelocity();
         } else if (motionObjects && id == velocityObjectsPass) {
@@ -3789,6 +3868,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         impl_->exposureState = plan.finalStates[exposureRes];
     }
     impl_->hdrState = plan.finalStates[hdrRes];
+    impl_->ssrHistoryValid = ssrHistoryRuns; // the next frame reflects this one
     impl_->targetState = plan.finalStates[targetRes];
     if (upscaleRuns) {
         impl_->upscaledState = plan.finalStates[upscaledRes];
@@ -4085,6 +4165,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     viewModelDepthRange = std::clamp(view.list.viewModel.depthRange, 0.0001f, 0.5f);
     prepassThisFrame = false;
     gtaoThisFrame = false;
+    ssrThisFrame = false;
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
     clustersThisFrame = false;
@@ -4940,6 +5021,49 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                 scene->gtaoInfo[0] = 1;
             }
         }
+        // Task 11.8b: SSR needs the pre-pass depth, a perspective camera and environment lighting; the pyramid and the history are made the first time
+        if (!ssrFailed && prepassThisFrame && (view.ssr || view.debugView == DebugView::Ssr) && scene->iblParams[1] > 0.5f) {
+            const float *vp = view.list.camera.viewProjection;
+            const bool perspective = std::abs(vp[3]) + std::abs(vp[7]) + std::abs(vp[11]) > 1e-6f;
+            glm::dmat4 matrix(1.0);
+            for (int i = 0; i < 16; ++i) {
+                matrix[i / 4][i % 4] = static_cast<double>(scene->viewProjection[i]);
+            }
+            const glm::dmat4 inverse = glm::inverse(matrix);
+            const double c = inverse[3][3]; // 1 / (clip w) = c + e * depth
+            const double e = inverse[2][3];
+            if (perspective && std::abs(e) > 1e-12 && std::isfinite(c) && std::isfinite(e)) {
+                if (!ssr.created()) {
+                    std::string error;
+                    if (!ssr.create(*device, *vfs, &error) || !ssr.resize(sceneWidth, sceneHeight, depthView, hdrView, &error)) {
+                        STOK_LOG_ERROR(Render, "screen-space reflections are off: {}", error);
+                        ssr.destroy();
+                        ssrFailed = true;
+                    } else {
+                        ssrHistoryValid = false;
+                        writeSsrDescriptors();
+                    }
+                }
+                if (ssr.created()) {
+                    ssrSteps = std::clamp<uint32_t>(view.ssrMaxSteps, 4, 256);
+                    scene->ssrParams[0] = static_cast<float>(ssrSteps);
+                    scene->ssrParams[1] = std::clamp(view.ssrThickness, 0.01f, 10.0f);
+                    scene->ssrParams[2] = std::clamp(view.ssrIntensity, 0.0f, 4.0f);
+                    scene->ssrParams[3] = static_cast<float>(jitterIndex); // TAA averages the noise away; without it the pattern stays
+                    scene->ssrDepth[0] = static_cast<float>(c);
+                    scene->ssrDepth[1] = static_cast<float>(e);
+                    scene->ssrDepth[2] = static_cast<float>(ssr.pyramidLevels());
+                    scene->ssrDepth[3] = static_cast<float>(ssr.historyLevels());
+                    scene->ssrInfo[0] = 1;
+                    scene->ssrInfo[1] = (ssrHistoryValid && !view.resetHistory) ? 1u : 0u;
+                    scene->ssrInfo[2] = ssr.width();
+                    scene->ssrInfo[3] = ssr.height();
+                    std::memcpy(scene->ssrReproject, velocityReproject, sizeof(scene->ssrReproject));
+                    ssrScale = 1.0f / std::max(scene->cameraExposure[3], 1e-6f);
+                    ssrThisFrame = true;
+                }
+            }
+        }
         if (clustersThisFrame) {
             clusterLightCount = lightsClusteredThisFrame ? static_cast<uint32_t>(count) : 0u; // the pass lists lights only when the shader reads them
             if (lightsClusteredThisFrame) {
@@ -5501,6 +5625,11 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.motion.objects", impl_->motionObjects);
     stats.setCounter("render.motion.bytes", static_cast<int64_t>(impl_->motion.bytes()));
     stats.setCounter("render.jitter.active", impl_->jitterThisFrame ? 1 : 0);
+    // Task 11.8b: the march is part of gpu.pass.scene.us; the pyramid and the history are gpu.pass.ssr_hiz.us and gpu.pass.ssr_history.us (render.ssr.us = their sum)
+    stats.setCounter("render.ssr.active", impl_->ssrThisFrame ? 1 : 0);
+    stats.setCounter("render.ssr.frames", impl_->ssrFrames);
+    stats.setCounter("render.ssr.bytes", static_cast<int64_t>(impl_->ssr.created() ? impl_->ssr.bytes() : 0));
+    stats.setCounter("render.ssr.maxSteps", impl_->ssrThisFrame ? static_cast<int64_t>(impl_->ssrSteps) : 0);
     stats.setCounter("render.gtao.active", impl_->gtaoThisFrame ? 1 : 0); // Task 11.7 (the pass time is gpu.pass.gtao.us)
     stats.setCounter("render.gtao.frames", impl_->gtaoFrames);
     stats.setCounter("render.gtao.bytes", static_cast<int64_t>(impl_->gtao.bytes()));
@@ -5513,6 +5642,15 @@ void Renderer::reportStats(FrameStats &stats) const {
             }
         }
         stats.setCounter("render.gtao.us", impl_->gtaoThisFrame ? gtaoUs : 0);
+    }
+    {
+        int64_t ssrUs = 0;
+        for (const GpuPassTime &pass : impl_->device->passTimes()) {
+            if (std::string_view(pass.name) == "ssr_hiz" || std::string_view(pass.name) == "ssr_history") {
+                ssrUs += static_cast<int64_t>(pass.lastMs * 1000.0);
+            }
+        }
+        stats.setCounter("render.ssr.us", impl_->ssrThisFrame ? ssrUs : 0);
     }
     stats.setCounter("render.taa.active", impl_->taaThisFrame ? 1 : 0); // Task 11.2
     stats.setCounter("render.taa.frames", impl_->taaFrames);
@@ -5624,7 +5762,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections", "ssr"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5881,6 +6019,11 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
     registry.add<bool>("render.reflection_probes", true,
                        "Box reflection probes: baked from the scene at load and reflected parallax-corrected by the lit shader (Task 11.8a, decision 100)");
+    registry.add<bool>("render.ssr", false, "Screen-space reflections: the lit shader ray marches a depth pyramid and reflects the previous frame's colour, the probes and the environment fill in where the ray misses; needs the depth pre-pass and environment lighting (Task 11.8b, decision 102)");
+    registry.add<int64_t>("render.ssr.max_steps", 48, "SSR: most steps of one ray through the depth pyramid, 4..256", CVAR_NONE, [](const CVarValue &value) -> std::string {
+        const int64_t v = std::get<int64_t>(value);
+        return (v >= 4 && v <= 256) ? std::string() : "must be between 4 and 256, got " + std::to_string(v);
+    });
     registry.add<bool>("render.decals", true, "Box-projected decals applied in the lit shader (base colour, normal, roughness; Task 11.5, decision 096)");
     registry.add<int64_t>("render.decals.max", 256, "Most decals shaded per frame and the size of the gameplay decal pool (oldest are reused first; 1..1024)");
     registry.add<bool>("render.particles", true, "GPU particles: emitters are simulated in compute passes and drawn as soft billboards after the opaque scene (Task 11.6, decision 097)");
@@ -5899,6 +6042,8 @@ void registerRenderCVars(CVarRegistry &registry) {
             return (v >= low && v <= high) ? std::string() : std::format("{} must be between {} and {}, got {}", name, low, high, v);
         });
     };
+    ranged("render.ssr.thickness", 0.5, 0.01, 10.0, "SSR: how far, in metres, a ray may pass behind a surface and still hit it (Task 11.8b)");
+    ranged("render.ssr.intensity", 1.0, 0.0, 4.0, "SSR: scales the traced reflection (Task 11.8b)");
     ranged("render.gtao.radius", 1.0, 0.05, 5.0, "GTAO: how far from a pixel, in metres, occluders count (Task 11.7)");
     ranged("render.gtao.intensity", 2.0, 0.1, 4.0, "GTAO: exponent of the occlusion, above 1 = darker creases (Task 11.7)");
     ranged("render.scale", 1.0, 0.5, 1.0, "Render scale: the scene renders at this share of the output size and TAA (or FSR 1 EASU without TAA) upscales it; the UI stays at full size (Task 11.3, decision 094; read when the player starts)");

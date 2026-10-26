@@ -17,13 +17,15 @@ class Hiz {
   public:
     static constexpr uint32_t MAX_LEVELS = 14;
 
-    bool create(GpuDevice &device, Vfs &vfs, std::string *error);
+    // `maxReduction` (Task 11.8b): every level keeps the maximum of 2x2 below it (the nearest surface) instead of the minimum, for the SSR ray march.
+    bool create(GpuDevice &device, Vfs &vfs, std::string *error, bool maxReduction = false);
     void destroy(); // the GPU is idle
     bool created() const { return device_ != nullptr; }
     // (Re)builds the pyramid for a depth buffer of this size (waits for the GPU) and points level 0 at `depthView`.
     bool resize(uint32_t width, uint32_t height, VkImageView depthView, std::string *error);
     // The depth image is in the depth-read layout, the pyramid in VK_IMAGE_LAYOUT_GENERAL here and after.
-    void record(VkCommandBuffer commands);
+    // `forFragment` (Task 11.8b): the lit shader reads the pyramid too, so the barriers also cover the fragment stage.
+    void record(VkCommandBuffer commands, bool forFragment = false);
 
     VkImage image() const { return pyramidImage_; }
     VkImageView sampledView() const { return sampledView_; } // all levels, for the culling shader

@@ -50,6 +50,8 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   particles    (Task 11.6) the decals scene's ground, wall and pillar with three emitters: rising smoke, a burst of sparks off the wall, a flame.
 //   probes       (Task 11.8a) an open-fronted room with a bright orange back wall and a blue left wall, a glossy floor, two metal spheres and a glossy
 //                dielectric one, and one reflection probe over the room: the walls show in the spheres only with the probe.
+//   ssr          (Task 11.8b) a dark mirror floor under the sky with a red box, a green box, a blue sphere and a chrome sphere: the floor and the chrome
+//                sphere show the objects only with render.ssr (the sky is what the rays fall back to).
 //   many_particles (Task 11.6) the benchmark: ten big soft smoke emitters that fill the pool (render.particles.max).
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.

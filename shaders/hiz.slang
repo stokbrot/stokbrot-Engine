@@ -40,3 +40,23 @@ void csHizDown(uint3 id : SV_DispatchThreadID) {
     }
     dst[id.xy] = result;
 }
+
+// Task 11.8b (decision 102): the same pyramid with the MAXIMUM of the 2x2 texels, i.e. the nearest surface of the area (reversed-Z: larger = nearer). The
+// screen-space reflection ray march skips a cell while the ray is in front of this value.
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void csHizDownMax(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= pc.dstWidth || id.y >= pc.dstHeight) {
+        return;
+    }
+    const uint2 base = id.xy * 2;
+    const uint x1 = (id.x == pc.dstWidth - 1 && (pc.srcWidth & 1) != 0) ? base.x + 2 : base.x + 1;
+    const uint y1 = (id.y == pc.dstHeight - 1 && (pc.srcHeight & 1) != 0) ? base.y + 2 : base.y + 1;
+    float result = 0.0;
+    for (uint y = base.y; y <= min(y1, pc.srcHeight - 1); ++y) {
+        for (uint x = base.x; x <= min(x1, pc.srcWidth - 1); ++x) {
+            result = max(result, src[uint2(x, y)]);
+        }
+    }
+    dst[id.xy] = result;
+}
