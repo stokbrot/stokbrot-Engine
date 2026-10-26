@@ -129,6 +129,10 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.audioDemo = seconds;
+        } else if (flag == "--bake-lightmaps") {
+            options.bakeLightmaps = true;
+        } else if (flag == "--force-no-ray-query") {
+            options.forceNoRayQuery = true;
         } else if (flag == "--audio-dump") {
             if (!value(text)) {
                 return result;
@@ -199,6 +203,10 @@ const char *usageText() {
            "  --audio-demo SECONDS  audio only (no window, no GPU): a hum orbits the listener and footsteps alternate left and\n"
            "                        right; plays on the default device, or with --headless renders offline\n"
            "  --audio-dump PATH     render offline into this float WAV instead of the device (deterministic; with --audio-demo the demo, else the run)\n"
+           "  --bake-lightmaps      bake the lightmaps of the scene's Static meshes on the GPU (ray query), headless: needs --project, uses\n"
+           "                        --scene or the start scene, writes project atlases + the scene (--save-scene PATH to keep the original);\n"
+           "                        --set lightmap.bake.samples/.bounces/.seed/... ; exit 4 when the GPU has no ray query\n"
+           "  --force-no-ray-query  with --bake-lightmaps: act as if the GPU had no ray query (tests of the refusal)\n"
            "  --benchmark NAME      run the benchmark engine_assets/bench/NAME.json (its scene, frames, fixed dt, input script and cvars;\n"
            "                        --set still wins) and write the percentiles to bench_NAME.json (--bench-out PATH)\n"
            "  --seed N              random seed, recorded in the stats (default 0)\n"
@@ -211,7 +219,7 @@ const char *usageText() {
            "\n"
            "exit codes:\n"
            "  0 ok   1 runtime failure   2 usage error (also: a bad --set)   3 input file missing or invalid\n"
-           "  4 feature not available yet\n";
+           "  4 feature not available (not implemented yet, or --bake-lightmaps without ray query)\n";
 }
 
 } // namespace stok::player

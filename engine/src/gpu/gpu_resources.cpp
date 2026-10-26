@@ -33,6 +33,8 @@ VkBufferUsageFlags toVk(GpuBufferUsage usage) {
         {GpuBufferUsage::Storage, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT},
         {GpuBufferUsage::Indirect, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT},
         {GpuBufferUsage::DeviceAddress, VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT},
+        {GpuBufferUsage::AccelerationStructure, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR},
+        {GpuBufferUsage::AccelerationInput, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR},
     };
     VkBufferUsageFlags flags = 0;
     for (const Map &entry : MAP) {

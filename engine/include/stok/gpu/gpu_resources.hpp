@@ -33,6 +33,9 @@ enum class GpuBufferUsage : uint32_t {
     Storage = 1u << 5,
     Indirect = 1u << 6,
     DeviceAddress = 1u << 7, // the shader gets the buffer's address (vertex pulling, Task 2.7)
+    // Task 11.9b (ray query devices only): storage of an acceleration structure, and geometry the builder reads. Combine with DeviceAddress.
+    AccelerationStructure = 1u << 8,
+    AccelerationInput = 1u << 9,
 };
 constexpr GpuBufferUsage operator|(GpuBufferUsage a, GpuBufferUsage b) {
     return static_cast<GpuBufferUsage>(static_cast<uint32_t>(a) | static_cast<uint32_t>(b));

@@ -33,6 +33,8 @@ struct CommandLine {
     std::optional<std::filesystem::path> audioDump; // --audio-dump FILE: render the demo offline into a float WAV
     std::optional<std::string> benchmark;           // --benchmark NAME (Task 10.0): engine_assets/bench/NAME.json sets scene, frames, cvars
     std::optional<std::filesystem::path> benchOut;  // --bench-out PATH: the result file (default bench_NAME.json)
+    bool bakeLightmaps = false;             // --bake-lightmaps (Task 11.9b): bake the scene's lightmaps headless, then exit
+    bool forceNoRayQuery = false;           // --force-no-ray-query: pretend the GPU has no ray query (tests of the refusal)
     bool saveConfig = false;                // write user://user.cfg at the end of a successful run
 };
 

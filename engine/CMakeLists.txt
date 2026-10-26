@@ -96,6 +96,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/gtao.cpp
     src/render/ssr.cpp
     src/render/reflection_probes.cpp
+    src/render/lightmap_baker.cpp
     src/render/taa.cpp
     src/render/fsr.cpp
     src/render/hdr_image.cpp
@@ -115,6 +116,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/audio_runtime.cpp
     src/runtime/ui_runtime.cpp
     src/runtime/save_game.cpp
+    src/runtime/lightmap_bake.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp

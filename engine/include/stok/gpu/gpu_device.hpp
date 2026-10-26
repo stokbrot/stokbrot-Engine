@@ -34,6 +34,10 @@ struct GpuDeviceConfig {
     Window *window = nullptr;
     std::vector<std::string> requiredExtensions; // device extensions on top of the engine's own
     std::string simulateMissingFeature; // tests: treat this required feature as unsupported (cvar gpu.simulate_missing_feature)
+    // Task 11.9b: enable VK_KHR_acceleration_structure + VK_KHR_ray_query (only the lightmap baker asks). GpuDeviceInfo::rayQuery says if the
+    // device took them; a GPU without them still gives a device. forceNoRayQuery pretends it lacks them (tests of the refusal).
+    bool rayQuery = false;
+    bool forceNoRayQuery = false;
     bool noMeshShaders = false;         // Task 10.6: do not enable VK_EXT_mesh_shader even when the GPU has it (tests of the fallback)
 };
 
@@ -44,6 +48,7 @@ struct GpuDeviceInfo {
     std::string driver;     // "NVIDIA 610.88"
     bool validation = false; // the validation layer is really active
     bool syncValidation = false; // ... with synchronization validation
+    bool rayQuery = false;       // Task 11.9b: acceleration structures and ray queries are enabled on the device
     bool meshShaders = false;    // Task 10.6: VK_EXT_mesh_shader (task and mesh stages) is enabled on the device
 };
 

@@ -385,6 +385,16 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
     if (!config.noMeshShaders && physical->enable_extension_if_present("VK_EXT_mesh_shader")) {
         meshShaders = physical->enable_extension_features_if_present(meshFeatures);
     }
+    // Task 11.9b: acceleration structures and ray queries, only when asked for (the lightmap baker) and present
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+    asFeatures.accelerationStructure = VK_TRUE;
+    VkPhysicalDeviceRayQueryFeaturesKHR rayQueryFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+    rayQueryFeatures.rayQuery = VK_TRUE;
+    bool rayQuery = false;
+    if (config.rayQuery && !config.forceNoRayQuery && physical->enable_extension_if_present("VK_KHR_deferred_host_operations") &&
+        physical->enable_extension_if_present("VK_KHR_acceleration_structure") && physical->enable_extension_if_present("VK_KHR_ray_query")) {
+        rayQuery = physical->enable_extension_features_if_present(asFeatures) && physical->enable_extension_features_if_present(rayQueryFeatures);
+    }
     vkb::Result<vkb::Device> device = vkb::DeviceBuilder(physical.value()).build();
     if (!device) {
         return fail(vkbError("cannot create the Vulkan device", device.error(), device.detailed_failure_reasons()));
@@ -458,6 +468,7 @@ std::unique_ptr<GpuDevice> GpuDevice::create(const GpuDeviceConfig &config, std:
                   .driver = chosen->driver,
                   .validation = validation,
                   .syncValidation = validation && syncValidation,
+                  .rayQuery = rayQuery,
                   .meshShaders = meshShaders};
     STOK_LOG_INFO(Gpu, "{} ({}, Vulkan {}, driver {}), validation {}", impl->info.name, impl->info.type,
                   impl->info.apiVersion, impl->info.driver,

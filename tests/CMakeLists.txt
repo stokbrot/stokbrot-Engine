@@ -69,6 +69,7 @@ add_executable(stok_tests
     gpu/gpu_resource_tests.cpp
     gpu/gpu_swapchain_tests.cpp
     render/camera_tests.cpp
+    render/lightmap_pack_tests.cpp
     render/quality_tests.cpp
     render/render_graph_tests.cpp
     render/shadow_atlas_tests.cpp
@@ -262,6 +263,12 @@ add_test(NAME cooker_cook
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/cooker_cook.py
             $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox ${CMAKE_SOURCE_DIR}/test_assets/models)
 set_tests_properties(cooker_cook PROPERTIES LABELS fast TIMEOUT 120)
+
+# Task 11.9b (decision 104): the lightmap baker end to end on the gi_box Cornell box (reference numbers, determinism, refusal without ray query)
+add_test(NAME lightmap_bake
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/lightmap_bake.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_CURRENT_SOURCE_DIR}/golden/gi_box_reference.json)
+set_tests_properties(lightmap_bake PROPERTIES LABELS fast TIMEOUT 300)
 
 # importer libraries (fastgltf, meshoptimizer, ...) belong to the cooker side only: neither the engine nor the player may link them.
 # The generator expressions list what each target links; stok_importers is the control that proves the check sees them.

@@ -2,6 +2,7 @@
 #include "command_line.hpp"
 #include "exit_codes.hpp"
 #include "fly_camera.hpp"
+#include "lightmap_bake_run.hpp"
 
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
@@ -197,6 +198,10 @@ int main(int argc, char **argv) {
 
     if (options.audioDemo) { // Task 7.9: an audio-only run
         return runAudioDemo(options);
+    }
+
+    if (options.bakeLightmaps) { // Task 11.9b: the lightmap baker, headless, then exit
+        return runLightmapBake(options, argv[0]);
     }
 
     stok::FrameStats stats;

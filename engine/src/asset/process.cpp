@@ -140,3 +140,18 @@ ProcessResult runProcess(const std::filesystem::path &program, const std::vector
 #endif
 
 } // namespace stok
+
+namespace stok {
+
+bool runCookerProcess(const std::filesystem::path &program, const std::vector<std::string> &arguments, int *exitCode, std::string *output) {
+    const ProcessResult result = runProcess(program, arguments);
+    if (exitCode != nullptr) {
+        *exitCode = result.exitCode;
+    }
+    if (output != nullptr) {
+        *output = result.output;
+    }
+    return result.started;
+}
+
+} // namespace stok
