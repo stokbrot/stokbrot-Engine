@@ -5,8 +5,9 @@
 // Direct light is every scene light with a shadow ray (same units and falloff as pbr.slang: lux for a directional light, candela for the others,
 // rangeWindow and the spot cone squared). The geometry is opaque (one acceleration structure, one instance); a hit finds its triangle by the primitive
 // index. The random numbers come from a counter-based generator keyed by (seed, texel, sample), so a run is repeatable bit for bit on one device.
-// The result is added into `accum` (xyz: the radiance sum over the samples of this dispatch, w: the number of rays traced), so a bake can be cut
-// into several short dispatches.
+// The result is added into `accum` (two float4 per texel; [0].xyz: the radiance sum over the samples of this dispatch, [0].w: the number of rays traced,
+// [1].xyz: the sum of the direct light at the texel alone, which has no noise: shadow rays to point, spot and directional lights are exact, so the CPU
+// denoises only the rest (decision 107)), so a bake can be cut into several short dispatches.
 
 #include "lib/brdf.slang"
 #include "lib/sky.slang"
@@ -155,10 +156,13 @@ void csBake(uint3 id : SV_DispatchThreadID) {
     const float3 p = posValid.xyz;
     const float3 n = normalize(params->texelNormal[texel].xyz);
     float3 total = float3(0.0, 0.0, 0.0);
+    float3 directTotal = float3(0.0, 0.0, 0.0);
     uint rays = 0u;
     for (uint s = 0; s < pc.sampleCount; ++s) {
         uint rng = pcgHash(texel ^ pcgHash((pc.sampleOffset + s) + pcgHash(params->seed)));
-        float3 radiance = directLight(params, p, n, rays);
+        const float3 direct = directLight(params, p, n, rays);
+        directTotal += direct;
+        float3 radiance = direct;
         float3 origin = p;
         float3 normal = n;
         float3 throughput = float3(1.0, 1.0, 1.0);
@@ -209,6 +213,7 @@ void csBake(uint3 id : SV_DispatchThreadID) {
         }
         total += radiance;
     }
-    const float4 old = params->accum[texel];
-    params->accum[texel] = float4(old.xyz + total, old.w + float(rays));
+    const float4 old = params->accum[2u * texel];
+    params->accum[2u * texel] = float4(old.xyz + total, old.w + float(rays));
+    params->accum[2u * texel + 1u] = float4(params->accum[2u * texel + 1u].xyz + directTotal, 0.0);
 }
