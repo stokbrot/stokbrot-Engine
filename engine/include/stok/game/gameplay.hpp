@@ -8,7 +8,9 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -137,6 +139,11 @@ class STOK_API Gameplay {
     void emit(const std::string &name, EntityId subject);
 
     void playSound(std::string_view name, const glm::vec3 &position);
+    // Task 11.5 (decision 096): the decal pool. At most `limit` decals live; the next one reuses the oldest (the program sets the limit from
+    // render.decals.max). Returns the entity (a reused one is moved, so a handle to an old decal may now point at the new one).
+    EntityId spawnDecal(const glm::vec3 &position, const glm::vec3 &normal, float size);
+    void setDecalLimit(size_t limit) { decalLimit_ = std::max<size_t>(limit, 1); }
+    size_t decalLimit() const { return decalLimit_; }
     void uiShow(std::string_view document);
     void uiHide(std::string_view document);
     void uiSetText(std::string_view document, std::string_view element, std::string_view text);
@@ -149,7 +156,8 @@ class STOK_API Gameplay {
     // Sounds requested so far, in order (the last 64 are kept), for tests and the stats run value "game.sounds".
     const std::vector<std::string> &soundLog() const { return soundLog_; }
 
-    // game.timers, game.handlers, game.events_emitted, game.timers_fired, game.sounds, game.raycasts; run value game.sound_log ("name@time,...").
+    // game.timers, game.handlers, game.events_emitted, game.timers_fired, game.sounds, game.raycasts, game.decals (spawned so far), game.decals.live,
+    // game.decals.reused; run value game.sound_log ("name@time,...").
     void publishStats(FrameStats &out) const;
 
   private:
@@ -183,6 +191,10 @@ class STOK_API Gameplay {
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
     std::vector<std::string> soundLog_;
+    std::deque<EntityId> decals_; // oldest first
+    size_t decalLimit_ = 256;
+    int64_t decalSerial_ = 0;
+    int64_t decalsReused_ = 0;
     double time_ = 0.0;
     uint32_t epoch_ = 0;
     uint32_t nextTimer_ = 1;
@@ -218,6 +230,9 @@ STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotati
 STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance,
                                        EntityId ignore = NO_ENTITY); // `ignore`: that entity's body is not hit (a shooter's own capsule)
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+// Task 11.5: sticks a decal (the built-in bullet hole, `size` metres wide) on a surface: `normal` is the surface normal at `position` (RayHit::point and
+// ::normal). At most render.decals.max decals live, the oldest is reused. NO_ENTITY without gameplay services attached.
+STOK_API EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size = 0.25f);
 
 // Navigation (Task 9.9, decision 075): the entity needs a CharacterController (not playerControlled) and a NavAgent. navMoveTo starts the walk on
 // the next tick (`speed` < 0 keeps the agent's), navStop ends it; the agent's NavAgent.state / pathStatus say how it goes. navPath asks for a

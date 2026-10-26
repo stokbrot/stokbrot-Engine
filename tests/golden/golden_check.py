@@ -443,6 +443,47 @@ for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180)), ("ma
     r = compare(shots["true"], shots["false"], "--tolerance", "2", "--max-diff-fraction", "0.0005")
     check(f"clustered {scene}: render.clustered true and false give the same picture", r.returncode == 0, r.stdout + r.stderr)
 
+# Task 11.5: decals (decision 096). The scene `decals` (nine box-projected holes and a splat on a wall, the floor and a pillar) matches its golden and its
+# debug view (the number of decals per cluster as a heat map) matches too; render.decals=false draws the plain scene, and a scene without decals is the same
+# picture with the cvar on or off (no pass runs, nothing is uploaded).
+dc_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=decals", "--set", "render.taa=false"]
+for variant, extra, golden in (("", [], "decals_320x180.png"), ("debug", ["--set", "render.debug_view=decals"], "decals_debug_320x180.png")):
+    shot_dc, stats_dc = tmp / f"decals_{variant}.png", tmp / f"decals_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "dc_user"), "--frames", "6", "--screenshot", str(shot_dc), "--stats", str(stats_dc),
+         "--set", "gpu.validation=true"] + dc_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"decals {variant or 'lit'}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_dc, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"decals {variant or 'lit'}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_dc.read_text()) if stats_dc.exists() else {}
+    c = c.get("counters", c)
+    check(f"decals {variant or 'lit'}: zero validation errors, 9 decals shaded, none dropped, no overflow",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.decals.active") == 1
+          and c.get("render.decals.count") == 9 and c.get("render.decals.dropped") == 0 and c.get("render.decals.overflow", 0) == 0,
+          {k: v for k, v in c.items() if k.startswith("render.decals") or k.startswith("gpu.v")})
+shot_dc_off, stats_dc_off = tmp / "decals_off.png", tmp / "decals_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "dc_user"), "--frames", "6", "--screenshot", str(shot_dc_off), "--stats", str(stats_dc_off)] + dc_args +
+    ["--set", "render.decals=false"], capture_output=True, text=True, timeout=60)
+check("decals off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_dc_off, GOLDEN_DIR / "decals_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("decals off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_dc_off.read_text()) if stats_dc_off.exists() else {}
+c = c.get("counters", c)
+check("decals off: no decal is shaded", c.get("render.decals.active") == 0 and c.get("render.decals.count") == 0, {k: v for k, v in c.items() if k.startswith("render.decals")})
+for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180))):
+    shots = {}
+    for state in ("false", "true"):
+        shot_nd = tmp / f"nodecals_{scene}_{state}.png"
+        r = subprocess.run(
+            [PLAYER, "--headless", "--user-dir", str(tmp / "dc_user"), "--frames", "6", "--screenshot", str(shot_nd), "--set", f"render.width={size[0]}",
+             "--set", f"render.height={size[1]}", "--set", f"render.test_scene={scene}", "--set", "render.taa=false", "--set", f"render.decals={state}"],
+            capture_output=True, text=True, timeout=60)
+        check(f"no decals {scene} {state}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+        shots[state] = shot_nd
+    r = compare(shots["true"], shots["false"], "--tolerance", "0")
+    check(f"no decals {scene}: render.decals true and false give the identical picture", r.returncode == 0, r.stdout + r.stderr)
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

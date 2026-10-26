@@ -62,6 +62,10 @@ void fire(stok::World &world, Weapon &weapon, const WeaponData &data, game::Enti
     game::playSound(world, "weapon.fire", origin);
     if (const auto hit = game::raycast(world, origin, direction, data.range, shooter)) {
         impactFeedback(world, *hit);
+        const bool living = game::alive(world, hit->entity) && world.registry().try_get<Health>(static_cast<stok::Entity>(hit->entity)) != nullptr;
+        if (!living) {
+            game::spawnDecal(world, hit->point, hit->normal, 0.25f); // Task 11.5: a bullet hole stays on walls and floors (a body that moves keeps none)
+        }
         if (game::alive(world, hit->entity) && hit->entity != shooter) {
             if (Health *health = world.registry().try_get<Health>(static_cast<stok::Entity>(hit->entity))) {
                 const bool wasAlive = health->current > 0.0f;

@@ -128,6 +128,7 @@ with tempfile.TemporaryDirectory(prefix="stok_weapon_") as tmp:
     check("view model: back at its resting place", all(abs(a - b) < 1e-4 for a, b in zip(view_pos(saved), VIEW_BASE)), view_pos(saved))
     c = st.get("counters", {})
     check("no errors in the log", c.get("log.errors") == 0 and c.get("log.critical") == 0, c)
+    check("decals: a living target keeps no bullet hole", c.get("game.decals") == 0 and c.get("game.decals.live") == 0, c)
     r2, saved2, st2, w2 = run(clicks((5, 40)), 150)
     check("deterministic: a second run gives the same sound log", log_of(st2) == log and w2 == w, [log_of(st2), log])
 
@@ -164,6 +165,18 @@ with tempfile.TemporaryDirectory(prefix="stok_weapon_") as tmp:
     r, saved, st, w = run(clicks((5, 135)), 200, {"spread": 0.3, "magazine": 30, "reserve": 0})
     check("spread: shots scatter, some miss the dummy", w.get("shots", 0) >= 12 and w.get("hits", 99) < w.get("shots", 0), w)
     check("spread: shots that miss the dummy hit the wall or the ground", any(s.startswith("impact.") and s != "impact.metal" for s in log_of(st)), log_of(st))
+
+    # 5b. Task 11.5 (decision 096): every shot that does not hit the dummy leaves a decal on the wall or the ground, up to render.decals.max, the oldest reused
+    c = st.get("counters", {})
+    check("decals: one per shot that missed the dummy", c.get("game.decals") == w.get("shots", 0) - w.get("hits", 0) > 0
+          and c.get("game.decals.live") == c.get("game.decals"), c)
+    r, saved, st, w = run(clicks((5, 135)), 200, {"spread": 0.3, "magazine": 30, "reserve": 0}, ["--set", "render.decals.max=3"])
+    c = st.get("counters", {})
+    check("decals: the pool holds render.decals.max = 3, the oldest are reused", c.get("game.decals", 0) > 3 and c.get("game.decals.live") == 3
+          and c.get("game.decals.reused") == c.get("game.decals", 0) - 3, c)
+    decal_entities = [e for e in json.loads(saved.read_text())["entities"] if "Decal" in e["components"]]
+    check("decals: three Decal entities in the saved scene, the newest serials", len(decal_entities) == 3
+          and sorted(e["components"]["Decal"]["serial"] for e in decal_entities) == list(range(c.get("game.decals", 0) - 2, c.get("game.decals", 0) + 1)), decal_entities)
 
     # 6. empty gun: dry fire clicks, nothing else changes
     r, saved, st, w = run(clicks((5, 40)), 80, {"magazine": 2, "reserve": 0})

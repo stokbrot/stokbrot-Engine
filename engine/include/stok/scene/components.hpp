@@ -82,6 +82,19 @@ struct LightComponent {
     bool castsShadows = false;
 };
 
+// A box-projected decal (Task 11.5, decision 096): the entity's transform places the box (local +Z = the surface normal it is stuck on, the picture
+// is projected along -Z), `size` is the box in metres (x, y: the picture, z: how deep the projection reaches into the surface and out of it).
+// The runtime hands the decals to the renderer oldest first (`serial` ascending), the renderer keeps the newest render.decals.max of them.
+struct Decal {
+    Guid material;                       // a material asset (base colour, normal and metallic-roughness maps; alpha = coverage); empty = the built-in bullet hole
+    glm::vec3 size{0.5f, 0.5f, 0.3f};
+    glm::vec4 color{1.0f};               // tint (rgb) and opacity (a)
+    float fadeAngle = 1.2f;              // radians: the decal fades out where the surface turns more than this away from its normal
+    float fadeDistance = 60.0f;          // metres from the camera where it has faded out
+    float normalStrength = 1.0f;
+    int64_t serial = 0;                  // spawn order (the facade counter); lower = older
+};
+
 // Physics components (Task 9.1, decision 067). The `runtime` module (PhysicsRuntime) turns them into bodies of the physics world; this module only
 // holds the data. A Collider alone is a static body (a trigger one is kinematic, in the "trigger" layer); a RigidBody next to it says how it moves.
 enum class BodyKind : uint8_t { Static, Kinematic, Dynamic };

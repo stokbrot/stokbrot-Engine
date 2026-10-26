@@ -208,12 +208,13 @@ struct QuadDraw {
 // each pixel: red = how much the history was clipped, blue = history rejected (off screen or reset), green = motion (1 = 8 pixels). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
 // value (no exposure, no post chain, no sky) and keep every other lit view setting. RenderScale (Task 11.3) is a checkerboard of the internal pixels at the
 // output size (it renders at RenderView::renderScale like a normal view). Clusters (Task 11.4) tints each pixel by the number of lights in its cluster
-// (blue 1 to red 32, dark grey none); it turns the clustered lights on.
+// (blue 1 to red 32, dark grey none); it turns the clustered lights on. Decals (Task 11.5) tints each pixel by the number of decals that touch it (blue 1
+// to red 4, dark grey none).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -258,6 +259,21 @@ struct ViewModelCamera {
     float depthRange = 0.01f;
 };
 
+// Task 11.5 (decision 096): a box decal projected onto the lit surfaces it overlaps. The box is the unit cube [-0.5, 0.5]^3 moved by `model`
+// (object -> world; the scale is the size in metres); the decal looks down its local -Z, the surface it lies on has its normal along +Z. The material
+// (base colour texture with alpha, normal map, roughness from the metallic-roughness texture) comes from `material`, null = the renderer's built-in
+// bullet hole. Lit views with a perspective camera only; unlit debug views and the view-model pass show none.
+struct RenderDecal {
+    float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    MaterialHandle material;
+    float color[4] = {1.0f, 1.0f, 1.0f, 1.0f}; // linear tint (rgb) and opacity (a)
+    float fadeAngle = 1.2f;       // radians: the decal fades out as the surface turns away from its axis, gone at this angle
+    float fadeDistance = 60.0f;   // metres from the camera: fades over the last 30 %, gone beyond
+    float normalStrength = 1.0f;  // how much of the material's normal map shows
+};
+inline constexpr uint32_t MAX_DECALS = 1024;             // decals shaded per frame at most (the newest; RenderView::decalLimit lowers it)
+inline constexpr uint32_t MAX_DECALS_PER_CLUSTER = 16;
+
 struct RenderList {
     RenderCamera camera;
     uint32_t owner = 0;        // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw is owner-only or hidden from it
@@ -268,6 +284,7 @@ struct RenderList {
     // order of the draws does not matter (Task 2.8).
     std::span<const MeshDraw> draws;
     std::span<const RenderLight> lights;
+    std::span<const RenderDecal> decals; // Task 11.5: oldest first; with more than RenderView::decalLimit the newest are kept
 };
 
 // Task 5.5: the sun's cascaded shadow maps. The first directional light with RenderLight::castsShadows is shadowed; the casters are the draws with
@@ -392,6 +409,10 @@ struct RenderView {
     // lights are shaded instead of MAX_SHADED_LIGHTS. The picture is the same up to rounding. Lit views with a perspective camera only; the debug
     // view Clusters turns it on.
     bool clustered = false;
+    // Task 11.5 (render.decals, render.decals.max, decision 096): RenderList::decals are applied by the lit shader (listed per cluster, the compute
+    // pass runs even without `clustered`; stats render.decals.*). Lit views with a perspective camera only; the debug view Decals turns it on.
+    bool decals = false;
+    uint32_t decalLimit = 256;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;

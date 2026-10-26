@@ -5,19 +5,22 @@
 // Spot lights use the sphere too. Directional lights and lights without a range are in every cluster and come first, so the cap never drops them.
 // The lit shader (pbr.slang) finds its cluster from the world position with the same matrix and reads the list. The cap is MAX_PER_CLUSTER lights
 // per cluster; the lights over it are not listed and are counted (stats word 0).
+// Task 11.5 (decision 096): the same threads list the decals (SceneGpu::decals, by their bounding sphere) in a second set of lists, MAX_DECALS_PER_CLUSTER each;
+// nothing is written for them when the frame has no decal.
 
 #include "lib/gpu_records.slang"
 
 struct ClusterPush {
     SceneGpu *scene;
     LightGpu *lights;
-    Atomic<uint> *stats; // 0: lights dropped by the cap, 1: most lights wanted by one cluster, 2: clusters with a light, 3: entries written
+    Atomic<uint> *stats; // 0: lights dropped by the cap, 1: most lights wanted by one cluster, 2: clusters with a light, 3: entries written; 4..7: the same for decals
     uint lightCount;
     uint pad0;
 };
 [[vk::push_constant]] ClusterPush pc;
 
 static const uint MAX_PER_CLUSTER = 64;
+static const uint MAX_DECALS_PER_CLUSTER = 16;
 static const float PADDING = 0.02; // metres added to every range: the fragment's interpolated position and the plane maths round differently
 
 // signed distance of p from the plane (normal xyz, offset w); the normal is normalised by the caller
@@ -113,5 +116,34 @@ void csBuild(uint3 id : SV_DispatchThreadID) {
     if (stored > 0) {
         pc.stats[2].add(1);
         pc.stats[3].add(stored);
+    }
+
+    const uint decalCount = scene->decalInfo.x;
+    if (decalCount > 0) {
+        uint decalsWanted = 0;
+        uint decalsStored = 0;
+        uint *decalList = scene->decalIndices + id.x * MAX_DECALS_PER_CLUSTER;
+        for (uint d = 0; d < decalCount; ++d) {
+            const float4 sphere = scene->decals[d].sphere;
+            bool touches = true;
+            for (uint p = 0; p < planeCount && touches; ++p) {
+                touches = planeDistance(planes[p], sphere.xyz) >= -(sphere.w + PADDING);
+            }
+            if (touches) {
+                if (decalsStored < MAX_DECALS_PER_CLUSTER) {
+                    decalList[decalsStored++] = d;
+                }
+                ++decalsWanted;
+            }
+        }
+        scene->decalCounts[id.x] = decalsStored;
+        if (decalsWanted > decalsStored) {
+            pc.stats[4].add(decalsWanted - decalsStored);
+        }
+        pc.stats[5].max(decalsWanted);
+        if (decalsStored > 0) {
+            pc.stats[6].add(1);
+            pc.stats[7].add(decalsStored);
+        }
     }
 }

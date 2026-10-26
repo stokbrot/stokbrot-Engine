@@ -175,11 +175,54 @@ void SceneRuntime::buildRenderList(double alpha) {
         lights_.push_back(light);
     }
 
+    // Task 11.5: the decals, oldest first (spawn serial, then entity id); a material that is not ready yet draws as the built-in bullet hole
+    // until it is. The renderer keeps the newest `render.decals.max` of them.
+    decals_.clear();
+    {
+        struct Item {
+            int64_t serial;
+            Entity entity;
+        };
+        std::vector<Item> items;
+        for (auto [entity, component, wt] : reg.view<Decal, WorldTransform>().each()) {
+            items.push_back({component.serial, entity});
+        }
+        std::sort(items.begin(), items.end(), [](const Item &x, const Item &y) {
+            return x.serial != y.serial ? x.serial < y.serial : static_cast<uint32_t>(entt::to_integral(x.entity)) < static_cast<uint32_t>(entt::to_integral(y.entity));
+        });
+        decalMaterials_.clear();
+        decalMaterialGuids_.clear();
+        for (const Item &item : items) {
+            const Decal &component = reg.get<Decal>(item.entity);
+            const WorldTransform &wt = reg.get<WorldTransform>(item.entity);
+            RenderDecal decal;
+            const glm::mat4 model = wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.001f)));
+            copyMatrix(model, decal.model);
+            if (!component.material.isNull()) {
+                const auto known = std::find(decalMaterialGuids_.begin(), decalMaterialGuids_.end(), component.material);
+                size_t index = static_cast<size_t>(known - decalMaterialGuids_.begin());
+                if (known == decalMaterialGuids_.end()) {
+                    decalMaterialGuids_.push_back(component.material);
+                    decalMaterials_.push_back(assets_.loadMaterial(component.material));
+                    index = decalMaterials_.size() - 1;
+                }
+                decal.material = decalMaterials_[index].gpu();
+            }
+            std::memcpy(decal.color, &component.color[0], sizeof(decal.color));
+            decal.fadeAngle = component.fadeAngle;
+            decal.fadeDistance = component.fadeDistance;
+            decal.normalStrength = component.normalStrength;
+            decals_.push_back(decal);
+        }
+    }
+
     list_.camera = camera;
     list_.viewModel = viewModel;
     list_.owner = owner;
     list_.draws = draws_;
     list_.lights = lights_;
+    list_.decals = decals_;
+    stats_.decals = static_cast<int64_t>(decals_.size());
     stats_.draws = static_cast<int64_t>(draws_.size());
     stats_.lights = static_cast<int64_t>(lights_.size());
     stats_.renderers = renderers;
@@ -190,6 +233,7 @@ void SceneRuntime::buildRenderList(double alpha) {
 void SceneRuntime::publishStats(FrameStats &out) const {
     out.setCounter("runtime.extract.draws", stats_.draws);
     out.setCounter("runtime.extract.lights", stats_.lights);
+    out.setCounter("runtime.extract.decals", stats_.decals);
     out.setCounter("runtime.extract.us", stats_.extractMicroseconds);
     out.setCounter("runtime.renderers", stats_.renderers);
     out.setCounter("runtime.models.resolved", stats_.resolved);

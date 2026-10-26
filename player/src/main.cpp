@@ -521,6 +521,7 @@ int main(int argc, char **argv) {
             stok::registerBuiltinComponents(*typeRegistry);
             // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
             gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
+            gameplay->setDecalLimit(static_cast<size_t>(std::max<int64_t>(1, std::get<int64_t>(cvars.info("render.decals.max")->value)))); // Task 11.5
             gameplay->setRaycastBackend([&physics, &player](const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, stok::game::EntityId ignore) -> std::optional<stok::game::RayHit> {
                 const std::optional<stok::PhysicsRayHit> hit = physics ? physics->raycast(origin, direction, maxDistance, ignore == stok::game::NO_ENTITY ? entt::null : static_cast<stok::Entity>(ignore),
                                                                                         player && ignore != stok::game::NO_ENTITY ? player->characterBodyOf(static_cast<stok::Entity>(ignore)) : stok::PhysicsBodyId{})
@@ -927,6 +928,8 @@ int main(int argc, char **argv) {
         renderView.meshlets = std::get<bool>(cvars.info("render.meshlets")->value);
         renderView.motionVectors = std::get<bool>(cvars.info("render.motion_vectors")->value);
         renderView.clustered = std::get<bool>(cvars.info("render.clustered")->value);
+        renderView.decals = std::get<bool>(cvars.info("render.decals")->value);
+        renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
         renderView.taaCurrentWeight = static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
@@ -1349,6 +1352,7 @@ int main(int argc, char **argv) {
                     ++testSceneFrames;
                     std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
+                    renderView.list.decals = testScene->decals;
                     renderView.list.owner = testScene->owner;
                     {
                         stok::Camera viewModelCamera = testScene->camera;

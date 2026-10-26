@@ -26,7 +26,7 @@ struct Push { // shaders/light_clusters.slang
 static_assert(sizeof(Push) == 32);
 
 constexpr uint32_t GROUP_SIZE = 64;
-constexpr uint32_t STATS_WORDS = 4;
+constexpr uint32_t STATS_WORDS = 8;
 
 bool failWith(std::string *error, const std::string &message) {
     if (error != nullptr) {
@@ -77,6 +77,8 @@ void LightClusters::destroy() {
     for (Slot &slot : slots_) {
         device_->destroyBuffer(slot.counts);
         device_->destroyBuffer(slot.indices);
+        device_->destroyBuffer(slot.decalCounts);
+        device_->destroyBuffer(slot.decalIndices);
         device_->destroyBuffer(slot.stats);
         slot = {};
     }
@@ -107,7 +109,7 @@ bool LightClusters::prepare(uint32_t slotIndex, Addresses *out) {
             vmaInvalidateAllocation(gpu.allocator, gpu.buffers.get(slot.stats)->allocation, 0, STATS_WORDS * sizeof(uint32_t));
         }
         const auto *words = static_cast<const uint32_t *>(device_->mappedData(slot.stats));
-        lastCounters_ = {words[0], words[1], words[2], words[3]};
+        lastCounters_ = {words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]};
         slot.pending = false;
     }
     if (slot.counts.isNull()) {
@@ -127,17 +129,22 @@ bool LightClusters::prepare(uint32_t slotIndex, Addresses *out) {
         };
         const uint64_t countBytes = static_cast<uint64_t>(CLUSTERS) * sizeof(uint32_t);
         const uint64_t indexBytes = static_cast<uint64_t>(CLUSTERS) * MAX_PER_CLUSTER * sizeof(uint32_t);
+        const uint64_t decalIndexBytes = static_cast<uint64_t>(CLUSTERS) * MAX_DECALS_PER_CLUSTER * sizeof(uint32_t);
         if (!make(slot.counts, countBytes, GpuMemoryLocation::Device, "counts") || !make(slot.indices, indexBytes, GpuMemoryLocation::Device, "indices") ||
-            !make(slot.stats, 256, GpuMemoryLocation::Upload, "stats")) {
+            !make(slot.decalCounts, countBytes, GpuMemoryLocation::Device, "decal_counts") ||
+            !make(slot.decalIndices, decalIndexBytes, GpuMemoryLocation::Device, "decal_indices") || !make(slot.stats, 256, GpuMemoryLocation::Upload, "stats")) {
             device_->destroyBuffer(slot.counts);
             device_->destroyBuffer(slot.indices);
+            device_->destroyBuffer(slot.decalCounts);
+            device_->destroyBuffer(slot.decalIndices);
             device_->destroyBuffer(slot.stats);
             slot = {};
             return false;
         }
-        slot.addresses = {device_->bufferAddress(slot.counts), device_->bufferAddress(slot.indices)};
+        slot.addresses = {device_->bufferAddress(slot.counts), device_->bufferAddress(slot.indices), device_->bufferAddress(slot.decalCounts),
+                          device_->bufferAddress(slot.decalIndices)};
         slot.statsAddress = device_->bufferAddress(slot.stats);
-        bytes_ += countBytes + indexBytes + 256;
+        bytes_ += countBytes * 2 + indexBytes + decalIndexBytes + 256;
     }
     std::memset(device_->mappedData(slot.stats), 0, STATS_WORDS * sizeof(uint32_t));
     {

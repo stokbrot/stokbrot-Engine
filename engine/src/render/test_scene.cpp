@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals"};
     return NAMES;
 }
 
@@ -731,6 +731,102 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.02f;
         scene.ambient[1] = 0.02f;
         scene.ambient[2] = 0.03f;
+        scene.ownLighting = true;
+    } else if (name == "decals" || name == "many_decals") {
+        // Task 11.5 (decision 096): a ground, a wall and a pillar with bullet holes, a red splat (a tinted decal), two overlapping holes (the newer one
+        // is on top) and one decal that is nearly edge-on to its surface (the angle fade). One sun and one lamp.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "decals_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = 0.55f;
+        groundDesc.baseColor[1] = 0.5f;
+        groundDesc.baseColor[2] = 0.42f;
+        groundDesc.roughness = 0.85f;
+        MaterialDesc wallDesc;
+        wallDesc.baseColor[0] = 0.75f;
+        wallDesc.baseColor[1] = 0.72f;
+        wallDesc.baseColor[2] = 0.68f;
+        wallDesc.roughness = 0.6f;
+        const MaterialHandle groundMaterial = renderer.createMaterial(groundDesc, "decals_ground", error);
+        const MaterialHandle wallMaterial = groundMaterial.isNull() ? MaterialHandle{} : renderer.createMaterial(wallDesc, "decals_wall", error);
+        if (groundMaterial.isNull() || wallMaterial.isNull()) {
+            return false;
+        }
+        auto add = [&](MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(groundMaterial, {0.0f, -0.1f, 0.0f}, {20.0f, 0.2f, 20.0f});
+        add(wallMaterial, {0.0f, 1.5f, -3.2f}, {8.0f, 3.0f, 0.4f}); // front face at z = -3
+        add(wallMaterial, {3.0f, 1.0f, 0.0f}, {0.8f, 2.0f, 0.8f});  // pillar: faces at x = 2.6 / 3.4, z = -0.4 / 0.4
+        // a decal on a surface: `normal` points out of the surface, `size` is the width and height, the box is `depth` deep around the point
+        auto decal = [&](const glm::vec3 &point, const glm::vec3 &normal, float size, float spin, float depth) {
+            RenderDecal out;
+            const glm::vec3 up = std::abs(normal.y) > 0.9f ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec3 x = glm::normalize(glm::cross(up, normal));
+            const glm::vec3 y = glm::cross(normal, x);
+            const glm::vec3 xs = std::cos(spin) * x + std::sin(spin) * y;
+            const glm::vec3 ys = -std::sin(spin) * x + std::cos(spin) * y;
+            const glm::mat4 model(glm::vec4(xs * size, 0.0f), glm::vec4(ys * size, 0.0f), glm::vec4(normal * depth, 0.0f), glm::vec4(point, 1.0f));
+            std::memcpy(out.model, &model[0][0], sizeof(out.model));
+            return out;
+        };
+        if (name == "many_decals") {
+            // the benchmark: 960 decals (480 on the wall, 480 on the floor) in a fixed pseudo-random pattern, so many overlap
+            uint32_t state = 12345u;
+            auto next = [&state]() {
+                state = state * 1664525u + 1013904223u;
+                return static_cast<float>(state >> 8) / static_cast<float>(1u << 24);
+            };
+            for (int i = 0; i < 480; ++i) {
+                scene.decals.push_back(decal({-3.8f + 7.6f * next(), 0.2f + 2.6f * next(), -3.0f}, {0, 0, 1}, 0.25f + 0.4f * next(), 6.28f * next(), 0.4f));
+            }
+            for (int i = 0; i < 480; ++i) {
+                scene.decals.push_back(decal({-6.0f + 12.0f * next(), 0.0f, -2.8f + 7.0f * next()}, {0, 1, 0}, 0.25f + 0.5f * next(), 6.28f * next(), 0.4f));
+            }
+        } else {
+        scene.decals.push_back(decal({-2.4f, 1.6f, -3.0f}, {0, 0, 1}, 0.5f, 0.0f, 0.4f));
+        scene.decals.push_back(decal({-1.2f, 1.1f, -3.0f}, {0, 0, 1}, 0.5f, 1.0f, 0.4f));
+        scene.decals.push_back(decal({-0.1f, 2.0f, -3.0f}, {0, 0, 1}, 0.7f, 2.0f, 0.4f));
+        scene.decals.push_back(decal({0.0f, 1.9f, -3.0f}, {0, 0, 1}, 0.45f, 0.4f, 0.4f)); // overlaps the one before; this one is newer
+        scene.decals.push_back(decal({1.3f, 1.4f, -3.0f}, {0, 0, 1}, 0.6f, 0.7f, 0.4f));
+        RenderDecal splat = decal({1.2f, 0.0f, -1.6f}, {0, 1, 0}, 2.2f, 0.5f, 0.4f);
+        splat.color[0] = 1.0f;
+        splat.color[1] = 0.05f;
+        splat.color[2] = 0.05f;
+        splat.color[3] = 0.9f;
+        scene.decals.push_back(splat);
+        scene.decals.push_back(decal({-1.5f, 0.0f, -1.0f}, {0, 1, 0}, 0.6f, 0.2f, 0.4f));
+        scene.decals.push_back(decal({2.6f, 1.2f, 0.1f}, {-1, 0, 0}, 0.5f, 0.0f, 0.4f)); // on the pillar's side that faces the wall's left
+        scene.decals.push_back(decal({-3.4f, 0.0f, -2.0f}, {0.0f, 0.9f, 0.436f}, 0.6f, 0.0f, 0.4f)); // tilted 26 degrees from the ground: the angle fade works
+        }
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.5f;
+        sun.direction[1] = -0.55f;
+        sun.direction[2] = -0.65f;
+        sun.intensity = 3.0f;
+        RenderLight lamp;
+        lamp.type = LightType::Point;
+        lamp.position[0] = 1.0f;
+        lamp.position[1] = 2.4f;
+        lamp.position[2] = 0.5f;
+        lamp.intensity = 20.0f;
+        lamp.range = 8.0f;
+        scene.lights = {sun, lamp};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.5f, 2.0f, 4.5f};
+        scene.camera.target = {0.0f, 1.0f, -2.5f};
+        scene.camera.farPlane = 60.0f;
+        scene.ambient[0] = 0.04f;
+        scene.ambient[1] = 0.04f;
+        scene.ambient[2] = 0.05f;
         scene.ownLighting = true;
     } else if (name == "skinned") {
         // Task 7.8c: one skinned column (3 joints, 13 rings, tent weights) drawn twice from the same mesh: straight (identity palette) on the left and

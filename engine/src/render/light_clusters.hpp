@@ -23,16 +23,24 @@ class LightClusters {
     static constexpr uint32_t SLICES = 24;
     static constexpr uint32_t CLUSTERS = TILES_X * TILES_Y * SLICES;
     static constexpr uint32_t MAX_PER_CLUSTER = 64;
+    static constexpr uint32_t MAX_DECALS_PER_CLUSTER = 16; // = MAX_DECALS_PER_CLUSTER of renderer.hpp (asserted in renderer.cpp)
 
     struct Counters { // what the pass counted in one frame
         uint32_t overflow = 0;      // lights wanted by a cluster that did not fit (summed over the clusters)
         uint32_t maxPerCluster = 0; // the most lights one cluster wanted (may be over MAX_PER_CLUSTER)
         uint32_t active = 0;        // clusters with at least one light
         uint32_t entries = 0;       // light indices written, all clusters
+        // Task 11.5: the same for the decal lists (MAX_DECALS_PER_CLUSTER per cluster)
+        uint32_t decalOverflow = 0;
+        uint32_t decalMaxPerCluster = 0;
+        uint32_t decalActive = 0;
+        uint32_t decalEntries = 0;
     };
     struct Addresses {
         uint64_t counts = 0;
         uint64_t indices = 0;
+        uint64_t decalCounts = 0;
+        uint64_t decalIndices = 0;
     };
 
     bool create(GpuDevice &device, Vfs &vfs, std::string *error);
@@ -44,6 +52,7 @@ class LightClusters {
     bool prepare(uint32_t slot, Addresses *out);
     // Records the compute pass and the barrier that makes the lists visible to the fragment stage (and the counters to the host).
     void record(VkCommandBuffer commands, uint32_t slot, uint64_t sceneAddress, uint64_t lightsAddress, uint32_t lightCount);
+    // (the decals are found through SceneGpu::decalInfo / decals; with none the pass lists no decal)
 
     const Counters &lastCounters() const { return lastCounters_; }
     uint64_t bytes() const { return bytes_; }
@@ -56,6 +65,8 @@ class LightClusters {
     struct Slot {
         GpuBufferHandle counts;
         GpuBufferHandle indices;
+        GpuBufferHandle decalCounts;
+        GpuBufferHandle decalIndices;
         GpuBufferHandle stats;
         Addresses addresses;
         uint64_t statsAddress = 0;

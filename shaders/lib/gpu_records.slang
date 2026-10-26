@@ -35,6 +35,19 @@ struct LightGpu {
                                // z: first atlas tile, w: number of atlas tiles (1 spot, 6 point)
 };
 
+// Task 11.5: one box decal (176 bytes, mirrored by DecalGpu in engine/src/render/renderer.cpp). The box is the unit cube [-0.5, 0.5]^3 of
+// `worldToDecal`; the decal looks down its local -Z onto a surface whose normal is the local +Z.
+struct DecalGpu {
+    column_major float4x4 worldToDecal;
+    float4 axisX;              // xyz: the decal's local axes in world space (unit length): the tangent frame of its normal map
+    float4 axisY;
+    float4 axisZ;
+    float4 sphere;             // xyz: centre in world space, w: radius of the box's bounding sphere (for the cluster lists)
+    float4 color;              // rgb: tint (linear), a: opacity
+    float4 params;             // x: cos of the largest angle between surface normal and axis, y: fade distance from the camera, z: normal strength
+    uint4 info;                // x: index in the material buffer
+};
+
 struct SceneGpu {
     float4 cameraExposure;     // xyz: camera position in world space, w: exposure (linear multiplier applied to the lit colour)
     float4 ambient;            // xyz: constant ambient radiance (used while iblParams.y is 0)
@@ -66,6 +79,13 @@ struct SceneGpu {
     float4 clusterParams;      // x: near, y: far (the slice range; the first and last slice reach to 0 and infinity), z: slices / ln(far / near), w: lights per cluster
     uint *clusterCounts;       // per cluster (slice-major, then row, then column): how many lights it lists
     uint *clusterIndices;      // per cluster, clusterParams.w entries: indices into the light array
+    // Task 11.5, decals (decision 096): box decals listed per cluster like the lights (same grid, own lists). clusterGrid.w bit 1 (value 2) = the lit
+    // shader applies the decals; bit 0 (value 1) = it reads the light lists.
+    uint4 decalInfo;           // x: number of decals, y: decals per cluster
+    uint *decalCounts;         // per cluster: how many decals it lists
+    uint *decalIndices;        // per cluster, decalInfo.y entries: indices into `decals`
+    DecalGpu *decals;
+    uint2 decalPad;
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)

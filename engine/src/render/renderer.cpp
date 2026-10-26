@@ -118,6 +118,7 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Depth: return 9;
     case DebugView::Overdraw: return 10;
     case DebugView::Clusters: return 11;
+    case DebugView::Decals: return 12;
     default: return 0;
     }
 }
@@ -151,6 +152,19 @@ constexpr uint32_t LIGHT_GPU_DIRECTIONAL = 0;
 constexpr uint32_t LIGHT_GPU_POINT = 1;
 constexpr uint32_t LIGHT_GPU_SPOT = 2;
 
+// Task 11.5: one box decal (176 bytes), mirrored by DecalGpu in shaders/lib/gpu_records.slang. Stored after the lights in the scene buffer.
+struct DecalGpu {
+    float worldToDecal[16];
+    float axisX[4];
+    float axisY[4];
+    float axisZ[4];
+    float sphere[4];   // xyz centre, w radius (cluster lists)
+    float color[4];    // rgb tint, a opacity
+    float params[4];   // x: cos of the largest angle, y: fade distance, z: normal strength
+    uint32_t info[4];  // x: material index
+};
+static_assert(sizeof(DecalGpu) == 176);
+
 // The head of the per-frame scene buffer, followed by the lights: SceneGpu in shaders/lib/mesh_common.slang.
 struct SceneGpu {
     float cameraExposure[4]; // xyz camera position, w exposure
@@ -178,8 +192,14 @@ struct SceneGpu {
     float clusterParams[4];   // x near, y far, z slices / ln(far / near), w lights per cluster
     uint64_t clusterCounts;
     uint64_t clusterIndices;
+    // Task 11.5: the decals (DecalGpu below, stored after the lights); clusterGrid[3] bit 1 = the lit shader applies them
+    uint32_t decalInfo[4];    // x: number of decals, y: decals per cluster
+    uint64_t decalCounts;
+    uint64_t decalIndices;
+    uint64_t decals;
+    uint32_t decalPad[2];
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -462,12 +482,24 @@ struct Renderer::Impl {
     int64_t taaResets = 0;
     // Task 11.4 (decision 095): clustered lights. `clusters` owns the lists and the compute pass; the frame's decision and its numbers are below.
     LightClusters clusters;
-    bool clustersThisFrame = false;        // the last prepared frame lists its lights per cluster (pass light_clusters)
+    bool clustersThisFrame = false;        // the last prepared frame runs the pass light_clusters (lights and/or decals)
+    bool lightsClusteredThisFrame = false; // ... and the lit shader reads the light lists
     uint32_t clusterLightCount = 0;        // ... and so many lights go into the pass
     int64_t clusterFrames = 0;             // frames with clusters so far
     uint32_t lightLimit(const RenderView &view) const;
     float clusterRange[2] = {0.1f, 100.0f}; // near and far of the slices (LightClusters::depthRange)
     LightClusters::Addresses clusterAddresses;
+    // Task 11.5 (decision 096): decals. The frame's selection (indices into RenderList::decals, oldest first) and the built-in bullet hole.
+    std::vector<uint32_t> decalSelected;
+    bool decalsThisFrame = false;
+    int64_t decalFrames = 0;      // frames with decals so far
+    int64_t decalsShaded = 0;     // decals uploaded so far (one per decal per frame)
+    int64_t decalsDropped = 0;    // over the limit, too far away or without a usable material, so far
+    uint32_t decalCountThisFrame = 0;
+    uint32_t decalDroppedThisFrame = 0;
+    uint32_t decalSubmittedThisFrame = 0;
+    MaterialHandle decalMaterial; // the bullet hole, made when the first decal without a material of its own is submitted
+    TextureHandle decalTextures[2];
     bool createTaaTargets(std::string *error);
     // Task 11.3 (decision 094): the scene renders at sceneWidth x sceneHeight (scaleApplied of the target); the target, the post chain, the TAA histories
     // and the UI stay at width x height. FSR 1 (EASU without TAA, RCAS after the tonemap) owns its images, created when a frame needs them.
@@ -3714,7 +3746,7 @@ int64_t Renderer::materialCount() const { return static_cast<int64_t>(impl_->mat
 // Task 11.4: the lights a lit view shades: the clustered path takes more (the old loop pays for every light in every pixel)
 uint32_t Renderer::Impl::lightLimit(const RenderView &view) const {
     (void)view;
-    return clustersThisFrame ? MAX_CLUSTERED_LIGHTS : MAX_SHADED_LIGHTS;
+    return lightsClusteredThisFrame ? MAX_CLUSTERED_LIGHTS : MAX_SHADED_LIGHTS;
 }
 
 void Renderer::Impl::prepareDraws(const RenderView &view) {
@@ -3729,6 +3761,10 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
     clustersThisFrame = false;
+    lightsClusteredThisFrame = false;
+    decalsThisFrame = false;
+    decalSelected.clear();
+    decalCountThisFrame = decalDroppedThisFrame = decalSubmittedThisFrame = 0;
     clusterLightCount = 0;
     movingDraws.clear();
     motionObjects = 0;
@@ -3811,9 +3847,83 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     }
     STOK_ASSERT(meshPipeline != VK_NULL_HANDLE, "drawing meshes needs RendererConfig::vfs");
     // Task 11.4: the lit view lists its lights per cluster when asked, with a perspective camera (the slices come from its depth range)
-    clustersThisFrame = clusters.created() && !unlitDebugView(view.debugView) && (view.clustered || view.debugView == DebugView::Clusters) &&
+    // Task 11.5: the decals the frame shades: the newest decalLimit, the ones within reach of the camera (their fade distance plus the box radius)
+    const bool wantLightClusters = view.clustered || view.debugView == DebugView::Clusters;
+    if ((view.decals || view.debugView == DebugView::Decals) && !unlitDebugView(view.debugView)) {
+        const size_t total = view.list.decals.size();
+        decalSubmittedThisFrame = static_cast<uint32_t>(total);
+        const size_t limit = std::min<size_t>({view.decalLimit, MAX_DECALS, total});
+        const glm::vec3 eye(view.list.camera.position[0], view.list.camera.position[1], view.list.camera.position[2]);
+        for (size_t i = total - limit; i < total; ++i) {
+            const RenderDecal &decal = view.list.decals[i];
+            const glm::vec3 center(decal.model[12], decal.model[13], decal.model[14]);
+            const float radius = 0.5f * (glm::length(glm::vec3(decal.model[0], decal.model[1], decal.model[2])) +
+                                         glm::length(glm::vec3(decal.model[4], decal.model[5], decal.model[6])) +
+                                         glm::length(glm::vec3(decal.model[8], decal.model[9], decal.model[10])));
+            if (glm::distance(center, eye) > decal.fadeDistance + radius) {
+                continue;
+            }
+            decalSelected.push_back(static_cast<uint32_t>(i));
+        }
+        decalDroppedThisFrame = static_cast<uint32_t>(total - decalSelected.size());
+    }
+    clustersThisFrame = clusters.created() && !unlitDebugView(view.debugView) && (wantLightClusters || !decalSelected.empty()) &&
                         LightClusters::depthRange(view.list.camera.viewProjection, &clusterRange[0], &clusterRange[1]) &&
                         clusters.prepare(gpu.currentSlot, &clusterAddresses);
+    lightsClusteredThisFrame = clustersThisFrame && wantLightClusters;
+    if (!clustersThisFrame) {
+        decalSelected.clear(); // no perspective camera or no cluster buffers: no decals
+    }
+    // The bullet hole for decals without a material of their own: a soot ring with a dark crater and a ragged edge (colour + normal map)
+    if (!decalSelected.empty() && materials.get(decalMaterial) == nullptr &&
+        std::any_of(decalSelected.begin(), decalSelected.end(), [&](uint32_t i) { return view.list.decals[i].material.isNull(); })) {
+        constexpr uint32_t SIZE = 64;
+        TextureData color, normal;
+        color.width = color.height = normal.width = normal.height = SIZE;
+        color.format = GpuFormat::Rgba8Srgb;
+        normal.format = GpuFormat::Rgba8Unorm;
+        color.pixels.resize(SIZE * SIZE * 4);
+        normal.pixels.resize(SIZE * SIZE * 4);
+        auto heightAt = [](float x, float y) { // x, y in -1..1; a crater of radius 0.35 with a raised lip
+            const float r = std::sqrt(x * x + y * y);
+            const float ragged = 0.025f * std::sin(5.0f * std::atan2(y, x)) + 0.015f * std::sin(11.0f * std::atan2(y, x) + 1.0f);
+            const float edge = r - (0.35f + ragged);
+            return edge < 0.0f ? -0.5f * (1.0f - r / 0.35f) - 0.1f : 0.12f * std::exp(-edge * 14.0f);
+        };
+        for (uint32_t py = 0; py < SIZE; ++py) {
+            for (uint32_t px = 0; px < SIZE; ++px) {
+                const float x = (static_cast<float>(px) + 0.5f) / SIZE * 2.0f - 1.0f;
+                const float y = 1.0f - (static_cast<float>(py) + 0.5f) / SIZE * 2.0f;
+                const float r = std::sqrt(x * x + y * y);
+                const float ragged = 0.025f * std::sin(5.0f * std::atan2(y, x)) + 0.015f * std::sin(11.0f * std::atan2(y, x) + 1.0f);
+                const float edge = r - (0.35f + ragged);
+                const float soot = std::clamp(1.0f - r / 0.95f, 0.0f, 1.0f);
+                const float alpha = edge < 0.0f ? 1.0f : 0.85f * soot * soot * std::clamp(1.0f - edge * 0.8f, 0.0f, 1.0f);
+                const float shade = edge < 0.0f ? 0.1f : 0.2f + 0.3f * std::min(edge, 0.5f);
+                uint8_t *c = &color.pixels[(py * SIZE + px) * 4];
+                c[0] = c[1] = c[2] = static_cast<uint8_t>(std::clamp(shade, 0.0f, 1.0f) * 255.0f);
+                c[3] = static_cast<uint8_t>(std::clamp(alpha, 0.0f, 1.0f) * 255.0f);
+                const float step = 2.0f / SIZE;
+                const float dx = (heightAt(x + step, y) - heightAt(x - step, y)) / (2.0f * step);
+                const float dy = (heightAt(x, y + step) - heightAt(x, y - step)) / (2.0f * step);
+                glm::vec3 n = glm::normalize(glm::vec3(-dx * 0.5f, -dy * 0.5f, 1.0f));
+                uint8_t *m = &normal.pixels[(py * SIZE + px) * 4];
+                m[0] = static_cast<uint8_t>(std::lround(n.x * 127.0f + 128.0f));
+                m[1] = static_cast<uint8_t>(std::lround(n.y * 127.0f + 128.0f));
+                m[2] = static_cast<uint8_t>(std::lround(n.z * 127.0f + 128.0f));
+                m[3] = 255;
+            }
+        }
+        std::string textureError;
+        decalTextures[0] = owner->createTexture(color, "decal.bullet_hole.color", &textureError);
+        decalTextures[1] = owner->createTexture(normal, "decal.bullet_hole.normal", &textureError);
+        MaterialDesc desc;
+        desc.roughness = 0.9f;
+        desc.textures[static_cast<size_t>(MaterialTextureSlot::BaseColor)] = decalTextures[0];
+        desc.textures[static_cast<size_t>(MaterialTextureSlot::Normal)] = decalTextures[1];
+        decalMaterial = owner->createMaterial(desc, "decal.bullet_hole", &textureError);
+        STOK_VERIFY(!decalMaterial.isNull(), "cannot make the bullet hole decal material: {}", textureError);
+    }
 
     // grows (and replaces, the old one is retired) a mapped per-frame buffer; true when it is a new buffer
     auto ensure = [&](GpuBufferHandle &buffer, uint64_t &capacity, uint64_t needed, uint64_t minimum, uint64_t *address, const char *what) {
@@ -4407,7 +4517,8 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         const size_t count = std::min<size_t>(view.list.lights.size(), lightLimit(view));
         lightsDropped += static_cast<int64_t>(view.list.lights.size() - count);
         lightsShaded += static_cast<int64_t>(count);
-        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu);
+        const size_t decalCount = decalSelected.size();
+        const uint64_t bytes = sizeof(SceneGpu) + count * sizeof(LightGpu) + decalCount * sizeof(DecalGpu);
         ensure(frame.sceneBuffer, frame.sceneCapacity, bytes, sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
         auto *scene = static_cast<SceneGpu *>(device->mappedData(frame.sceneBuffer));
         *scene = {};
@@ -4435,18 +4546,72 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
         scene->counts[0] = static_cast<uint32_t>(count);
         if (clustersThisFrame) {
-            clusterLightCount = static_cast<uint32_t>(count);
-            ++clusterFrames;
+            clusterLightCount = lightsClusteredThisFrame ? static_cast<uint32_t>(count) : 0u; // the pass lists lights only when the shader reads them
+            if (lightsClusteredThisFrame) {
+                ++clusterFrames;
+            }
             scene->clusterGrid[0] = LightClusters::TILES_X;
             scene->clusterGrid[1] = LightClusters::TILES_Y;
             scene->clusterGrid[2] = LightClusters::SLICES;
-            scene->clusterGrid[3] = 1;
+            scene->clusterGrid[3] = (lightsClusteredThisFrame ? 1u : 0u) | (decalCount > 0 ? 2u : 0u);
             scene->clusterParams[0] = clusterRange[0];
             scene->clusterParams[1] = clusterRange[1];
             scene->clusterParams[2] = static_cast<float>(LightClusters::SLICES) / std::log(clusterRange[1] / clusterRange[0]);
             scene->clusterParams[3] = static_cast<float>(LightClusters::MAX_PER_CLUSTER);
             scene->clusterCounts = clusterAddresses.counts;
             scene->clusterIndices = clusterAddresses.indices;
+            if (decalCount > 0) {
+                STOK_PROFILE_ZONE("upload decals");
+                auto *decalRecords = reinterpret_cast<DecalGpu *>(reinterpret_cast<uint8_t *>(scene) + sizeof(SceneGpu) + count * sizeof(LightGpu));
+                size_t written = 0;
+                for (const uint32_t index : decalSelected) {
+                    const RenderDecal &decal = view.list.decals[index];
+                    const MaterialEntry *material = materials.get(decal.material.isNull() ? decalMaterial : decal.material);
+                    if (material == nullptr) {
+                        material = materials.get(decalMaterial); // a destroyed handle shows the bullet hole rather than nothing
+                    }
+                    if (material == nullptr) {
+                        ++decalDroppedThisFrame;
+                        continue;
+                    }
+                    DecalGpu &out = decalRecords[written++];
+                    out = {};
+                    glm::mat4 model;
+                    std::memcpy(&model[0][0], decal.model, sizeof(decal.model));
+                    const glm::mat4 inverse = glm::inverse(model);
+                    std::memcpy(out.worldToDecal, &inverse[0][0], sizeof(out.worldToDecal));
+                    for (int axis = 0; axis < 3; ++axis) {
+                        const glm::vec3 direction = glm::normalize(glm::vec3(model[axis]));
+                        float *axisOut = axis == 0 ? out.axisX : axis == 1 ? out.axisY : out.axisZ;
+                        axisOut[0] = direction.x;
+                        axisOut[1] = direction.y;
+                        axisOut[2] = direction.z;
+                    }
+                    const glm::vec3 half = 0.5f * glm::vec3(glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2])));
+                    out.sphere[0] = model[3].x;
+                    out.sphere[1] = model[3].y;
+                    out.sphere[2] = model[3].z;
+                    out.sphere[3] = glm::length(half);
+                    std::copy(decal.color, decal.color + 4, out.color);
+                    out.params[0] = std::cos(std::clamp(decal.fadeAngle, 0.05f, 3.1f));
+                    out.params[1] = std::max(decal.fadeDistance, 0.1f);
+                    out.params[2] = decal.normalStrength;
+                    out.info[0] = material->index;
+                }
+                decalCountThisFrame = static_cast<uint32_t>(written);
+                scene->decalInfo[0] = decalCountThisFrame;
+                scene->decalInfo[1] = LightClusters::MAX_DECALS_PER_CLUSTER;
+                scene->decalCounts = clusterAddresses.decalCounts;
+                scene->decalIndices = clusterAddresses.decalIndices;
+                scene->decals = frame.sceneAddress + sizeof(SceneGpu) + count * sizeof(LightGpu);
+                ++decalFrames;
+                decalsShaded += static_cast<int64_t>(written);
+                decalsDropped += static_cast<int64_t>(decalDroppedThisFrame);
+                decalsThisFrame = written > 0;
+                if (written == 0) {
+                    scene->clusterGrid[3] &= ~2u;
+                }
+            }
         }
         bool haveCascades = false;
         if (shadowLight >= 0) {
@@ -4901,6 +5066,18 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.clusters.overflow", static_cast<int64_t>(impl_->clusters.lastCounters().overflow));
     stats.setCounter("render.clusters.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().maxPerCluster));
     stats.setCounter("render.clusters.bytes", static_cast<int64_t>(impl_->clusters.bytes()));
+    // Task 11.5: decals (decision 096). overflow/maxPerCluster/entries are the GPU's, two frames late.
+    stats.setCounter("render.decals.active", impl_->decalsThisFrame ? 1 : 0);
+    stats.setCounter("render.decals.count", static_cast<int64_t>(impl_->decalCountThisFrame));
+    stats.setCounter("render.decals.submitted", static_cast<int64_t>(impl_->decalSubmittedThisFrame));
+    stats.setCounter("render.decals.dropped", static_cast<int64_t>(impl_->decalDroppedThisFrame));
+    stats.setCounter("render.decals.frames", impl_->decalFrames);
+    stats.setCounter("render.decals.shaded", impl_->decalsShaded);
+    stats.setCounter("render.decals.droppedTotal", impl_->decalsDropped);
+    stats.setCounter("render.decals.entries", static_cast<int64_t>(impl_->clusters.lastCounters().decalEntries));
+    stats.setCounter("render.decals.clustersHit", static_cast<int64_t>(impl_->clusters.lastCounters().decalActive));
+    stats.setCounter("render.decals.overflow", static_cast<int64_t>(impl_->clusters.lastCounters().decalOverflow));
+    stats.setCounter("render.decals.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().decalMaxPerCluster));
     stats.setCounter("render.draws.opaque", impl_->drawsOpaque);
     stats.setCounter("render.viewmodel.draws", impl_->viewModelDraws);
     stats.setCounter("render.draws.blend", impl_->drawsBlend);
@@ -4939,7 +5116,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5194,6 +5371,8 @@ void registerRenderCVars(CVarRegistry &registry) {
                              return (v >= 0.01 && v <= 1.0) ? std::string() : "must be between 0.01 and 1";
                          });
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
+    registry.add<bool>("render.decals", true, "Box-projected decals applied in the lit shader (base colour, normal, roughness; Task 11.5, decision 096)");
+    registry.add<int64_t>("render.decals.max", 256, "Most decals shaded per frame and the size of the gameplay decal pool (oldest are reused first; 1..1024)");
     registry.add<bool>("render.clustered", true, "Clustered lights: the lit shader loops over the lights of its fragment's 16x9x24 cluster instead of over all of them, and up to 1024 lights are shaded instead of 256 (Task 11.4, decision 095)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)

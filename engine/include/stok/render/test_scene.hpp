@@ -61,6 +61,8 @@ struct TestScene {
     // Task 5.2: the lights of the scene and its ambient radiance; a scene without lights leaves the choice to the caller (the player adds a
     // default sun). `ownLighting` is true for the scenes that set both on purpose (spheres, transparent), even when `lights` is empty.
     std::vector<RenderLight> lights;
+    // Task 11.5: the decals of the scene (oldest first); the player passes them on when render.decals is on
+    std::vector<RenderDecal> decals;
     float ambient[3] = {0.0f, 0.0f, 0.0f};
     bool ownLighting = false;
     // Task 5.9: the owner of the view (RenderList::owner; draws with MeshDraw::owner = this are the owner's) and the field of view of the

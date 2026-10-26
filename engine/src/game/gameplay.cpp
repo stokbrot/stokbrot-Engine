@@ -148,6 +148,47 @@ void Gameplay::playSound(std::string_view name, const glm::vec3 &position) {
     }
 }
 
+EntityId Gameplay::spawnDecal(const glm::vec3 &position, const glm::vec3 &normal, float size) {
+    STOK_PROFILE_ZONE("spawnDecal");
+    const float length = glm::length(normal);
+    const glm::vec3 z = length > 1e-6f ? normal / length : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 up = std::abs(z.y) > 0.9f ? glm::vec3(0.0f, 0.0f, -1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 x0 = glm::normalize(glm::cross(up, z));
+    const glm::vec3 y0 = glm::cross(z, x0);
+    const float spin = static_cast<float>(decalSerial_) * 2.3999632f; // the golden angle: neighbours never look alike
+    const glm::vec3 x = std::cos(spin) * x0 + std::sin(spin) * y0;
+    const glm::vec3 y = glm::cross(z, x);
+    const glm::quat rotation = glm::normalize(glm::quat_cast(glm::mat3(x, y, z)));
+
+    EntityId id = NO_ENTITY;
+    while (!decals_.empty() && decals_.size() >= decalLimit_) { // the oldest is reused (a destroyed one is just dropped; extra ones after a lower limit go)
+        const EntityId oldest = decals_.front();
+        decals_.pop_front();
+        if (!isAlive(world_, oldest)) {
+            continue;
+        }
+        if (id == NO_ENTITY && world_.registry().all_of<Decal, Transform>(toEntity(oldest))) {
+            id = oldest;
+            ++decalsReused_;
+        } else {
+            world_.destroy(toEntity(oldest));
+        }
+    }
+    entt::registry &reg = world_.registry();
+    if (id == NO_ENTITY) {
+        id = spawn(world_, "decal", position);
+        reg.emplace<Decal>(toEntity(id));
+    }
+    Transform &transform = reg.get<Transform>(toEntity(id));
+    transform.position = position;
+    transform.rotation = rotation;
+    Decal &decal = reg.get<Decal>(toEntity(id));
+    decal.size = glm::vec3(size, size, std::max(0.1f, 0.6f * size));
+    decal.serial = ++decalSerial_;
+    decals_.push_back(id);
+    return id;
+}
+
 void Gameplay::uiShow(std::string_view document) {
     ++uiCalls_;
     if (ui_.show) {
@@ -193,6 +234,9 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.events_emitted", eventsEmitted_);
     out.setCounter("game.sounds", sounds_);
     out.setCounter("game.raycasts", raycasts_);
+    out.setCounter("game.decals", decalSerial_);
+    out.setCounter("game.decals.live", static_cast<int64_t>(decals_.size()));
+    out.setCounter("game.decals.reused", decalsReused_);
     out.setCounter("game.navPaths", navPaths_);
     out.setCounter("game.ui_calls", uiCalls_);
     out.setCounter("game.system_calls", systemCalls_);
@@ -383,6 +427,11 @@ void playSound(World &world, std::string_view name, const glm::vec3 &position) {
     if (Gameplay *g = gameplay(world)) {
         g->playSound(name, position);
     }
+}
+
+EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size) {
+    Gameplay *g = gameplay(world);
+    return g ? g->spawnDecal(position, normal, size) : NO_ENTITY;
 }
 
 void uiShow(World &world, std::string_view document) {

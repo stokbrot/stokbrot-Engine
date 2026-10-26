@@ -258,6 +258,14 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("intensity", &LightComponent::intensity).range(0.0, 1000000.0)
         .field("range", &LightComponent::range).range(0.0, 100000.0)
         .field("castsShadows", &LightComponent::castsShadows);
+    registry.registerComponent<Decal>("Decal")
+        .field("material", &Decal::material).assetType("material").tooltip("Empty = the built-in bullet hole")
+        .field("size", &Decal::size).step(0.05).tooltip("Metres: x, y the picture, z how deep the box projects")
+        .field("color", &Decal::color).asColor()
+        .field("fadeAngle", &Decal::fadeAngle).range(0.05, 3.1).step(0.05).tooltip("Radians from the surface normal where it has faded out")
+        .field("fadeDistance", &Decal::fadeDistance).range(0.1, 100000.0).tooltip("Metres from the camera where it has faded out")
+        .field("normalStrength", &Decal::normalStrength).range(0.0, 4.0).step(0.05)
+        .field("serial", &Decal::serial).range(0, 1000000000).tooltip("Spawn order: lower = older (the renderer keeps the newest)");
     registry.registerComponent<RigidBody>("RigidBody")
         .field("kind", &RigidBody::kind).enumNames({"Static", "Kinematic", "Dynamic"})
         .field("mass", &RigidBody::mass).range(0.0, 1000000.0).tooltip("kg, 0 = from the collider volume at 1000 kg/m^3")

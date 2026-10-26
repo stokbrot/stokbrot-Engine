@@ -137,6 +137,7 @@ static const uint DEBUG_IBL_ONLY = 8;
 static const uint DEBUG_DEPTH = 9;
 static const uint DEBUG_OVERDRAW = 10;
 static const uint DEBUG_CLUSTERS = 11;
+static const uint DEBUG_DECALS = 12;
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -171,13 +172,13 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     SceneGpu *scene = pc.scene;
 
     const float4 baseTexel = textures[NonUniformResourceIndex(material->textures0.x)].Sample(colorSampler, input.uv);
-    const float4 base = material->baseColor * baseTexel;
+    float4 base = material->baseColor * baseTexel;
     if (maskTest && (material->info.x & 1u) != 0 && base.a < float(material->info.y) / 255.0) {
         discard;
     }
     const float4 mrTexel = textures[NonUniformResourceIndex(material->textures0.z)].Sample(colorSampler, input.uv);
-    const float roughness = clamp(material->surface.y * mrTexel.g, 0.0, 1.0);
-    const float metallic = clamp(material->surface.x * mrTexel.b, 0.0, 1.0);
+    float roughness = clamp(material->surface.y * mrTexel.g, 0.0, 1.0);
+    float metallic = clamp(material->surface.x * mrTexel.b, 0.0, 1.0);
     const float occlusion = textures[NonUniformResourceIndex(material->textures0.w)].Sample(colorSampler, input.uv).r;
     const float3 emissive = material->emissive.xyz * textures[NonUniformResourceIndex(material->textures1.x)].Sample(colorSampler, input.uv).rgb;
     const uint mode = (pc.viewFlags >> 4) & 0xfu;
@@ -202,6 +203,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (!isFront) {
         n = -n; // a double-sided material is lit from the side that is seen
     }
+    const float3 geometricNormal = n;
     const float3 tangent = input.worldTangent.xyz - n * dot(n, input.worldTangent.xyz);
     if (dot(tangent, tangent) > 1e-10) {
         const float3 t = normalize(tangent);
@@ -210,6 +212,60 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         // is 255/127 instead of 2, and the result is normalised below
         const float3 mapped = (textures[NonUniformResourceIndex(material->textures0.y)].Sample(colorSampler, input.uv).xyz * 255.0 - 128.0) / 127.0;
         n = normalize(t * mapped.x + b * mapped.y + n * mapped.z);
+    }
+
+    // Task 11.5 (decision 096): the box decals of this fragment's cluster paint over the base colour, the roughness, the metal and the normal. The
+    // derivatives are taken here, in uniform control flow, for the texture gradients inside the loop. Blend materials and the view-model pass get none.
+    const uint clusterBits = scene->clusterGrid.w;
+    uint cluster = 0;
+    if (clusterBits != 0) {
+        cluster = clusterOf(scene, input.worldPosition);
+    }
+    uint decalsHit = 0;
+    const bool decalsOn = (clusterBits & 2u) != 0 && (draw->flags & 2u) == 0 && (material->info.x & 2u) == 0;
+    const float3 positionDx = ddx(input.worldPosition);
+    const float3 positionDy = ddy(input.worldPosition);
+    if (decalsOn) {
+        const uint decalCount = scene->decalCounts[cluster];
+        uint *decalList = scene->decalIndices + cluster * scene->decalInfo.y;
+        for (uint k = 0; k < decalCount; ++k) {
+            DecalGpu *decal = &scene->decals[decalList[k]];
+            const float3 local = mul(decal->worldToDecal, float4(input.worldPosition, 1.0)).xyz;
+            if (any(abs(local) > float3(0.5, 0.5, 0.5))) {
+                continue;
+            }
+            const float cosAngle = dot(geometricNormal, decal->axisZ.xyz);
+            const float angleWeight = smoothstep(decal->params.x, lerp(decal->params.x, 1.0, 0.5), cosAngle);
+            const float depthWeight = 1.0 - smoothstep(0.35, 0.5, abs(local.z));
+            const float cameraDistance = length(scene->cameraExposure.xyz - input.worldPosition);
+            const float distanceWeight = 1.0 - smoothstep(0.7 * decal->params.y, decal->params.y, cameraDistance);
+            const float weight = angleWeight * depthWeight * distanceWeight;
+            if (weight <= 0.0) {
+                continue;
+            }
+            MaterialGpu *decalMaterial = &pc.materials[decal->info.x];
+            const float2 uv = float2(local.x + 0.5, 0.5 - local.y);
+            const float3 localDx = float3(dot(decal->worldToDecal[0].xyz, positionDx), dot(decal->worldToDecal[1].xyz, positionDx), 0.0);
+            const float3 localDy = float3(dot(decal->worldToDecal[0].xyz, positionDy), dot(decal->worldToDecal[1].xyz, positionDy), 0.0);
+            const float2 uvDx = float2(localDx.x, -localDx.y);
+            const float2 uvDy = float2(localDy.x, -localDy.y);
+            const float4 decalTexel = textures[NonUniformResourceIndex(decalMaterial->textures0.x)].SampleGrad(colorSampler, uv, uvDx, uvDy);
+            const float coverage = saturate(decalTexel.a * decalMaterial->baseColor.a * decal->color.a * weight);
+            if (coverage <= 0.0) {
+                continue;
+            }
+            ++decalsHit;
+            base.rgb = lerp(base.rgb, decalTexel.rgb * decalMaterial->baseColor.rgb * decal->color.rgb, coverage);
+            const float4 decalMr = textures[NonUniformResourceIndex(decalMaterial->textures0.z)].SampleGrad(colorSampler, uv, uvDx, uvDy);
+            roughness = lerp(roughness, clamp(decalMaterial->surface.y * decalMr.g, 0.0, 1.0), coverage);
+            metallic = lerp(metallic, clamp(decalMaterial->surface.x * decalMr.b, 0.0, 1.0), coverage);
+            const float3 mapped = (textures[NonUniformResourceIndex(decalMaterial->textures0.y)].SampleGrad(colorSampler, uv, uvDx, uvDy).xyz * 255.0 - 128.0) / 127.0;
+            const float3 decalNormal = decal->axisX.xyz * mapped.x + decal->axisY.xyz * mapped.y + decal->axisZ.xyz * mapped.z;
+            n = normalize(n + (decalNormal - decal->axisZ.xyz) * (coverage * decal->params.z));
+        }
+    }
+    if (mode == DEBUG_DECALS) {
+        return float4(decalsHit == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(decalsHit) / 4.0), 1.0);
     }
 
     const float3 v = normalize(scene->cameraExposure.xyz - input.worldPosition);
@@ -237,11 +293,10 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     uint litLights = 0;
     float3 color = float3(0.0, 0.0, 0.0);
     // the lights to visit: all of them, or (clustered, Task 11.4) the list of this fragment's cluster
-    const bool clustered = scene->clusterGrid.w != 0;
+    const bool clustered = (clusterBits & 1u) != 0;
     uint lightCount = scene->counts.x;
     uint *clusterList = scene->clusterIndices;
     if (clustered) {
-        const uint cluster = clusterOf(scene, input.worldPosition);
         lightCount = scene->clusterCounts[cluster];
         clusterList = scene->clusterIndices + cluster * uint(scene->clusterParams.w);
     }
