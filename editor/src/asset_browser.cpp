@@ -51,8 +51,15 @@ void AssetBrowser::refresh() {
     const ScanReport &report = database_.scan(vfs_, ASSET_ROOT, false);
     ++refreshes_;
     message_.clear();
+    uncooked_.clear();
+    missingMetas_ = report.missingMetas.size();
+    for (const AssetRecord &record : report.assets) {
+        if (database_.needsCook(vfs_, record.guid)) {
+            uncooked_.insert(record.guid);
+        }
+    }
     if (!report.missingMetas.empty()) {
-        message_ = std::to_string(report.missingMetas.size()) + " file(s) have no .meta yet: run stok_cooker scan --fix";
+        message_ = std::to_string(report.missingMetas.size()) + " file(s) have no .meta yet (the background cook creates them)";
     }
     STOK_LOG_INFO(Editor, "asset browser: {} assets in {}", database_.size(), ASSET_ROOT);
 }
@@ -66,6 +73,12 @@ void AssetBrowser::addToScene(const AssetRecord &record) {
     }
     editing_.select(entity);
     ++addedToScene_;
+}
+
+void AssetBrowser::setCookStatus(bool running, std::string text, bool error) {
+    cookRunning_ = running;
+    cookText_ = std::move(text);
+    cookError_ = error;
 }
 
 void AssetBrowser::draw() {
@@ -85,6 +98,13 @@ void AssetBrowser::draw() {
     ImGui::Separator();
     if (!message_.empty()) {
         ImGui::TextDisabled("%s", message_.c_str());
+    }
+    if (cookError_) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", cookText_.c_str());
+    } else if (pendingCook() != 0) {
+        ImGui::TextDisabled("%s", cookRunning_ ? "Cooking assets..." : "Waiting for the cook...");
+    } else if (!cookText_.empty()) {
+        ImGui::TextDisabled("%s", cookText_.c_str());
     }
 
     const std::optional<AssetType> type = typeFilter_ == 1 ? std::optional(AssetType::Model)
@@ -130,6 +150,12 @@ void AssetBrowser::draw() {
                     ++thumbnailsShown_;
                 }
             }
+        }
+        const bool waitingForCook = uncooked_.contains(record->guid);
+        if (waitingForCook && cookRunning_) {
+            list->AddText(ImVec2(origin.x + 4.0f, origin.y + 4.0f), IM_COL32(255, 200, 90, 255), "cooking...");
+        } else if (waitingForCook) {
+            list->AddText(ImVec2(origin.x + 4.0f, origin.y + 4.0f), IM_COL32(255, 110, 90, 255), "not cooked");
         }
         if (!pictureDrawn) {
             const char *word = tileWord(record->type);
@@ -177,6 +203,7 @@ void AssetBrowser::draw() {
 
 void AssetBrowser::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.assets.listed", static_cast<int64_t>(database_.size()));
+    stats.setCounter("editor.assets.uncooked", static_cast<int64_t>(uncooked_.size()));
     stats.setCounter("editor.assets.shown", shown_);
     stats.setCounter("editor.assets.thumbnails", thumbnailsShown_);
     stats.setCounter("editor.assets.refreshes", refreshes_);

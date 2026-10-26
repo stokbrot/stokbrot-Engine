@@ -44,6 +44,20 @@ bool EditorScene::load(const std::filesystem::path &sceneFile, std::string *erro
     return true;
 }
 
+bool EditorScene::save(const std::filesystem::path &sceneFile, std::string *error) {
+    STOK_PROFILE_ZONE("editor scene save");
+    if (playState_ != PlayState::Stopped) {
+        *error = "stop Play first: the world is the running simulation";
+        return false;
+    }
+    if (!saveSceneToFile(world_, types_, sceneFile, error)) {
+        return false;
+    }
+    ++saves_;
+    STOK_LOG_INFO(Editor, "saved scene {}", sceneFile.string());
+    return true;
+}
+
 void EditorScene::update(double deltaSeconds, float aspect) {
     STOK_PROFILE_ZONE("editor scene update");
     assets_.update();
@@ -112,6 +126,7 @@ void EditorScene::publishStats(FrameStats &stats) const {
     tools_.publishStats(stats);
     browser_.publishStats(stats);
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
+    stats.setCounter("editor.scene.saves", saves_);
     stats.setCounter("editor.play.state", static_cast<int64_t>(playState_));
     stats.setCounter("editor.play.starts", playStarts_);
     stats.setCounter("editor.play.stops", playStops_);

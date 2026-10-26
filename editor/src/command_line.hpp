@@ -19,6 +19,7 @@ struct CommandLine {
     std::optional<std::filesystem::path> userDir;    // the real folder behind user:// (default: %APPDATA%/Stokbrot/editor)
     std::optional<std::filesystem::path> inputScript; // Task 6.2: scripted input (stok/platform/input_script.hpp) replaces the real devices
     bool perfPanel = false;                          // --perf-panel: open the Performance panel at startup (Task 10.0)
+    bool waitForCook = false;                        // --wait-for-cook: after --frames, keep running until the background cook has finished (tests, Task 12.1)
     bool resetLayout = false;                        // ignore the saved window layout and build the default one
 
     // Task 6.1: no window, no GPU: do one job and exit

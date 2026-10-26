@@ -326,5 +326,36 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
           and c.get("game.module.components") == 9 and c.get("game.module.systems") == 11 and c.get("game.module.refused") == 0, str(c))
 
+    # Task 12.1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
+    # background, the cooked file appears in .cache, the status is reported and the asset manager hot-reloads the model.
+    cook_dir = projects / "AutoCookProject"
+    run("--new-project", "AutoCookProject", "--dir", str(projects))
+    for name in ("crate.gltf", "crate.bin", "crate.gltf.meta"):
+        shutil.copy(sandbox_assets / name, cook_dir / "assets" / name)
+    write_png(cook_dir / "assets" / "nometa.png", 16, 16, lambda x, y: (x * 8, y * 8, 40))
+    crate_guid = json.loads((sandbox_assets / "crate.gltf.meta").read_text(encoding="utf-8"))["guid"]
+    cook_scene = json.loads((projects / "GoldenProject" / "scenes" / "main.scene").read_text(encoding="utf-8"))
+    cook_scene["entities"].append({"id": "00000000000000000000000000000004", "components": {
+        "Name": {"value": "Crate"},
+        "Transform": {"position": [0.0, 0.5, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]},
+        "MeshRenderer": {"model": crate_guid, "castsShadow": True, "shadowOnly": False, "ownerOnly": False, "hiddenFromOwner": False, "owner": 0}}})
+    (cook_dir / "scenes" / "main.scene").write_text(json.dumps(cook_scene, indent=2), encoding="utf-8")
+    cooked_file = cook_dir / ".cache" / "cooked" / f"{crate_guid}.stok"
+    check("the model is not cooked before the editor opens the project", not cooked_file.exists())
+    cook_shot = tmp / "autocook.png"
+    cook_run = run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "5", "--wait-for-cook", "--screenshot", str(cook_shot))
+    c = counters(stats)
+    check("the auto-cook run exits 0", cook_run.returncode == EXIT_OK, cook_run.stdout + cook_run.stderr)
+    check("the cooked file of the model appeared in .cache without running the cooker", cooked_file.exists() and cooked_file.stat().st_size > 0)
+    check("the source without a .meta got one", (cook_dir / "assets" / "nometa.png.meta").exists())
+    check("the editor reports the cook: 2 assets cooked, 0 failed, 1 round", c.get("editor.cook.cooked") == 2 and c.get("editor.cook.failed") == 0
+          and c.get("editor.cook.runs", 0) >= 1 and c.get("editor.cook.running") == 0, str({k: v for k, v in c.items() if k.startswith("editor.cook")}))
+    check("the asset browser sees both assets as cooked", c.get("editor.assets.listed") == 2 and c.get("editor.assets.uncooked") == 0, str({k: v for k, v in c.items() if k.startswith("editor.assets")}))
+    check("the asset manager reloaded the cooked model (the cube was replaced)", c.get("asset.reloaded", 0) >= 1 and c.get("asset.models.ready") == 1, str({k: v for k, v in c.items() if k.startswith("asset.")}))
+    check("the auto-cook run has zero validation messages and no log errors", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0, str(c.get("log.errors")))
+    again = run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "5", "--wait-for-cook")
+    c = counters(stats)
+    check("a second run finds everything cooked and cooks nothing", again.returncode == EXIT_OK and c.get("editor.cook.cooked") == 0 and c.get("editor.cook.runs", 0) >= 1, str(c.get("editor.cook.cooked")))
+
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

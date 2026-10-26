@@ -61,6 +61,11 @@ class EditorScene {
     World &world() { return world_; }
     // Task 6.6: the Assets panel
     AssetBrowser &assetBrowser() { return browser_; }
+    // Task 12.1: an asset was cooked (again) in the background: reads its cooked file again; handles see the new version after a later update()
+    void reloadAsset(Guid guid) { assets_.reload(guid); }
+
+    // Task 12.1: File > Save Scene: writes the world to `sceneFile` (atomically). Refused while Play runs (the world is the simulation then).
+    bool save(const std::filesystem::path &sceneFile, std::string *error);
 
     // Task 6.7: Play-in-editor. Play stores the scene text and runs the simulation in the editor's world (fixed ticks of sim.tick_rate, as the player
     // does); Pause holds it; Stop restores the stored text, so the scene serializes exactly as before Play. Edits made while playing are not
@@ -92,6 +97,7 @@ class EditorScene {
     Guid playSelection_;
     FrameClock clock_;
     double playSeconds_ = 0.0;
+    int64_t saves_ = 0;
     int64_t playStarts_ = 0;
     int64_t playStops_ = 0;
     int64_t playTicks_ = 0;
