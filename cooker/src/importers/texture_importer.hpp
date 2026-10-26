@@ -29,6 +29,11 @@ struct TextureImportSettings {
     std::optional<TextureKind> kind;
     bool mips = true;
     bool highQuality = false;
+    // Not from the .meta; set by the cook (fast editor cook): the largest side of level 0 in pixels (0 = no limit). A larger picture is shrunk by
+    // powers of two BEFORE the mip chain is built (2048 -> 512 is 16x less BC7 work); a side stays a multiple of 4.
+    uint32_t maxSize = 0;
+    // Not from the .meta: threads for block compression (0 = all cores). The cook runs several textures at once and gives each one thread.
+    uint32_t threads = 0;
 
     // `settingsJson` is the compact JSON object from AssetRecord::settings ("" or "{}" gives the defaults).
     static bool parse(std::string_view settingsJson, TextureImportSettings *out, std::string *error);

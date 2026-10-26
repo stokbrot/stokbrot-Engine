@@ -7,8 +7,10 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -61,8 +63,11 @@ Snapshot takeSnapshot(const fs::path &assetsFolder) {
     return snapshot;
 }
 
-// Runs `program arguments...` without a window, stdout and stderr into `outputFile`, and waits. The exit code, or -1 if it could not start.
-int runHidden(const fs::path &program, const std::vector<std::string> &arguments, const fs::path &outputFile) {
+// Runs `program arguments...` without a window, stdout and stderr into `outputFile`, and waits. The exit code, -1 if it could not start, CANCELLED
+// if `cancel` became true (the process is terminated). `tick` is called about every 100 ms while it runs.
+constexpr int CANCELLED = -2;
+int runHidden(const fs::path &program, const std::vector<std::string> &arguments, const fs::path &outputFile, const std::atomic<bool> &cancel,
+              const std::function<void()> &tick) {
 #ifdef _WIN32
     std::wstring command = L"\"" + program.wstring() + L"\"";
     for (const std::string &argument : arguments) {
@@ -100,18 +105,29 @@ int runHidden(const fs::path &program, const std::vector<std::string> &arguments
     if (!started) {
         return -1;
     }
-    WaitForSingleObject(info.hProcess, INFINITE);
+    bool cancelled = false;
+    while (WaitForSingleObject(info.hProcess, 100) == WAIT_TIMEOUT) {
+        if (cancel) {
+            TerminateProcess(info.hProcess, 1);
+            WaitForSingleObject(info.hProcess, 5000);
+            cancelled = true;
+            break;
+        }
+        tick();
+    }
     DWORD code = 1;
     GetExitCodeProcess(info.hProcess, &code);
     CloseHandle(info.hProcess);
     CloseHandle(info.hThread);
-    return static_cast<int>(code);
+    return cancelled ? CANCELLED : static_cast<int>(code);
 #else
     std::string command = "\"" + program.string() + "\"";
     for (const std::string &argument : arguments) {
         command += " \"" + argument + "\"";
     }
     command += " > \"" + outputFile.string() + "\" 2>&1";
+    (void)cancel;
+    (void)tick;
     return std::system(command.c_str());
 #endif
 }
@@ -134,6 +150,8 @@ struct AutoCooker::Impl {
     Config config;
     fs::path assetsFolder;
     fs::path outputFile;
+    fs::path progressFile;
+    std::atomic<bool> cancelRequested{false};
 
     mutable std::mutex mutex; // guards everything below
     std::condition_variable wake;
@@ -151,22 +169,75 @@ struct AutoCooker::Impl {
         status.error = error;
     }
 
-    // One round: scan --fix, then cook. Returns true if the assets folder should be looked at again (the scan wrote .meta files).
+    // Reads the cooker's progress file (JSON lines, see `stok_cooker cook --progress-file`) and puts the newest state in the status.
+    std::string lastProgressLine;
+    void readProgress() {
+        const std::string text = readAll(progressFile);
+        size_t end = text.find_last_not_of("\r\n");
+        if (end == std::string::npos) {
+            return;
+        }
+        const size_t start = text.find_last_of('\n', end);
+        const std::string line = text.substr(start == std::string::npos ? 0 : start + 1, end - (start == std::string::npos ? 0 : start + 1) + 1);
+        if (line == lastProgressLine) {
+            return;
+        }
+        lastProgressLine = line;
+        const nlohmann::json event = nlohmann::json::parse(line, nullptr, false);
+        if (!event.is_object()) {
+            return; // a line that is still being written
+        }
+        const std::string kind = event.value("event", "");
+        if (kind != "asset" && kind != "texture") {
+            return;
+        }
+        std::string name = fileName(event.value("path", ""));
+        if (const size_t dot = name.find_last_of('.'); dot != std::string::npos && dot != 0) {
+            name.resize(dot);
+        }
+        const int64_t index = event.value("index", int64_t{0}), total = event.value("total", int64_t{0});
+        const int64_t done = kind == "texture" ? event.value("done", int64_t{0}) : 0, textures = event.value("textures", int64_t{0});
+        std::string progress = "Cooking " + name;
+        if (textures > 0) {
+            progress += " " + std::to_string(done) + "/" + std::to_string(textures) + " textures";
+        }
+        if (total > 1) {
+            progress += " (asset " + std::to_string(index) + "/" + std::to_string(total) + ")";
+        }
+        std::lock_guard lock(mutex);
+        status.progress = std::move(progress);
+        status.fraction = textures > 0 ? std::min(1.0, static_cast<double>(done) / static_cast<double>(textures)) : -1.0;
+    }
+
+    // One round: scan --fix, then cook.
     void runRound() {
         STOK_PROFILE_ZONE("auto cook round");
         const auto started = std::chrono::steady_clock::now();
+        lastProgressLine.clear();
         {
             std::lock_guard lock(mutex);
+            if (stop) {
+                return; // the destructor is waiting: do not start a process
+            }
+            cancelRequested = false;
             status.running = true;
+            status.progress.clear();
+            status.fraction = -1.0;
+            status.cancelled = false;
             status.text.clear(); // a round that finds nothing to cook says nothing; the callers know from the Assets panel when work is pending
             status.error = false;
         }
         const std::string project = config.projectFolder.string();
 
-        int code = runHidden(config.cookerExe, {"scan", "--project", project, "--fix"}, outputFile);
+        const auto nothing = [] {};
+        int code = runHidden(config.cookerExe, {"scan", "--project", project, "--fix"}, outputFile, cancelRequested, nothing);
         {
             std::lock_guard lock(mutex);
             ++scans;
+        }
+        if (code == CANCELLED) {
+            finishCancelled(started);
+            return;
         }
         if (code == -1) {
             STOK_LOG_ERROR(AutoCook, "cannot start {}", config.cookerExe.string());
@@ -180,7 +251,21 @@ struct AutoCooker::Impl {
             STOK_LOG_WARN(AutoCook, "scan reported asset errors (exit {}); cooking what is valid", code);
         }
 
-        code = runHidden(config.cookerExe, {"cook", "--project", project}, outputFile);
+        std::vector<std::string> cookArguments = {"cook", "--project", project, "--progress-file", progressFile.string()};
+        if (config.fast) {
+            cookArguments.push_back("--fast");
+        }
+        if (config.testDelayMs != 0) {
+            cookArguments.push_back("--test-delay-ms");
+            cookArguments.push_back(std::to_string(config.testDelayMs));
+        }
+        std::error_code removeError;
+        fs::remove(progressFile, removeError);
+        code = runHidden(config.cookerExe, cookArguments, outputFile, cancelRequested, [this] { readProgress(); });
+        if (code == CANCELLED) {
+            finishCancelled(started);
+            return;
+        }
         const std::string output = readAll(outputFile);
         const nlohmann::json report = nlohmann::json::parse(output, nullptr, false);
         std::vector<Guid> cooked;
@@ -211,6 +296,8 @@ struct AutoCooker::Impl {
 
         std::lock_guard lock(mutex);
         status.running = false;
+        status.progress.clear();
+        status.fraction = -1.0;
         ++status.runs;
         status.cooked += cookedCount;
         status.failed += static_cast<int64_t>(failures.size());
@@ -227,6 +314,19 @@ struct AutoCooker::Impl {
             status.text.clear();
             status.error = false;
         }
+    }
+
+    void finishCancelled(std::chrono::steady_clock::time_point started) {
+        STOK_LOG_WARN(AutoCook, "cook cancelled");
+        std::lock_guard lock(mutex);
+        status.running = false;
+        status.progress.clear();
+        status.fraction = -1.0;
+        ++status.runs;
+        status.cancelled = true;
+        status.text = "Cook cancelled";
+        status.error = false;
+        lastRunMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     }
 
     void loop() {
@@ -270,6 +370,7 @@ AutoCooker::AutoCooker(Config config) : impl_(std::make_unique<Impl>()) {
     std::error_code ec;
     fs::create_directories(impl_->config.projectFolder / ".cache", ec);
     impl_->outputFile = impl_->config.projectFolder / ".cache" / "auto_cook_output.txt";
+    impl_->progressFile = impl_->config.projectFolder / ".cache" / "auto_cook_progress.jsonl";
     impl_->status.running = true; // the first round is queued
     STOK_LOG_INFO(AutoCook, "auto cook watching {} with {}", impl_->assetsFolder.string(), impl_->config.cookerExe.string());
     impl_->thread = std::thread([this] { impl_->loop(); });
@@ -280,6 +381,7 @@ AutoCooker::~AutoCooker() {
         std::lock_guard lock(impl_->mutex);
         impl_->stop = true;
     }
+    impl_->cancelRequested = true; // terminates the cooker process of a round in progress: no waiting for minutes
     impl_->wake.notify_all();
     if (impl_->thread.joinable()) {
         impl_->thread.join();
@@ -289,6 +391,10 @@ AutoCooker::~AutoCooker() {
 std::vector<Guid> AutoCooker::poll() {
     std::lock_guard lock(impl_->mutex);
     return std::exchange(impl_->cookedGuids, {});
+}
+
+void AutoCooker::cancel() {
+    impl_->cancelRequested = true;
 }
 
 void AutoCooker::requestCook() {

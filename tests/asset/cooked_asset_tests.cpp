@@ -147,8 +147,8 @@ TEST_CASE("Cooked: unknown type, null GUID and non-zero reserved bytes are rejec
     }
     CHECK(contains(rejection(stok::writeCooked(headerFor(AssetType::Texture, Guid{}), bytesOf(8))), "null GUID"));
     for (size_t i = 12; i < 64; ++i) {
-        if (i >= 16 && i < 48) {
-            continue; // guid, payload size and hash are real fields
+        if ((i >= 16 && i < 48) || i == 12) {
+            continue; // guid, payload size and hash are real fields, byte 12 is the cook quality
         }
         auto broken = file;
         broken[i] = 1;
@@ -320,6 +320,35 @@ TEST_CASE("Cooked: needsCook says stale or up to date for every case in the matr
     // a GUID the database does not know has nothing to cook
     CHECK_FALSE(f.database.needsCook(f.vfs, Guid{9, 9}, &why));
     CHECK(contains(why, "unknown guid"));
+}
+
+TEST_CASE("Cooked: the quality byte round-trips and a fast cook is stale only for a full cook") {
+    // byte 12 of the header; files written before it existed have 0 there = full
+    CookedHeader fast = headerFor(AssetType::Texture, GUID);
+    fast.quality = stok::COOK_QUALITY_FAST;
+    const auto file = stok::writeCooked(fast, bytesOf(16));
+    CHECK(file[12] == stok::COOK_QUALITY_FAST);
+    const auto parsed = stok::readCooked(file, nullptr);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->header.quality == stok::COOK_QUALITY_FAST);
+    CHECK(stok::readCooked(stok::writeCooked(headerFor(AssetType::Texture, GUID), bytesOf(16)), nullptr)->header.quality == stok::COOK_QUALITY_FULL);
+    // bytes 13..15 are still reserved zero
+    std::vector<uint8_t> dirty = file;
+    dirty[13] = 1;
+    CHECK_FALSE(rejection(dirty).empty());
+
+    CookFixture f("needs_cook_quality");
+    std::string why;
+    CookedHeader header = headerFor(AssetType::Texture, f.guid, f.scan().hash);
+    header.quality = stok::COOK_QUALITY_FAST;
+    std::string error;
+    REQUIRE_MESSAGE(stok::writeCookedFile(f.vfs, header, bytesOf(64), &error), error);
+    CHECK_FALSE(f.database.needsCook(f.vfs, f.guid, &why)); // the editor and the asset browser accept it
+    CHECK_FALSE(f.database.needsCook(f.vfs, f.guid, &why, true));
+    CHECK(f.database.needsCook(f.vfs, f.guid, &why, false)); // a full cook replaces it
+    CHECK(contains(why, "fast"));
+    f.cook(f.scan()); // full
+    CHECK_FALSE(f.database.needsCook(f.vfs, f.guid, &why, false));
 }
 
 TEST_CASE("Cooked: needsCook counts its answers and a new scan resets the counters") {

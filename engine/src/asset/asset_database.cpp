@@ -293,7 +293,7 @@ const AssetRecord *AssetDatabase::findByPath(std::string_view path) const {
     return found == byPath_.end() ? nullptr : &report_.assets[found->second];
 }
 
-bool AssetDatabase::needsCook(const Vfs &vfs, Guid guid, std::string *reason) const {
+bool AssetDatabase::needsCook(const Vfs &vfs, Guid guid, std::string *reason, bool acceptFast) const {
     STOK_PROFILE_ZONE("asset needsCook");
     const auto answer = [&](bool stale, std::string why) {
         ++cookChecks_.checked;
@@ -329,6 +329,9 @@ bool AssetDatabase::needsCook(const Vfs &vfs, Guid guid, std::string *reason) co
     }
     if (header.sourceHash != record->hash) {
         return answer(true, "source or settings changed since cooking");
+    }
+    if (header.quality == COOK_QUALITY_FAST && !acceptFast) {
+        return answer(true, "cooked at fast (editor) quality, a full cook replaces it");
     }
     return answer(false, "up to date");
 }

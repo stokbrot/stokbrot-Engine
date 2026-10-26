@@ -357,5 +357,51 @@ with tempfile.TemporaryDirectory() as tmp:
     c = counters(stats)
     check("a second run finds everything cooked and cooks nothing", again.returncode == EXIT_OK and c.get("editor.cook.cooked") == 0 and c.get("editor.cook.runs", 0) >= 1, str(c.get("editor.cook.cooked")))
 
+    # Task 12.2: closing the project, switching the project, cancelling and quitting while the cooker is busy. STOK_TEST_COOK_DELAY_MS makes the
+    # cook of the crate wait 30 s after every texture; before the fix the editor waited for the cooker process (minutes with a big model).
+    slow_env = dict(os.environ, STOK_TEST_COOK_DELAY_MS="30000")
+
+    def slow_cook_project(name):
+        folder = projects / name
+        run("--new-project", name, "--dir", str(projects))
+        for crate_file in ("crate.gltf", "crate.bin", "crate.gltf.meta"):
+            shutil.copy(sandbox_assets / crate_file, folder / "assets" / crate_file)
+        # the crate has no texture, so the cook would not wait: give its material one
+        gltf_path = folder / "assets" / "crate.gltf"
+        gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
+        gltf["images"] = [{"uri": "crate_color.png"}]
+        gltf["textures"] = [{"source": 0}]
+        gltf["materials"][0]["pbrMetallicRoughness"] = {"baseColorTexture": {"index": 0}}
+        gltf_path.write_text(json.dumps(gltf), encoding="utf-8")
+        write_png(folder / "assets" / "crate_color.png", 64, 64, lambda x, y: (x * 4, y * 4, 90))
+        return folder
+
+    def run_timed(*args):
+        import time
+        started = time.monotonic()
+        result = subprocess.run([EDITOR, *args], capture_output=True, text=True, timeout=120, env=slow_env)
+        return result, time.monotonic() - started
+
+    for label, extra in (("closing the project", ["--test-close-project-frame", "8"]), ("cancelling the cook", ["--test-cancel-cook-frame", "8"]),
+                         ("quitting the editor", [])):
+        slow_dir = slow_cook_project("Slow" + label.split()[0].capitalize())
+        frames = "300" if label == "cancelling the cook" else "20"
+        result, seconds = run_timed(*common, "--project", str(next(slow_dir.glob("*.stokproj"))), "--frames", frames, *extra)
+        c = counters(stats)
+        check(f"{label} while the cooker is busy exits 0 in well under the 30 s texture delay", result.returncode == EXIT_OK and seconds < 25, f"{result.returncode} {seconds:.1f}s {result.stderr[-400:]}")
+        check(f"{label} while cooking: zero validation messages and no log errors", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0
+              and c.get("log.critical") == 0, str({k: v for k, v in c.items() if k.startswith("log.") or k.startswith("gpu.validation")}))
+        check(f"{label} while cooking: the cook was cut short, the model is not cooked", not (slow_dir / ".cache" / "cooked" / f"{crate_guid}.stok").exists())
+        if label == "closing the project":
+            check("the project was closed", c.get("editor.projects.closed") == 1, str(c.get("editor.projects.closed")))
+
+    # switching to another project mid-cook: the first cook is stopped, the second project opens (and cooks, slowly, until the editor quits)
+    first_dir, second_dir = slow_cook_project("SlowFirst"), slow_cook_project("SlowSecond")
+    result, seconds = run_timed(*common, "--project", str(first_dir / "SlowFirst.stokproj"), "--frames", "30", "--test-close-project-frame", "8",
+                                "--test-switch-project", str(second_dir / "SlowSecond.stokproj"))
+    c = counters(stats)
+    check("switching the project while the cooker is busy exits 0 quickly with two projects opened", result.returncode == EXIT_OK and seconds < 25 and c.get("editor.projects.opened") == 2
+          and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, f"{result.returncode} {seconds:.1f}s {c.get('editor.projects.opened')} {result.stderr[-400:]}")
+
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

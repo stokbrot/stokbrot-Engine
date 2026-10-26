@@ -8,9 +8,13 @@
 #include "stok/core/version.hpp"
 #include "stok/core/vfs.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <variant>
@@ -29,7 +33,9 @@ void printUsage() {
                  "  scan   lists the assets under project://assets as a JSON report on stdout.\n"
                  "         --fix writes a <file>.meta (new GUID) for every source file that has none;\n"
                  "         existing .meta files are never changed.\n"
-                 "       stok_cooker cook --project <folder or .stokproj> [--only <guid>] [--force]\n"
+                 "       stok_cooker cook --project <folder or .stokproj> [--only <guid>] [--force] [--fast] [--progress-file <file>]\n"
+                 "  cook   --fast: editor quality, textures at most 512 px per side (much quicker; the file records it, a normal cook replaces it).\n"
+                 "         --progress-file appends one JSON object per line: {\"event\":\"begin|asset|texture\", ...} while it works.\n"
                  "       stok_cooker export --project <folder or .stokproj> --out <folder> [--bin <folder>]\n"
                  "  export cooks the project and copies the player (from --bin, default the cooker's own folder), DLLs, the game module,\n"
                  "         engine_assets and the project's runtime files into <folder>; the exe there starts without arguments.\n");
@@ -83,9 +89,19 @@ int runCook(int argc, char **argv) {
     const char *projectArgument = nullptr;
     std::optional<stok::Guid> only;
     bool force = false;
+    stok::CookOptions options;
+    const char *progressFile = nullptr;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
             projectArgument = argv[++i];
+        } else if (std::strcmp(argv[i], "--fast") == 0) {
+            options.fast = true;
+        } else if (std::strcmp(argv[i], "--progress-file") == 0 && i + 1 < argc) {
+            progressFile = argv[++i];
+        } else if (std::strcmp(argv[i], "--workers") == 0 && i + 1 < argc) {
+            options.workers = static_cast<uint32_t>(std::atoi(argv[++i]));
+        } else if (std::strcmp(argv[i], "--test-delay-ms") == 0 && i + 1 < argc) {
+            options.testDelayMs = static_cast<uint32_t>(std::atoi(argv[++i]));
         } else if (std::strcmp(argv[i], "--only") == 0 && i + 1 < argc) {
             only = stok::Guid::parse(argv[++i]);
             if (!only) {
@@ -128,7 +144,36 @@ int runCook(int argc, char **argv) {
         std::fprintf(stderr, "stok_cooker: the project has asset errors (see the scan report above); nothing was cooked\n");
         return EXIT_SCAN_ERRORS;
     }
-    const stok::CookReport report = stok::cookAssets(vfs, database, only, force);
+    options.only = only;
+    options.force = force;
+    std::ofstream progressStream;
+    std::ofstream *progress = nullptr;
+    if (progressFile != nullptr) {
+        progressStream.open(progressFile, std::ios::binary | std::ios::trunc);
+        progress = &progressStream;
+    }
+    if (progress != nullptr && *progress) {
+        options.progress = [progress](const stok::CookProgress &event) {
+            nlohmann::json line;
+            switch (event.event) {
+            case stok::CookProgress::Event::Begin: line = {{"event", "begin"}, {"total", event.total}}; break;
+            case stok::CookProgress::Event::Asset:
+                line = {{"event", "asset"}, {"index", event.index}, {"total", event.total}, {"textures", event.textures}, {"path", event.path}};
+                break;
+            case stok::CookProgress::Event::Texture:
+                line = {{"event", "texture"}, {"index", event.index}, {"total", event.total}, {"done", event.done}, {"textures", event.textures}, {"path", event.path}};
+                break;
+            }
+            const std::string text = line.dump() + "\n";
+            progress->write(text.data(), static_cast<std::streamsize>(text.size()));
+            progress->flush();
+        };
+    }
+    const stok::CookReport report = stok::cookAssets(vfs, database, options);
+    if (progress != nullptr) {
+        *progress << "{\"event\":\"end\"}\n";
+        progress->close();
+    }
     std::fputs(report.toJson().c_str(), stdout);
     return report.ok() ? EXIT_OK : EXIT_SCAN_ERRORS;
 }

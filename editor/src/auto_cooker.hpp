@@ -28,6 +28,8 @@ class AutoCooker {
         std::filesystem::path cookerExe;     // stok_cooker.exe (next to the editor)
         std::filesystem::path projectFolder; // passed as --project
         int64_t intervalMs = 500;            // how often the assets folder is looked at
+        bool fast = true;                    // stok_cooker cook --fast: editor quality (textures at most 512 px), a normal cook replaces it later
+        uint32_t testDelayMs = 0;            // tests: the cooker waits this long after every texture (a slow cook of a small project)
     };
 
     struct Status {
@@ -36,12 +38,15 @@ class AutoCooker {
         int64_t failed = 0;       // assets that did not cook (the last message names the file)
         int64_t runs = 0;         // scan + cook rounds finished
         std::string text;         // one line for the status bar: "Cooked crate.gltf", "Cook failed: ...", "" = nothing to say
+        std::string progress;     // while running and the cooker reports it: "Cooking ABeautifulGame 12/43 textures (asset 1/3)"
+        double fraction = -1.0;   // 0..1 of the textures of the current asset, -1 = not known
+        bool cancelled = false;   // the last round was cancelled (the text says so); nothing runs until the next change or requestCook()
         bool error = false;       // the text is an error
         std::vector<std::string> failures; // "path: message" of the assets that failed in the last run
     };
 
     explicit AutoCooker(Config config);
-    ~AutoCooker(); // stops and joins the thread (a cooker process in progress is waited for)
+    ~AutoCooker(); // cancels a cooker process in progress (it is terminated), joins the thread: returns in well under a second
     AutoCooker(const AutoCooker &) = delete;
     AutoCooker &operator=(const AutoCooker &) = delete;
 
@@ -49,6 +54,8 @@ class AutoCooker {
     std::vector<Guid> poll();
     // Asks for a round now (the Refresh button), even if no file changed.
     void requestCook();
+    // Terminates the cooker process of the running round (the Cancel button). Files it already wrote stay; a half-written one is invalid and cooked again.
+    void cancel();
     Status status() const;
 
     // editor.cook.runs, .cooked, .failed, .running, .scans, .last_run_ms

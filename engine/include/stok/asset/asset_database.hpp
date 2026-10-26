@@ -90,7 +90,9 @@ class STOK_API AssetDatabase {
     // cooked by another importer version, or was cooked from different source bytes or settings (hash mismatch).
     // False means the cooked file is up to date, and also for a GUID that is not in the database (nothing to cook).
     // `reason` (optional) receives a short explanation either way.
-    bool needsCook(const Vfs &vfs, Guid guid, std::string *reason = nullptr) const;
+    // A file cooked at fast quality (COOK_QUALITY_FAST, the editor's background cook) is up to date for `acceptFast` (default), and stale
+    // for a full cook (`stok_cooker cook` without --fast, export): the full cook replaces it.
+    bool needsCook(const Vfs &vfs, Guid guid, std::string *reason = nullptr, bool acceptFast = true) const;
 
     // How often needsCook said yes and no since the last scan() (the stats entry of this check).
     struct CookCheckStats {

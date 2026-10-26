@@ -367,7 +367,16 @@ int main(int argc, char **argv) {
         // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar and the Assets panel show how it goes
         if (std::get<bool>(cvars.info("editor.auto_cook")->value)) {
             const fs::path cookerExe = executableDirectory(argv[0]) / "stok_cooker.exe";
-            autoCooker.emplace(AutoCooker::Config{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()});
+            AutoCooker::Config cookConfig{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()};
+            { // tests: a slow cook of a small project
+                char *delay = nullptr;
+                size_t delayLength = 0;
+                if (_dupenv_s(&delay, &delayLength, "STOK_TEST_COOK_DELAY_MS") == 0 && delay != nullptr) {
+                    cookConfig.testDelayMs = static_cast<uint32_t>(std::strtoul(delay, nullptr, 10));
+                    std::free(delay);
+                }
+            }
+            autoCooker.emplace(std::move(cookConfig));
             cookRunsSeen = 0;
         }
         saveNotice.clear();
@@ -379,6 +388,9 @@ int main(int argc, char **argv) {
                 return {};
             }
             const AutoCooker::Status status = autoCooker->status();
+            if (status.running && !status.progress.empty()) {
+                return {status.progress, false};
+            }
             if (status.text.empty() && scene && scene->assetBrowser().pendingCook() != 0) {
                 return {"Cooking " + std::to_string(scene->assetBrowser().pendingCook()) + " asset(s)...", false};
             }
@@ -598,6 +610,8 @@ int main(int argc, char **argv) {
                     scene->assetBrowser().refresh();
                 }
                 scene->assetBrowser().setCookStatus(cook.running, cook.text, cook.error);
+                scene->assetBrowser().setCookProgress(cook.progress, cook.fraction);
+                scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); }, [&] { autoCooker->requestCook(); });
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height);
@@ -681,6 +695,20 @@ int main(int argc, char **argv) {
         }
         if (shell.takeCloseProjectRequest()) {
             closeProject();
+        }
+        // tests: what a person would click, at a frame (the Cancel button, File > Close Project, opening another project from the start screen)
+        if (options.testCancelCookFrame && renderedFrames == *options.testCancelCookFrame && autoCooker) {
+            autoCooker->cancel();
+        }
+        if (options.testCloseProjectFrame && renderedFrames == *options.testCloseProjectFrame && project) {
+            if (options.testSwitchProject) {
+                std::string error;
+                if (!openProject(*options.testSwitchProject, &error)) {
+                    STOK_LOG_ERROR(Editor, "--test-switch-project: {}", error);
+                }
+            } else {
+                closeProject();
+            }
         }
         input.endFrame();
         STOK_PROFILE_FRAME();

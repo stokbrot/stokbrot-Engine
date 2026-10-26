@@ -11,8 +11,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <mutex>
+#include <thread>
 
 namespace stok {
 
@@ -22,8 +26,10 @@ double msSince(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-bool writeAsset(Vfs &vfs, AssetType type, Guid guid, uint64_t sourceHash, const std::vector<uint8_t> &payload, std::string *error) {
+bool writeAsset(Vfs &vfs, AssetType type, Guid guid, uint64_t sourceHash, const std::vector<uint8_t> &payload, std::string *error,
+                uint8_t quality = COOK_QUALITY_FULL) {
     CookedHeader header;
+    header.quality = quality;
     header.type = type;
     header.typeVersion = cookedTypeVersion(type);
     header.importerVersion = cookedImporterVersion(type);
@@ -32,7 +38,24 @@ bool writeAsset(Vfs &vfs, AssetType type, Guid guid, uint64_t sourceHash, const 
     return writeCookedFile(vfs, header, payload, error);
 }
 
-void cookModel(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
+// Serializes the progress calls and carries the options through the cook of one asset.
+struct CookContext {
+    const CookOptions &options;
+    std::mutex mutex;
+    void report(const CookProgress &progress) {
+        if (options.progress) {
+            std::lock_guard lock(mutex);
+            options.progress(progress);
+        }
+    }
+};
+
+uint8_t textureQuality(const CookOptions &options, const TextureImportStats &stats) {
+    return options.fast && std::max(stats.sourceWidth, stats.sourceHeight) > FAST_TEXTURE_MAX_SIZE ? COOK_QUALITY_FAST : COOK_QUALITY_FULL;
+}
+
+void cookModel(Vfs &vfs, const AssetRecord &record, CookEntry &entry, CookContext &context, int64_t index, int64_t total) {
+    const CookOptions &options = context.options;
     ModelImportSettings settings;
     std::string error;
     if (!ModelImportSettings::parse(record.settings, &settings, &error)) {
@@ -48,20 +71,65 @@ void cookModel(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
         entry.message = error;
         return;
     }
-    // the sub-assets first, the model last: a model file that exists is complete
-    for (const ModelImageJob &job : materials.images) {
-        TextureImportSettings textureSettings;
-        textureSettings.kind = job.kind;
-        TextureAssetInfo info;
-        std::vector<uint8_t> chain;
-        if (!importTextureBytes(job.bytes, job.name, textureSettings, false, &info, &chain, nullptr, &error) ||
-            !writeAsset(vfs, AssetType::Texture, job.guid, record.hash, writeTexturePayload(info, chain), &error)) {
-            entry.status = CookStatus::Failed;
-            entry.message = error;
-            return;
+    // the sub-assets first, the model last: a model file that exists is complete.
+    // The textures are the cost (BC7 on the CPU): several at once, each on one thread, bounded by cores - 1 so the machine stays usable.
+    const int64_t imageCount = static_cast<int64_t>(materials.images.size());
+    context.report({CookProgress::Event::Asset, index, total, 0, imageCount, record.path});
+    const uint32_t cores = std::max(1u, std::thread::hardware_concurrency());
+    const uint32_t workerLimit = options.workers != 0 ? options.workers : std::max(1u, cores - 1);
+    const uint32_t workerCount = static_cast<uint32_t>(std::max<int64_t>(1, std::min<int64_t>(workerLimit, imageCount)));
+    const uint32_t threadsPerTexture = imageCount <= 1 ? workerLimit : 1; // a lone texture gets all the threads
+    std::atomic<int64_t> next{0}, done{0};
+    std::atomic<bool> anyFast{false}, failed{false};
+    std::mutex resultMutex; // guards the vfs writes and the first error
+    std::string firstError;
+    const auto work = [&] {
+        for (int64_t i = next++; i < imageCount && !failed; i = next++) {
+            const ModelImageJob &job = materials.images[static_cast<size_t>(i)];
+            TextureImportSettings textureSettings;
+            textureSettings.kind = job.kind;
+            textureSettings.maxSize = options.fast ? FAST_TEXTURE_MAX_SIZE : 0;
+            textureSettings.threads = threadsPerTexture;
+            TextureAssetInfo info;
+            std::vector<uint8_t> chain;
+            TextureImportStats textureStats;
+            std::string textureError;
+            bool ok = importTextureBytes(job.bytes, job.name, textureSettings, false, &info, &chain, &textureStats, &textureError);
+            if (ok) {
+                const uint8_t quality = textureQuality(options, textureStats);
+                if (quality == COOK_QUALITY_FAST) {
+                    anyFast = true;
+                }
+                const std::vector<uint8_t> payload = writeTexturePayload(info, chain);
+                std::lock_guard lock(resultMutex);
+                ok = writeAsset(vfs, AssetType::Texture, job.guid, record.hash, payload, &textureError, quality);
+            }
+            if (!ok) {
+                std::lock_guard lock(resultMutex);
+                if (!failed.exchange(true)) {
+                    firstError = textureError;
+                }
+                return;
+            }
+            if (options.testDelayMs != 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(options.testDelayMs));
+            }
+            context.report({CookProgress::Event::Texture, index, total, ++done, imageCount, record.path});
         }
-        ++entry.subTextures;
+    };
+    {
+        std::vector<std::jthread> threads;
+        for (uint32_t t = 1; t < workerCount; ++t) {
+            threads.emplace_back(work);
+        }
+        work();
     }
+    if (failed) {
+        entry.status = CookStatus::Failed;
+        entry.message = firstError;
+        return;
+    }
+    entry.subTextures = done;
     for (size_t i = 0; i < materials.materials.size(); ++i) {
         if (!writeAsset(vfs, AssetType::Material, modelMaterialGuid(record.guid, static_cast<uint32_t>(i)), record.hash,
                         writeMaterialPayload(materials.materials[i]), &error)) {
@@ -72,7 +140,7 @@ void cookModel(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
         ++entry.subMaterials;
     }
     const std::vector<uint8_t> payload = writeModelPayload(model);
-    if (!writeAsset(vfs, AssetType::Model, record.guid, record.hash, payload, &error)) {
+    if (!writeAsset(vfs, AssetType::Model, record.guid, record.hash, payload, &error, anyFast ? COOK_QUALITY_FAST : COOK_QUALITY_FULL)) {
         entry.status = CookStatus::Failed;
         entry.message = error;
         return;
@@ -100,7 +168,7 @@ void cookMaterial(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
     entry.cookedBytes = COOKED_HEADER_SIZE + payload.size();
 }
 
-void cookTexture(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
+void cookTexture(Vfs &vfs, const AssetRecord &record, CookEntry &entry, const CookOptions &options) {
     TextureImportSettings settings;
     std::string error;
     if (!TextureImportSettings::parse(record.settings, &settings, &error)) {
@@ -108,10 +176,12 @@ void cookTexture(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
         entry.message = error;
         return;
     }
+    settings.maxSize = options.fast ? FAST_TEXTURE_MAX_SIZE : 0;
+    settings.threads = std::max(1u, std::thread::hardware_concurrency() - 1);
     TextureAssetInfo info;
     std::vector<uint8_t> chain;
     TextureImportStats stats;
-    if (!importTexture(vfs, record.path, settings, true, &info, &chain, &stats, &error)) {
+    if (!importTexture(vfs, record.path, settings, !options.fast, &info, &chain, &stats, &error)) {
         entry.status = CookStatus::Failed;
         entry.message = error;
         return;
@@ -123,6 +193,7 @@ void cookTexture(Vfs &vfs, const AssetRecord &record, CookEntry &entry) {
     header.importerVersion = cookedImporterVersion(AssetType::Texture);
     header.guid = record.guid;
     header.sourceHash = record.hash;
+    header.quality = textureQuality(options, stats);
     if (!writeCookedFile(vfs, header, payload, &error)) {
         entry.status = CookStatus::Failed;
         entry.message = error;
@@ -146,16 +217,23 @@ const char *cookStatusName(CookStatus status) {
 }
 
 CookReport cookAssets(Vfs &vfs, const AssetDatabase &database, std::optional<Guid> only, bool force) {
+    CookOptions options;
+    options.only = only;
+    options.force = force;
+    return cookAssets(vfs, database, options);
+}
+
+CookReport cookAssets(Vfs &vfs, const AssetDatabase &database, const CookOptions &options) {
     STOK_PROFILE_ZONE("cook assets");
     const auto started = std::chrono::steady_clock::now();
     CookReport report;
 
     std::vector<const AssetRecord *> work;
-    if (only) {
-        const AssetRecord *record = database.find(*only);
+    if (options.only) {
+        const AssetRecord *record = database.find(*options.only);
         if (record == nullptr) {
             CookEntry entry;
-            entry.guid = *only;
+            entry.guid = *options.only;
             entry.status = CookStatus::Failed;
             entry.message = "no asset with this guid";
             report.entries.push_back(entry);
@@ -168,21 +246,39 @@ CookReport cookAssets(Vfs &vfs, const AssetDatabase &database, std::optional<Gui
         }
     }
 
-    for (const AssetRecord *record : work) {
+    // what is stale, for the progress numbers; a fast cook accepts a fast file, a full cook replaces it
+    std::vector<bool> stale(work.size());
+    int64_t staleCount = 0;
+    for (size_t i = 0; i < work.size(); ++i) {
+        stale[i] = options.force || database.needsCook(vfs, work[i]->guid, nullptr, options.fast);
+        staleCount += stale[i] ? 1 : 0;
+    }
+    CookContext context{options};
+    context.report({CookProgress::Event::Begin, 0, staleCount, 0, 0, {}});
+    int64_t staleIndex = 0;
+
+    for (size_t workIndex = 0; workIndex < work.size(); ++workIndex) {
+        const AssetRecord *record = work[workIndex];
         CookEntry entry;
         entry.guid = record->guid;
         entry.path = record->path;
         entry.type = record->type;
         const auto assetStarted = std::chrono::steady_clock::now();
-        if (std::string reason; !force && !database.needsCook(vfs, record->guid, &reason)) {
+        if (!stale[workIndex]) {
             entry.status = CookStatus::UpToDate;
-            entry.message = reason;
-        } else if (record->type == AssetType::Model) {
-            cookModel(vfs, *record, entry);
-        } else if (record->type == AssetType::Material) {
-            cookMaterial(vfs, *record, entry);
+            database.needsCook(vfs, record->guid, &entry.message, options.fast);
         } else {
-            cookTexture(vfs, *record, entry);
+            ++staleIndex;
+            if (record->type != AssetType::Model) {
+                context.report({CookProgress::Event::Asset, staleIndex, staleCount, 0, 0, record->path});
+            }
+            if (record->type == AssetType::Model) {
+                cookModel(vfs, *record, entry, context, staleIndex, staleCount);
+            } else if (record->type == AssetType::Material) {
+                cookMaterial(vfs, *record, entry);
+            } else {
+                cookTexture(vfs, *record, entry, options);
+            }
         }
         entry.ms = msSince(assetStarted);
         if (entry.status == CookStatus::Failed) {

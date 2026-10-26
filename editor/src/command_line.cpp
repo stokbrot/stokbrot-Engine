@@ -48,6 +48,18 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
             options.perfPanel = true;
         } else if (argument == "--wait-for-cook") {
             options.waitForCook = true;
+        } else if (argument == "--test-close-project-frame" || argument == "--test-cancel-cook-frame") {
+            int64_t frame = 0;
+            if (!intValue(0, 1000000, &frame)) {
+                return result;
+            }
+            (argument == "--test-cancel-cook-frame" ? options.testCancelCookFrame : options.testCloseProjectFrame) = frame;
+        } else if (argument == "--test-switch-project") {
+            const char *text = value("a path");
+            if (text == nullptr) {
+                return result;
+            }
+            options.testSwitchProject = std::filesystem::path(text);
         } else if (argument == "--reset-layout") {
             options.resetLayout = true;
         } else if (argument == "--list-templates") {
@@ -112,6 +124,7 @@ const char *usageText() {
            "  --input-script PATH  play scripted input (see stok/platform/input_script.hpp) instead of the real mouse and keyboard\n"
            "  --perf-panel         open the Performance panel at startup\n"
            "  --wait-for-cook      after --frames, run on until the background cook of the project has finished and been shown\n"
+           "  --test-close-project-frame N, --test-switch-project PATH, --test-cancel-cook-frame N   tests: do that at frame N\n"
            "  --reset-layout       ignore the saved window layout and build the default one\n"
            "\n"
            "jobs without a window (print the result, then exit):\n"

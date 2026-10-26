@@ -78,6 +78,7 @@ std::vector<uint8_t> writeCooked(const CookedHeader &header, std::span<const uin
     put16(out + 6, typeCode(header.type));
     put16(out + 8, header.typeVersion);
     put16(out + 10, header.importerVersion);
+    out[12] = header.quality;
     put64(out + 16, header.guid.high);
     put64(out + 24, header.guid.low);
     put64(out + 32, payload.size());
@@ -113,6 +114,7 @@ std::optional<CookedAsset> readCooked(std::span<const uint8_t> data, std::string
     header.type = *type;
     header.typeVersion = get16(in + 8);
     header.importerVersion = get16(in + 10);
+    header.quality = in[12];
     if (header.typeVersion != cookedTypeVersion(*type)) {
         reject(error, std::format("{} payload version {} is not supported (this engine reads {}); cook the asset again",
                                   assetTypeName(*type), header.typeVersion, cookedTypeVersion(*type)));
@@ -125,7 +127,7 @@ std::optional<CookedAsset> readCooked(std::span<const uint8_t> data, std::string
     }
     header.payloadSize = get64(in + 32);
     header.sourceHash = get64(in + 40);
-    bool reservedZero = in[12] == 0 && in[13] == 0 && in[14] == 0 && in[15] == 0;
+    bool reservedZero = in[13] == 0 && in[14] == 0 && in[15] == 0;
     for (size_t i = 48; i < COOKED_HEADER_SIZE; ++i) {
         reservedZero = reservedZero && in[i] == 0;
     }
