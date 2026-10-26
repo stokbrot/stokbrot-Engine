@@ -43,9 +43,9 @@ enum CVarFlags : uint32_t {
     CVAR_READ_ONLY = 1u << 1, // config files may set it, runtime changes are rejected
 };
 
-// Lowest to highest priority.
-enum class CVarLayer : int { Engine, Project, User, Runtime };
-inline constexpr int CVAR_LAYER_COUNT = 4;
+// Lowest to highest priority. Preset (Task 11.0) holds the values of the quality preset (stok/render/quality.hpp), so every config file wins.
+enum class CVarLayer : int { Preset, Engine, Project, User, Runtime };
+inline constexpr int CVAR_LAYER_COUNT = 5;
 STOK_API const char *cvarLayerName(CVarLayer layer);
 
 using CVarValue = std::variant<bool, int64_t, double, std::string>;

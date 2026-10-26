@@ -236,6 +236,7 @@ const char *cvarTypeName(CVarType type) {
 
 const char *cvarLayerName(CVarLayer layer) {
     switch (layer) {
+    case CVarLayer::Preset: return "preset";
     case CVarLayer::Engine: return "engine";
     case CVarLayer::Project: return "project";
     case CVarLayer::User: return "user";

@@ -108,6 +108,27 @@ TEST_CASE("CVar: layers apply in the order engine < project < user < runtime") {
     CHECK(count.get() == 0); // back to the code default
 }
 
+TEST_CASE("CVar: the preset layer is below the engine layer and saveFile treats it as a default") {
+    CVarRegistry registry;
+    const auto count = registry.add<int64_t>("test.count", 0, "", stok::CVAR_SAVED);
+
+    CHECK(registry.setFromString("test.count", "5", CVarLayer::Preset, nullptr));
+    CHECK(count.get() == 5);
+    CHECK(*registry.info("test.count")->layer == CVarLayer::Preset);
+    CHECK(std::string(stok::cvarLayerName(CVarLayer::Preset)) == "preset");
+    CHECK(registry.saveText().find("test.count") == std::string::npos); // a preset value is nothing the user changed
+
+    CHECK(registry.setFromString("test.count", "10", CVarLayer::Engine, nullptr));
+    CHECK(count.get() == 10); // every config layer wins over the preset
+    registry.clearLayer(CVarLayer::Engine);
+    CHECK(count.get() == 5);
+    CHECK(registry.setFromString("test.count", "7", CVarLayer::User, nullptr));
+    CHECK(registry.saveText().find("test.count = 7") != std::string::npos);
+    registry.clearLayer(CVarLayer::User);
+    registry.clearLayer(CVarLayer::Preset);
+    CHECK(count.get() == 0);
+}
+
 TEST_CASE("CVar: layering through config text") {
     CVarRegistry registry;
     const auto vsync = registry.add("r.vsync", true, "");

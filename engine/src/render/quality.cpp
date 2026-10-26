@@ -1,0 +1,83 @@
+#include "stok/render/quality.hpp"
+
+#include "stok/core/cvar.hpp"
+#include "stok/core/log.hpp"
+#include "stok/core/profile.hpp"
+
+#include <array>
+#include <format>
+
+STOK_DECLARE_LOG_CATEGORY(Render)
+
+namespace stok {
+
+namespace {
+
+// low, medium, high, ultra. `high` must equal the code default of the cvar until a task deliberately turns a feature on in it.
+constexpr std::array QUALITY_TABLE = {
+    QualityPresetRow{"render.shadow.size", {"1024", "2048", "2048", "4096"}},
+    QualityPresetRow{"render.shadow.pcf", {"0", "1", "1", "2"}},
+    QualityPresetRow{"render.shadow.atlas_size", {"1024", "2048", "2048", "4096"}},
+    QualityPresetRow{"render.shadow.atlas_budget", {"4", "8", "16", "32"}},
+    QualityPresetRow{"render.max_anisotropy", {"4", "8", "16", "16"}},
+    QualityPresetRow{"render.bloom.strength", {"0", "0.04", "0.04", "0.04"}},
+};
+
+constexpr const char *LEVEL_NAMES[] = {"low", "medium", "high", "ultra"};
+
+} // namespace
+
+const char *qualityLevelName(QualityLevel level) {
+    const int index = static_cast<int>(level);
+    return (index >= 0 && index < static_cast<int>(QualityLevel::Count_)) ? LEVEL_NAMES[index] : "?";
+}
+
+bool parseQualityLevel(const std::string &text, QualityLevel *out, std::string *error) {
+    for (int i = 0; i < static_cast<int>(QualityLevel::Count_); ++i) {
+        if (text == LEVEL_NAMES[i]) {
+            *out = static_cast<QualityLevel>(i);
+            return true;
+        }
+    }
+    if (error) {
+        *error = std::format("unknown quality level '{}' (low, medium, high, ultra)", text);
+    }
+    return false;
+}
+
+std::span<const QualityPresetRow> qualityPresetTable() {
+    return QUALITY_TABLE;
+}
+
+bool applyQualityPreset(CVarRegistry &cvars, QualityLevel level, std::string *error) {
+    STOK_PROFILE_ZONE("applyQualityPreset");
+    cvars.clearLayer(CVarLayer::Preset);
+    for (const QualityPresetRow &row : QUALITY_TABLE) {
+        std::string reason;
+        if (!cvars.setFromString(row.cvar, row.values[static_cast<int>(level)], CVarLayer::Preset, &reason)) {
+            if (error) {
+                *error = std::format("quality preset {}: {}", qualityLevelName(level), reason);
+            }
+            return false;
+        }
+    }
+    STOK_LOG_INFO(Render, "quality preset {} ({} values)", qualityLevelName(level), QUALITY_TABLE.size());
+    return true;
+}
+
+bool applyQualityPreset(CVarRegistry &cvars, std::string *error) {
+    const auto info = cvars.info("render.quality");
+    if (!info) {
+        if (error) {
+            *error = "render.quality is not registered";
+        }
+        return false;
+    }
+    QualityLevel level = QualityLevel::High;
+    if (!parseQualityLevel(std::get<std::string>(info->value), &level, error)) {
+        return false;
+    }
+    return applyQualityPreset(cvars, level, error);
+}
+
+} // namespace stok

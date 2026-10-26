@@ -27,6 +27,7 @@
 #include "stok/platform/input.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/render/perf_overlay.hpp"
+#include "stok/render/quality.hpp"
 #include "stok/platform/input_actions.hpp"
 #include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
@@ -605,6 +606,14 @@ int main(int argc, char **argv) {
         loadLayer("project://config/project.cfg", stok::CVarLayer::Project, false);
     }
     loadLayer("user://user.cfg", stok::CVarLayer::User, false);
+    {
+        // Task 11.0: the quality preset sits below every config layer, so it can be applied after they are loaded
+        std::string error;
+        if (!stok::applyQualityPreset(cvars, &error)) {
+            STOK_LOG_WARN(Player, "{}", error);
+        }
+        stats.setRunValue("render.quality", std::get<std::string>(cvars.info("render.quality")->value));
+    }
 
     // the cvar is validated (1 KiB .. 1 GiB), so this cannot fail
     frameArena.emplace(static_cast<size_t>(std::get<int64_t>(cvars.info("mem.frame_arena_kib")->value)) * 1024,

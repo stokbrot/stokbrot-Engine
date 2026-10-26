@@ -1,0 +1,5 @@
+# 091 Phase 11 plan: advanced visuals behind cvars and quality presets
+
+- Order as in the roadmap (motion vectors + jitter, TAA, render scale + FSR 1, clustered lights, decals, GPU particles, GTAO, reflection probes + SSR, lightmaps, volumetric fog), tasks 11.0-11.11 in docs/TASKS.md. User decisions 2026-10-25: FSR 1 (RCAS, EASU without TAA) on top of our own TAA that also upscales; baked GI as lightmaps (xatlas UVs, GPU ray-query baker); the engine default preset is `high`; commits on `main`.
+- Quality presets: a new cvar layer `Preset` below `Engine`, filled by `applyQualityPreset` from a table in `stok/render/quality.hpp` (`render.quality` = low/medium/high/ultra, saved). Every config file and `--set` wins over a preset value; `saveFile` treats it like the engine and project layers. `high` equals the defaults before Phase 11, so goldens only change when a task adds a feature to `high`.
+- Each feature: toggle cvar keeping the old path, debug view, own graph pass, preset row, golden, `level` before/after (release, 1080p). Budget: `level` GPU p50 near 1-2 ms with `high`; anything that costs more than it shows goes to `ultra` only.

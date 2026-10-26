@@ -1,6 +1,7 @@
 // The renderer facade (Task 2.4): one offscreen sRGB colour target, cleared every frame, optionally copied to a readback
 // buffer. Records Vulkan 1.3 commands (synchronization2, dynamic rendering) into the open frame of the GpuDevice.
 #include "stok/render/renderer.hpp"
+#include "stok/render/quality.hpp"
 
 #include "gpu/gpu_device_impl.hpp"
 #include "render/environment.hpp"
@@ -4511,6 +4512,12 @@ void registerRenderCVars(CVarRegistry &registry) {
     };
     size("render.width", 1280, "Width of the offscreen render target in pixels (read when the renderer is created)");
     size("render.height", 720, "Height of the offscreen render target in pixels (read when the renderer is created)");
+    registry.add<std::string>("render.quality", "high", "Quality preset: low, medium, high or ultra; fills the Preset cvar layer, every config file and --set still win (Task 11.0; applied when the player starts)",
+                              CVAR_SAVED, [](const CVarValue &value) -> std::string {
+                                  QualityLevel level;
+                                  std::string error;
+                                  return parseQualityLevel(std::get<std::string>(value), &level, &error) ? std::string() : error;
+                              });
     registry.add<bool>("render.test_triangle", false, "Draw the hard-coded test triangle (Task 2.6; read when the player starts)");
     registry.add<int64_t>("render.max_anisotropy", 16, "Upper limit of the anisotropic sampler (1 = off; read when the renderer is created)",
                           CVAR_NONE, [](const CVarValue &value) -> std::string {
