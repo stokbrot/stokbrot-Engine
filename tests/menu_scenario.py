@@ -53,7 +53,7 @@ events += click(12, 580, 120)   # sensitivity +
 events += click(18, 580, 120)   # sensitivity +
 events += click(24, 1000, 120)  # rebind Jump
 events += [{"frame": 30, "type": "key_down", "key": "G"}, {"frame": 31, "type": "key_up", "key": "G"}]
-events += click(36, 640, 666)   # Back
+events += click(36, 270, 626)   # Back (left column, below the audio rows)
 events += click(44, 640, 494)   # main menu: Quit
 
 result, stats = run("run1", 200, events)

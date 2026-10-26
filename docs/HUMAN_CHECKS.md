@@ -180,6 +180,86 @@ The mixing is tested with numbers; what only ears can judge. Run `build\devin\s
 
 Play the export (or `buildeleasein\stok_player.exe --project projects/fps_game`) in a real window with `--set perf.overlay=1` and judge smoothness: is it steady, does anything hitch when you turn fast or enter a new room? Try `--set render.max_fps=60` and `--set gpu.present_mode=mailbox`. Optionally run `--benchmark level` on a second PC to get min-spec numbers. Not built and left to this gate (decisions 087, 088, 090): parallel command recording and a render thread, texture streaming, `render.frames_in_flight`, `render.low_latency` and the input-to-photon estimate; build them only if you see CPU-bound frames, texture memory trouble or latency you can feel. Meshlets (`render.meshlets=1`, decision 086) are opt-in and measured slower on the current scenes.
 
+### 11. After Phase 11 (visual-quality gate)
+
+**You judge the looks.** The numbers (goldens, frame times) say that nothing broke and what each feature costs; they cannot say whether a picture is
+pleasant, and tuning radius, intensity or weights by numbers alone gives poor results. Run everything in a real window on your monitor (the agents only
+ran headless), use the `release` build (`cmake --preset release && cmake --build --preset release`; `build\release\bin\stok_player.exe`) and tick the
+boxes at the end. Every cvar below can be given as `--set name=value` on the command line, or you change the main ones in the in-game settings (below).
+
+**How to launch.**
+- fps_game with a preset (a window opens): `build\release\bin\stok_player.exe --project projects\fps_game --set render.quality=low` (also `medium`, `high`, `ultra`;
+  `high` is the default; add `--set game.start_menu=true` for the main menu). The cooked cache must exist: `build\release\bin\stok_cooker.exe cook --project projects\fps_game` once.
+- sandbox: `build\release\bin\stok_player.exe --project projects\sandbox --set render.quality=high` (fly camera: hold the right mouse button, WASD/E/Q, Shift faster).
+- Test scenes without a project: `build\release\bin\stok_player.exe --set render.test_scene=NAME` with NAME one of `spheres`, `shadows`, `many_lights`, `decals`, `particles`, `gtao`, `probes`, `ssr`, `fog`.
+- Settings menu: Esc in the game (pause) or the main menu, Settings, block "Graphics" on the right: Quality, Render scale, Anti-aliasing (TAA), Occlusion (GTAO),
+  Reflections (SSR), Fog. Quality applies at once; "Restart needed for some changes" appears when the shadow map size, anisotropy or particle pool differ
+  from the running ones (close and start again). A toggle that differs from the level shows the Quality as "Custom". Back saves `user://user.cfg`.
+- Debug views (`--set render.debug_view=NAME`, or the dropdown with `--set render.ui=true`): `none, normals, base_color, roughness, metallic, ao, emissive,
+  cascades, shadow_atlas, overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters,
+  decals, particles, gtao, reflections, ssr, lightmap, fog`.
+- Frame time: add `--set perf.overlay=1` (graph and pass table). The agents' numbers per preset: docs/TASKS.md, "Frame-time table".
+
+**Before/after pictures.** `docs/visual_gate/phase11/before_taa/` (before Task 11.2 turned TAA on) and `before_gtao/` (before Task 11.7) hold the old goldens;
+the file of the same name in `tests/golden/` is the picture now. Open both and look at: edges of the spheres and the skinned enemy (smoother now), the contact
+under objects (darker now with GTAO), `taa_320x180.png` and `taa_rejection_320x180.png`. Ask: is the new picture better, or only different?
+
+**What to look for per feature.**
+1. **TAA (`render.taa`, on in medium, high, ultra).** Walk and turn in the fps_game level. Good: no crawling or shimmering on thin edges, wires, stairs. Bad: ghost trails
+   behind the moving enemy or the view model, smearing when you turn fast, a soft picture overall. Compare `--set render.taa=false`. `render.debug_view=taa_rejection`
+   shows where history is thrown away (fast movers and disocclusions, not everywhere). `render.taa.weight` (default 0.1: smaller = smoother but ghosts more) is the tuning knob.
+2. **FSR upscale (`render.scale`).** `--set render.scale=0.67` (low) and `0.77` (medium) against `1`. Good: a bit softer than native but text and edges stay clean, the sharpening
+   (`render.sharpness`, auto 0.9 when scaled) does not ring. Look at the HUD text (drawn at full size after the upscale), far geometry, thin lines. Is 0.67 acceptable as the `low` preset?
+   Also with `--set render.taa=false` (the plain EASU path).
+3. **Many lights (`render.clustered`).** `--set render.test_scene=many_lights`: 240 lights, the same picture as `--set render.clustered=false` (which is slower).
+   Look for squares in the light with `--set render.debug_view=clusters` and for lights that pop on or off when you move.
+4. **Decals (`render.decals`).** Shoot a wall and the floor in fps_game: bullet holes sit on the surface without floating, stretching, or showing on the far side of a thin wall; they fade at
+   the edges and when old. `render.test_scene=decals` and `--set render.debug_view=decals`.
+5. **Particles (`render.particles`).** Muzzle flash and impact sparks in fps_game: readable, not too bright or too long, soft where they meet geometry (no hard cut lines), additive
+   sparks do not wash out the picture. `--set render.test_scene=particles`.
+6. **GTAO (`render.gtao`).** `--set render.test_scene=gtao` and the level: soft contact shadow where objects touch the floor and in corners, no halo around objects, no visible
+   noise or grid on far flat ground (a faint grid is known). On flat open ground the AO term reads about 0.96 (not exactly 1: the angle bias leaves 2 to 4 percent); that must not show as
+   a darker patch. `render.debug_view=gtao` shows the term alone. Knobs: `render.gtao.radius`, `render.gtao.intensity`.
+7. **Reflection probes (`render.reflection_probes`).** `--set render.test_scene=probes`: the metal sphere shows the room around it, not only the sky; at the box edge the reflection blends
+   over the blend distance without a visible seam. `render.debug_view=reflections`.
+8. **SSR (off by default: `--set render.ssr=true`, or Reflections On in the menu).** `--set render.test_scene=ssr` (mirror floor) and the level: reflections of walls and props on glossy floors,
+   no streaks at the screen edge, no flicker in motion. It costs 1.7 to 3.9 ms, which is why it is off in every preset: decide if the look is worth it. Knobs: `render.ssr.max_steps`,
+   `render.ssr.thickness`, `render.ssr.intensity`.
+9. **Lightmaps (`render.lightmaps`).** Needs a GPU with ray queries (the RTX 3060 Ti has them). Bake the Cornell box once and look at it (cmd shell, repository folder):
+   ```
+   python tests\gi_box.py "%TEMP%\gi_box_demo"
+   build\release\bin\stok_player.exe --headless --bake-lightmaps --project "%TEMP%\gi_box_demo" --user-dir "%TEMP%\gi_box_user" --set lightmap.bake.samples=128
+   build\release\bin\stok_player.exe --project "%TEMP%\gi_box_demo" --user-dir "%TEMP%\gi_box_user" --scene "%TEMP%\gi_box_demo\scenes\gi_box.scene"
+   ```
+   (the bake prints its time; 256 samples is the default, more samples = less noise). Good: red and green colour bleed onto the white floor and boxes, soft shadows under the boxes,
+   no seams on the chart borders, no black texels at the edges, no light leaking in the corners. Compare with `--set render.lightmaps=false` (flat ambient) and
+   `--set render.debug_view=lightmap` (the raw baked light). The fps_game level has no bake yet. A separate fix pass for the baker is under way: judge what is on `main`.
+10. **Volumetric fog (off by default: `--set render.fog=true`).** `--set render.test_scene=fog` and the level with `--set render.fog.density=0.02` (default 0.02; try 0.005 and 0.05):
+    light shafts in the sun, soft falloff with distance, no banding in the dark, no flicker when you turn, no blocky froxel look. Knobs: `render.fog.height`, `render.fog.height_falloff`,
+    `render.fog.color`, `render.fog.anisotropy`, `render.fog.max_distance`. Costs about 0.15 ms.
+11. **Presets as a whole.** Play the same two minutes of the level at `low`, `medium`, `high`, `ultra`: the differences you see (shadow sharpness, aliasing, softness, AO, reflections) should match
+    what the presets claim, and `low` should still look acceptable. Is `ultra` worth having (it only adds bigger shadow maps and a bigger particle pool)?
+12. **Settings menu.** Change the Quality in the menu while playing: the picture changes at once (not for the restart-needed rows), "Custom" appears after a single toggle, the choice survives quitting and
+    starting again (`user://user.cfg`), and Back returns to where you came from (main menu or pause).
+
+**Checklist (pass / fail, write what you saw):**
+- [ ] TAA is stable, no ghosting that bothers you (1)
+- [ ] FSR at 0.67 is acceptable for `low`, 0.77 for `medium` (2)
+- [ ] Many lights: no cluster artefacts (3)
+- [ ] Bullet holes look right (4)
+- [ ] Muzzle flash and sparks look right (5)
+- [ ] GTAO contact shadows look right, no halos or visible flat-ground patch (6)
+- [ ] Reflection probes blend without seams (7)
+- [ ] SSR looks good enough to be worth its cost, or stays off (8)
+- [ ] Lightmaps: colour bleed, no seams, no leaks (9)
+- [ ] Fog looks good at some density, no flicker (10)
+- [ ] The four presets look different in the right way, `low` is acceptable (11)
+- [ ] The Graphics block of the settings menu works and is saved (12)
+- [ ] No Vulkan validation messages in the console during all of the above
+- [ ] The frame rate feels smooth on `high` at your monitor's resolution (`perf.overlay=1`)
+
+Note what needs tuning (cvar and the value you prefer); the defaults and the preset table in `engine/src/render/quality.cpp` should be changed from your notes, not from numbers.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

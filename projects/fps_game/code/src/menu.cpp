@@ -3,6 +3,7 @@
 #include "stok/game/gameplay.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -42,6 +43,7 @@ const Slider SLIDERS[] = {
     {"audio.volume.music", 0.1, 0.0, 1.0, 100.0, "%.0f%%"},
     {"audio.volume.sfx", 0.1, 0.0, 1.0, 100.0, "%.0f%%"},
     {"audio.volume.ui", 0.1, 0.0, 1.0, 100.0, "%.0f%%"},
+    {"render.scale", 0.05, 0.5, 1.0, 100.0, "%.0f%%"}, // Task 11.11
 };
 
 struct Choice {
@@ -55,6 +57,12 @@ const std::vector<Choice> &choices() {
         {"window.display_mode", {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}},
         {"window.resolution", {"1280x720", "1600x900", "1920x1080", "2560x1440"}, {"1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"}},
         {"gpu.present_mode", {"fifo", "mailbox", "immediate"}, {"On", "Triple buffer", "Off"}},
+        // Task 11.11: graphics. render.quality is a backend special: picking a level sets its whole column of cvars, "custom" (shown only) means single cvars deviate
+        {"render.quality", {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},
+        {"render.taa", {"false", "true"}, {"Off", "On"}},
+        {"render.gtao", {"false", "true"}, {"Off", "On"}},
+        {"render.ssr", {"false", "true"}, {"Off", "On"}},
+        {"render.fog", {"false", "true"}, {"Off", "On"}},
     };
     return list;
 }
@@ -89,7 +97,10 @@ void refreshSettings(stok::World &world) {
     }
     for (const Choice &choice : choices()) {
         const std::string now = currentValue(world, choice.cvar);
-        std::string label = now; // a value that is not in the list is shown as it is
+        std::string label = now; // a value that is not in the list is shown as it is ("custom" becomes "Custom")
+        if (!label.empty()) {
+            label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
+        }
         for (size_t i = 0; i < choice.values.size(); ++i) {
             if (now == choice.values[i]) {
                 label = choice.labels[i];
@@ -97,6 +108,8 @@ void refreshSettings(stok::World &world) {
         }
         game::uiSetText(world, "settings", elementOf(choice.cvar), label);
     }
+    // some graphics settings (shadow map size, anisotropy, particle pool) are read only when the renderer is created
+    game::uiSetText(world, "settings", "restart_note", game::setting(world, "render.quality.restart") == "true" ? "Restart needed for some changes" : "");
     for (const char *action : ACTIONS) {
         const bool waiting = g_state.rebindTarget == action && game::rebinding(world);
         game::uiSetText(world, "settings", std::string("b_") + action, waiting ? "press a key..." : game::bindingName(world, action));

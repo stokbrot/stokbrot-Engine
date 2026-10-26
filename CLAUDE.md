@@ -73,7 +73,9 @@ controller, camera rig, animation and GPU skinning, audio, navigation, crowd) ar
 listening, the Phase 6 editor gate). Phase 8 (decision 059, no Lua) is done: the engine is a DLL, game code is a hot-reloadable C++ module
 (`stok/game/game_module.hpp`), data files in `project://data` reload on change (`DataStore`, decision 064), and fps_game uses only the gameplay
 façade (`stok/game/gameplay.hpp`, decision 065; check_deps enforces it). Known gap: the player does not connect physics or audio to the façade yet.
-Next: see docs/TASKS.md for the following phase.
+Phase 11 (advanced visuals behind cvars and the quality presets low/medium/high/ultra: TAA, FSR 1 render scale, clustered lights, decals, GPU particles,
+GTAO, reflection probes, SSR, GPU-baked lightmaps, volumetric fog; Graphics block in the settings menu) is done; its report with the frame-time table is in docs/TASKS.md, the
+visual-quality gate is in docs/HUMAN_CHECKS.md (11). Next: see docs/TASKS.md Phase 12.
 The phase reports, deviations and open issues are at the end of Phase 1, 3 and 4 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write

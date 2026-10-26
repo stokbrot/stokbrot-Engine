@@ -141,7 +141,7 @@ body {
 .reset {
     position: absolute;
     left: 700dp;
-    top: 420dp;
+    top: 364dp;
     width: 410dp;
     height: 40dp;
     line-height: 40dp;
@@ -150,4 +150,22 @@ body {
 }
 .reset:hover {
     background-color: #3f6aa0;
+}
+.gchoice {
+    left: 190dp;
+    width: 220dp;
+}
+.g {
+    height: 36dp;
+    line-height: 36dp;
+}
+.subheading {
+    position: absolute;
+    font-size: 30dp;
+    color: #ffd24a;
+}
+.note {
+    position: absolute;
+    font-size: 18dp;
+    color: #ff9a4a;
 }

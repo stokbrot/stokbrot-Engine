@@ -92,4 +92,48 @@ bool applyQualityPreset(CVarRegistry &cvars, std::string *error) {
     return applyQualityPreset(cvars, level, error);
 }
 
+bool setQualityLevel(CVarRegistry &cvars, QualityLevel level, std::string *error) {
+    STOK_PROFILE_ZONE("setQualityLevel");
+    if (!cvars.setFromString("render.quality", qualityLevelName(level), CVarLayer::User, error) || !applyQualityPreset(cvars, level, error)) {
+        return false;
+    }
+    for (const QualityPresetRow &row : QUALITY_TABLE) {
+        if (!cvars.setFromString(row.cvar, row.values[static_cast<int>(level)], CVarLayer::User, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool qualityIsCustom(const CVarRegistry &cvars) {
+    const auto quality = cvars.info("render.quality");
+    QualityLevel level = QualityLevel::High;
+    if (!quality || !parseQualityLevel(std::get<std::string>(quality->value), &level, nullptr)) {
+        return true;
+    }
+    for (const QualityPresetRow &row : QUALITY_TABLE) {
+        const auto info = cvars.info(row.cvar);
+        if (!info || cvarValueToText(info->value) != row.values[static_cast<int>(level)]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool qualityRowNeedsRestart(std::string_view cvar) {
+    return cvar == "render.shadow.size" || cvar == "render.shadow.atlas_size" || cvar == "render.max_anisotropy" || cvar == "render.particles.max";
+}
+
+std::string qualityStartSignature(const CVarRegistry &cvars) {
+    std::string signature;
+    for (const QualityPresetRow &row : QUALITY_TABLE) {
+        if (qualityRowNeedsRestart(row.cvar)) {
+            const auto info = cvars.info(row.cvar);
+            signature += info ? cvarValueToText(info->value) : std::string("?");
+            signature += ';';
+        }
+    }
+    return signature;
+}
+
 } // namespace stok

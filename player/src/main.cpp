@@ -222,6 +222,8 @@ int main(int argc, char **argv) {
     std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
     std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
     stok::RenderView renderView;
+    std::string qualityStartSignature; // Task 11.11: the render cvars that are read only at start, as they were then
+    bool renderSettingsDirty = false;  // a render.* cvar changed through the settings menu: re-read the live ones into renderView
     stok::World world; // entities and the stage schedule (Task 4.1); its systems come with Tasks 4.2 and 4.3b
     std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
     std::optional<stok::TestScene> testScene; // a named test scene (render.test_scene)
@@ -629,6 +631,7 @@ int main(int argc, char **argv) {
             STOK_LOG_WARN(Player, "{}", error);
         }
         stats.setRunValue("render.quality", std::get<std::string>(cvars.info("render.quality")->value));
+        qualityStartSignature = stok::qualityStartSignature(cvars);
     }
 
     // the cvar is validated (1 KiB .. 1 GiB), so this cannot fail
@@ -767,12 +770,29 @@ int main(int argc, char **argv) {
     if (gameplay) {
         gameplay->setSystemBackend(
             {.uiEvents = [&ui] { return ui ? ui->takeEvents() : std::vector<std::string>(); },
-             .setting = [&cvars](std::string_view name) -> std::string {
+             .setting = [&cvars, signature = &qualityStartSignature](std::string_view name) -> std::string {
+                 if (name == "render.quality") { // Task 11.11: the level, or "custom" when single cvars deviate
+                     return stok::qualityIsCustom(cvars) ? std::string("custom") : std::get<std::string>(cvars.info("render.quality")->value);
+                 }
+                 if (name == "render.quality.restart") { // "true" when a cvar that is read only at start differs from the running value
+                     return stok::qualityStartSignature(cvars) != *signature ? "true" : "false";
+                 }
                  const std::optional<stok::CVarInfo> info = cvars.info(name);
                  return info ? cvarText(info->value) : std::string();
              },
-             .setSetting = [&cvars](std::string_view name, std::string_view value) {
+             .setSetting = [&cvars, &renderSettingsDirty](std::string_view name, std::string_view value) {
                  std::string error;
+                 if (name.starts_with("render.")) {
+                     renderSettingsDirty = true;
+                 }
+                 if (name == "render.quality") { // Task 11.11: a level applies its whole column at once
+                     stok::QualityLevel level = stok::QualityLevel::High;
+                     if (!stok::parseQualityLevel(std::string(value), &level, &error) || !stok::setQualityLevel(cvars, level, &error)) {
+                         STOK_LOG_WARN(Player, "setting render.quality = {} refused: {}", value, error);
+                         return false;
+                     }
+                     return true;
+                 }
                  if (!cvars.exists(name) || !cvars.setFromString(name, value, stok::CVarLayer::User, &error)) {
                      STOK_LOG_WARN(Player, "setting {} = {} refused: {}", name, value, error);
                      return false;
@@ -1320,6 +1340,23 @@ int main(int argc, char **argv) {
             player->setSettings(stok::readPlayerSettings(cvars));
         }
         audio->setVolumes(stok::readAudioVolumes(cvars));
+        if (renderSettingsDirty) { // Task 11.11: the graphics settings that need no new GPU objects apply at once
+            renderSettingsDirty = false;
+            auto flag = [&](const char *name) { return std::get<bool>(cvars.info(name)->value); };
+            renderView.taa = flag("render.taa");
+            renderView.gtao = flag("render.gtao");
+            renderView.ssr = flag("render.ssr");
+            renderView.fog = flag("render.fog");
+            renderView.reflectionProbes = flag("render.reflection_probes");
+            renderView.lightmaps = flag("render.lightmaps");
+            renderView.decals = flag("render.decals");
+            renderView.particles = flag("render.particles");
+            renderView.clustered = flag("render.clustered");
+            renderView.renderScale = static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
+            renderView.post.bloomStrength = static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
+            renderView.shadow.pcfRadius = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value));
+            renderView.shadow.atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value));
+        }
         stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (menu.paused) {
             step.ticks = 0; // a menu is open: the simulation waits, Presentation systems (the menu itself) still run

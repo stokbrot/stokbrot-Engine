@@ -83,6 +83,34 @@
         <div class="bind" id="b_Interact" data-event="rebind:Interact"></div>
     </div>
     <div class="reset" data-event="reset_bindings">Reset key bindings</div>
-    <div class="back" id="back" data-event="back">Back</div>
+    <div class="subheading" style="left: 700dp; top: 414dp;">Graphics</div>
+    <div class="note" id="restart_note" style="left: 860dp; top: 422dp;"></div>
+    <div class="row" style="left: 700dp; top: 454dp;">
+        <div class="label g" style="width: 180dp;">Quality</div>
+        <div class="choice gchoice g" id="v_render_quality" data-event="cycle:render.quality"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 494dp;">
+        <div class="label g" style="width: 180dp;">Render scale</div>
+        <div class="small g" style="left: 190dp;" data-event="dec:render.scale">-</div>
+        <div class="value g" style="left: 240dp; width: 120dp;" id="v_render_scale"></div>
+        <div class="small g" style="left: 366dp;" data-event="inc:render.scale">+</div>
+    </div>
+    <div class="row" style="left: 700dp; top: 534dp;">
+        <div class="label g" style="width: 180dp;">Anti-aliasing</div>
+        <div class="choice gchoice g" id="v_render_taa" data-event="cycle:render.taa"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 574dp;">
+        <div class="label g" style="width: 180dp;">Occlusion</div>
+        <div class="choice gchoice g" id="v_render_gtao" data-event="cycle:render.gtao"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 614dp;">
+        <div class="label g" style="width: 180dp;">Reflections</div>
+        <div class="choice gchoice g" id="v_render_ssr" data-event="cycle:render.ssr"></div>
+    </div>
+    <div class="row" style="left: 700dp; top: 654dp;">
+        <div class="label g" style="width: 180dp;">Fog</div>
+        <div class="choice gchoice g" id="v_render_fog" data-event="cycle:render.fog"></div>
+    </div>
+    <div class="back" id="back" data-event="back" style="left: 90dp; top: 600dp; margin-left: 0dp;">Back</div>
 </body>
 </rml>

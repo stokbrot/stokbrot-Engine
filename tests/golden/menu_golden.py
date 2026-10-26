@@ -31,7 +31,11 @@ CLICK_SETTINGS = [{"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 5, "
                   {"frame": 5, "type": "mouse_move", "dx": 0, "dy": 0, "x": 640, "y": 428},
                   {"frame": 6, "type": "mouse_down", "button": "Left"}, {"frame": 7, "type": "mouse_up", "button": "Left"},
                   {"frame": 9, "type": "mouse_move", "dx": 0, "dy": 0, "x": 5, "y": 5}]
-SHOTS = [("menu_main", None, 6), ("menu_settings", CLICK_SETTINGS, 16)]
+# Task 11.11: the Quality row of the Graphics block (high -> ultra -> low); the preset applies at once: render scale 0.67, TAA off
+CLICK_QUALITY = CLICK_SETTINGS[:4] + [{"frame": 11, "type": "mouse_move", "dx": 0, "dy": 0, "x": 1000, "y": 474}, {"frame": 12, "type": "mouse_down", "button": "Left"},
+                                      {"frame": 13, "type": "mouse_up", "button": "Left"}, {"frame": 15, "type": "mouse_down", "button": "Left"},
+                                      {"frame": 16, "type": "mouse_up", "button": "Left"}, {"frame": 18, "type": "mouse_move", "dx": 0, "dy": 0, "x": 5, "y": 5}]
+SHOTS = [("menu_main", None, 6), ("menu_settings", CLICK_SETTINGS, 16), ("menu_graphics_low", CLICK_QUALITY, 30)]
 for name, events, frames in SHOTS:
     shot, stats_path = WORK / f"{name}.png", WORK / f"{name}.json"
     cmd = [PLAYER, "--headless", "--headless-vulkan", "--user-dir", str(WORK / "user"), "--project", str(PROJECT), "--scene", str(WORK / "empty.scene"), "--frames", str(frames), "--fixed-dt",
@@ -48,6 +52,9 @@ for name, events, frames in SHOTS:
           {k: v for k, v in c.items() if k.startswith("ui.")})
     check(f"{name}: zero validation errors and warnings", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0,
           (c.get("gpu.validation.errors"), c.get("gpu.validation.warnings")))
+    if name == "menu_graphics_low":
+        check(f"{name}: the preset low applied live (render scale 0.67, TAA off)", 640 <= c.get("render.scale.permille", 1000) <= 700 and c.get("render.taa.active") == 0,
+              (c.get("render.scale.permille"), c.get("render.taa.active")))
     golden = GOLDEN_DIR / f"{name}_{SIZE[0]}x{SIZE[1]}.png"
     if UPDATE:
         shutil.copyfile(shot, golden)
