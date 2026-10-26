@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa", "many_lights", "decals", "many_decals", "particles", "many_particles", "gtao"};
     return NAMES;
 }
 
@@ -827,6 +827,51 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.ambient[0] = 0.04f;
         scene.ambient[1] = 0.04f;
         scene.ambient[2] = 0.05f;
+        scene.ownLighting = true;
+    } else if (name == "gtao") {
+        // Task 11.7 (decision 098): a wide flat ground (the occlusion stays 1 there), a wall meeting it in a corner, two boxes (one on the other) and a low
+        // slab on two pillars: contact shadows in the corner and under the boxes, a dark gap under the slab. A weak sun and a bright constant ambient, so the
+        // ambient occlusion is most of what shapes the picture.
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "gtao_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc whiteDesc;
+        whiteDesc.baseColor[0] = whiteDesc.baseColor[1] = whiteDesc.baseColor[2] = 0.7f;
+        whiteDesc.roughness = 0.9f;
+        const MaterialHandle white = renderer.createMaterial(whiteDesc, "gtao_white", error);
+        if (white.isNull()) {
+            return false;
+        }
+        auto add = [&](const glm::vec3 &position, const glm::vec3 &size) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = white;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add({0.0f, -0.1f, 0.0f}, {40.0f, 0.2f, 40.0f});     // ground, top at y = 0
+        add({0.0f, 1.5f, -3.2f}, {10.0f, 3.0f, 0.4f});      // wall, front face at z = -3
+        add({-1.6f, 0.5f, -1.5f}, {1.0f, 1.0f, 1.0f});      // box on the ground
+        add({-1.45f, 1.25f, -1.45f}, {0.5f, 0.5f, 0.5f});   // a smaller one on top of it
+        add({1.4f, 0.6f, -1.0f}, {0.2f, 1.2f, 0.2f});       // pillar
+        add({2.6f, 0.6f, -1.0f}, {0.2f, 1.2f, 0.2f});       // pillar
+        add({2.0f, 1.3f, -1.0f}, {1.6f, 0.2f, 1.0f});       // slab on the pillars (gap of 1.2 m below)
+        RenderLight sun;
+        sun.type = LightType::Directional;
+        sun.direction[0] = 0.3f;
+        sun.direction[1] = -0.8f;
+        sun.direction[2] = -0.5f;
+        sun.intensity = 0.5f;
+        scene.lights = {sun};
+        scene.camera.fovY = glm::radians(55.0f);
+        scene.camera.position = {0.0f, 2.2f, 3.8f};
+        scene.camera.target = {0.0f, 0.4f, -1.5f};
+        scene.camera.farPlane = 80.0f;
+        scene.ambient[0] = 0.4f;
+        scene.ambient[1] = 0.4f;
+        scene.ambient[2] = 0.4f;
         scene.ownLighting = true;
     } else if (name == "particles" || name == "many_particles") {
         // Task 11.6 (decision 097): the decals scene's ground, wall and pillar with three effects. "puff": grey alpha-blended smoke rising from the ground

@@ -17,13 +17,31 @@
 [[vk::binding(4, 2)]] TextureCube<float4> specularMap;   // mip m: GGX-prefiltered radiance at roughness m / last mip
 [[vk::binding(5, 2)]] Texture2D<float4> brdfLut;         // x: N.V, y: roughness; r: scale of F0, g: bias
 [[vk::binding(6, 2)]] SamplerState iblSampler;
+// Task 11.7 (decision 098): the ground-truth ambient occlusion of the frame (R16F, the scene's size, 1 = open), read at the fragment's own pixel
+[[vk::binding(8, 2)]] Texture2D<float> aoMap;
 
 // The light from all around (split sum with the multiple-scattering compensation of Fdez-Aguera 2019): the energy the single-scattering
 // specular term loses is added back as a diffuse-like lobe, so a white surface in a white environment is white at every roughness. Without
 // environment maps the constant ambient stands in.
-float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion) {
+// `gtao` is the screen-space occlusion (Task 11.7): 1 or more = none, and the code below is exactly the one without it. Below 1 the diffuse term
+// is darkened with the multi-bounce fit of Jimenez 2016 (a bright surface gets some of the light back) and the specular term with the
+// specular occlusion of Lagarde 2014 (it depends on the roughness and the angle to the view).
+float multiBounceAo(float ao, float3 albedo) {
+    const float3 a = 2.0404 * albedo - 0.3324;
+    const float3 b = -4.7951 * albedo + 0.6417;
+    const float3 c = 2.7552 * albedo + 0.6903;
+    const float3 bounced = max(float3(ao, ao, ao), ((ao * a + b) * ao + c) * ao);
+    return dot(bounced, float3(0.3333333, 0.3333334, 0.3333333)); // one factor for all channels keeps the hue
+}
+
+float specularOcclusion(float nDotV, float ao, float roughness) {
+    return saturate(pow(nDotV + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao);
+}
+
+float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao) {
     if (scene->iblParams.y < 0.5) {
-        return scene->ambient.xyz * baseColor * (1.0 - metallic) * occlusion;
+        const float diffuseAo = gtao >= 1.0 ? 1.0 : multiBounceAo(gtao, baseColor);
+        return scene->ambient.xyz * baseColor * (1.0 - metallic) * (occlusion * diffuseAo);
     }
     const float nDotV = max(dot(n, v), 1e-4);
     const float3 f0 = lerp(float3(0.04, 0.04, 0.04), baseColor, metallic);
@@ -35,6 +53,11 @@ float3 ambientLight(SceneGpu *scene, float3 n, float3 v, float3 baseColor, float
     const float3 averageFresnel = f0 + (float3(1.0, 1.0, 1.0) - f0) / 21.0;
     const float3 multiScatter = missing * singleScatter * averageFresnel / (float3(1.0, 1.0, 1.0) - averageFresnel * missing);
     const float3 diffuse = baseColor * (1.0 - metallic) * (float3(1.0, 1.0, 1.0) - singleScatter - multiScatter);
+    if (gtao < 1.0) {
+        const float diffuseAo = multiBounceAo(gtao, baseColor) * occlusion;
+        const float specularAo = specularOcclusion(nDotV, gtao, roughness) * occlusion;
+        return (singleScatter * radiance * specularAo + (multiScatter + diffuse) * irradiance * diffuseAo) * scene->iblParams.x;
+    }
     return (singleScatter * radiance + (multiScatter + diffuse) * irradiance) * (scene->iblParams.x * occlusion);
 }
 
@@ -138,6 +161,7 @@ static const uint DEBUG_DEPTH = 9;
 static const uint DEBUG_OVERDRAW = 10;
 static const uint DEBUG_CLUSTERS = 11;
 static const uint DEBUG_DECALS = 12;
+static const uint DEBUG_GTAO = 13;
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -269,6 +293,14 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     }
 
     const float3 v = normalize(scene->cameraExposure.xyz - input.worldPosition);
+    // Task 11.7: the screen-space occlusion (not for the view model, which the depth the image came from does not hold the same way, nor for blended materials)
+    float gtao = 1.0;
+    if (scene->gtaoInfo.x != 0 && (draw->flags & 2u) == 0 && (material->info.x & 2u) == 0) {
+        gtao = aoMap.Load(int3(int2(input.position.xy), 0));
+    }
+    if (mode == DEBUG_GTAO) {
+        return float4(gtao, gtao, gtao, 1.0);
+    }
     if (mode == DEBUG_DEPTH) {
         const float viewDepth = length(input.worldPosition - scene->cameraExposure.xyz);
         const float grey = 1.0 / (1.0 + max(viewDepth, 0.0) * 0.15); // 1 at the camera, 0.4 at 10 m, 0.12 at 50 m
@@ -287,7 +319,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         return float4(tint * (0.35 + 0.65 * saturate(n.y * 0.5 + 0.5)), 1.0);
     }
     if (mode == DEBUG_IBL_ONLY) {
-        return float4(ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion), 1.0);
+        return float4(ambientLight(scene, n, v, base.rgb, metallic, roughness, occlusion, gtao), 1.0);
     }
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
@@ -337,7 +369,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_LIGHT_COUNT) {
         return float4(litLights == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(litLights) / 8.0), 1.0);
     }
-    color += ambientLight(scene, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion);
+    color += ambientLight(scene, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene->cameraExposure.w, alpha);

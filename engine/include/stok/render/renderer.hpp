@@ -210,12 +210,13 @@ struct QuadDraw {
 // output size (it renders at RenderView::renderScale like a normal view). Clusters (Task 11.4) tints each pixel by the number of lights in its cluster
 // (blue 1 to red 32, dark grey none); it turns the clustered lights on. Decals (Task 11.5) tints each pixel by the number of decals that touch it (blue 1
 // to red 4, dark grey none). Particles (Task 11.6) is the lit scene (raw) with every particle quad added in a flat orange: overdraw of the particles
-// shows as a brighter spot (it runs the particle passes even with render.particles off).
+// shows as a brighter spot (it runs the particle passes even with render.particles off). Gtao (Task 11.7) shows the screen-space occlusion that darkens the
+// ambient light (white = open; it runs the GTAO pass even with render.gtao off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -455,6 +456,12 @@ struct RenderView {
     // the first emitter appears. The simulation advances by particleDeltaSeconds per rendered frame. Lit views with a perspective camera only; the
     // debug view Particles turns it on.
     bool particles = false;
+    // Task 11.7 (render.gtao, render.gtao.radius, render.gtao.intensity, decision 098): ground-truth ambient occlusion from the pre-pass depth darkens
+    // the ambient and image-based light of the lit shader (not the view model or blended materials). Lit views with a perspective camera and the
+    // depth pre-pass only; the debug view Gtao turns it on. Off: the picture is exactly the one without it.
+    bool gtao = false;
+    float gtaoRadius = 1.0f;    // metres
+    float gtaoIntensity = 2.0f; // exponent of the occlusion
     uint32_t particleCapacity = 16384;
     float particleDeltaSeconds = 1.0f / 60.0f;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within

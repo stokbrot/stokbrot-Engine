@@ -85,7 +85,8 @@ struct SceneGpu {
     uint *decalCounts;         // per cluster: how many decals it lists
     uint *decalIndices;        // per cluster, decalInfo.y entries: indices into `decals`
     DecalGpu *decals;
-    uint2 decalPad;
+    // Task 11.7, GTAO (decision 098): gtaoInfo.x = 1: the lit shader reads the occlusion image (set 2, binding 8) at its own pixel
+    uint2 gtaoInfo;
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)

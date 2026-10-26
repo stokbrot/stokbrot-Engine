@@ -544,10 +544,10 @@ with tempfile.TemporaryDirectory() as tmp:
     check("--headless-vulkan: stats name the device and say validation was on",
           bool(g.get("run", {}).get("gpu.device")) and g["run"].get("gpu.validation") is True
           and g["run"].get("headless") is True, g.get("run"))
-    # at report time only the renderer's offscreen target, depth buffer and HDR scene target (render targets) and its two readback buffers are alive and the two 1x1 fallback textures and the shadow map (Tasks 2.4, 2.8, 2.11, 5.1, 5.5), plus the velocity image and the two TAA histories (Tasks 11.1, 11.2)
+    # at report time only the renderer's offscreen target, depth buffer and HDR scene target (render targets) and its two readback buffers are alive and the two 1x1 fallback textures and the shadow map (Tasks 2.4, 2.8, 2.11, 5.1, 5.5), plus the velocity image and the two TAA histories (Tasks 11.1, 11.2) and the three GTAO images (Task 11.7)
     check("--headless-vulkan: no leaked GPU resources and a memory entry per tag (Task 2.2)",
-          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 18
-          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 16
+          g.get("counters", {}).get("gpu.leaks") == 0 and g["counters"].get("gpu.images") == 21
+          and g["counters"].get("gpu.buffers") == 2 and g["counters"].get("gpu.memory.rendertarget.count") == 19
           and g["counters"].get("gpu.memory.readback.count") == 2
           and g["counters"].get("gpu.memory.rendertarget.bytes") >= 1280 * 720 * 16
           and g["counters"].get("render.depthBytes") >= 1280 * 720 * 4

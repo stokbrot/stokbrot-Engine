@@ -8,6 +8,7 @@
 #include "render/post.hpp"
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
+#include "render/gtao.hpp"
 #include "render/hiz.hpp"
 #include "render/light_clusters.hpp"
 #include "render/motion_vectors.hpp"
@@ -120,6 +121,7 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Overdraw: return 10;
     case DebugView::Clusters: return 11;
     case DebugView::Decals: return 12;
+    case DebugView::Gtao: return 13;
     default: return 0;
     }
 }
@@ -198,7 +200,7 @@ struct SceneGpu {
     uint64_t decalCounts;
     uint64_t decalIndices;
     uint64_t decals;
-    uint32_t decalPad[2];
+    uint32_t gtaoInfo[2];     // Task 11.7: x = 1: the lit shader reads the GTAO image (set 2, binding 8)
 };
 static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16 + 16 + 16 + 16 + 16 + 24 + 8);
 static_assert(MAX_ATLAS_TILES == 32);
@@ -461,6 +463,14 @@ struct Renderer::Impl {
     Hiz hiz; // Task 10.4: the depth pyramid of the occlusion culling
     // Task 11.1 (decision 092): motion vectors and the sub-pixel jitter. `motion` owns the velocity image and the camera pass; the draws that
     // move are drawn over it with velocityPipelines ([double sided]) in the pass velocity_objects.
+    // Task 11.7 (decision 098): GTAO. `gtao` owns the images and pipelines; the full resolution result is read by the lit shader (set 2, binding 8) and
+    // written by the compute pass `gtao` before the scene pass.
+    Gtao gtao;
+    RgState aoState;
+    bool gtaoThisFrame = false;      // the last prepared frame runs the pass and the lit shader reads its result
+    Gtao::Push gtaoPush{};
+    int64_t gtaoFrames = 0;
+    void writeAoDescriptor();
     MotionVectors motion;
     RgState velocityState;
     VkPipeline velocityPipelines[2] = {};
@@ -1004,6 +1014,13 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         }
         culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
     }
+    if (gtao.created()) { // Task 11.7: the occlusion images follow the depth buffer
+        aoState = {};
+        if (!gtao.resize(sceneW, sceneH, newDepthView, error)) {
+            return false;
+        }
+        writeAoDescriptor();
+    }
     if (motion.created()) { // Task 11.1: the velocity image follows the target
         velocityState = {};
         if (!motion.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
@@ -1014,6 +1031,21 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         return false;
     }
     return !taa.created() || createTaaTargets(error); // Task 11.2: the histories follow the target
+}
+
+// Task 11.7: binding 8 of the lit shader's set points at the GTAO result (the set may not exist yet while the first images are made)
+void Renderer::Impl::writeAoDescriptor() {
+    if (shadowSet == VK_NULL_HANDLE || !gtao.created()) {
+        return;
+    }
+    const VkDescriptorImageInfo info{VK_NULL_HANDLE, gtao.resultView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = shadowSet;
+    write.dstBinding = 8;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(gpuInternal(*device).device.device, 1, &write, 0, nullptr);
 }
 
 // Task 11.2: the TAA histories at the target size, read by the post chain as its inputs 1 and 2. A new history starts empty.
@@ -1720,7 +1752,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
     if (!clusters.create(*device, *vfs, error)) { // Task 11.4
         return false;
     }
-    const VkDescriptorSetLayoutBinding bindings[8] = {
+    if (!gtao.create(*device, *vfs, error) || !gtao.resize(sceneWidth, sceneHeight, depthView, error)) { // Task 11.7
+        return false;
+    }
+    const VkDescriptorSetLayoutBinding bindings[9] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {2, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1729,9 +1764,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         {5, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {6, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {7, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {8, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // Task 11.7: the GTAO result
     };
     VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    layoutInfo.bindingCount = 8;
+    layoutInfo.bindingCount = 9;
     layoutInfo.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(vkDevice, &layoutInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
         return fail(error, "cannot create the shadow map descriptor set layout");
@@ -1787,6 +1823,7 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         writes[3 + i].pImageInfo = extraInfos[i];
     }
     vkUpdateDescriptorSets(vkDevice, 8, writes, 0, nullptr);
+    writeAoDescriptor();
     shadowState = atlasState = {};
     environmentState = irradianceState = specularState = brdfState = {};
     STOK_LOG_INFO(Render, "shadow atlas {} x {}, tiles of {} ({} tiles, {} MiB)", atlasSize, atlasSize, atlasTile,
@@ -1815,6 +1852,7 @@ void Renderer::Impl::destroyPipelines() {
     skinning.destroy();
     meshlets.destroy();
     hiz.destroy();
+    gtao.destroy();
     taa.destroy();
     clusters.destroy();
     particles.destroy();
@@ -2544,9 +2582,25 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     // Task 11.6: the particle simulation (compute, its buffers are its own) runs before the scene; the billboards draw into the scene target after it
     const bool particlesRun = impl_->particlesThisFrame;
     const RgPass particleSimPass = particlesRun ? graph.addPass("particles_sim", true) : 0;
+    // Task 11.7: GTAO (three compute dispatches) between the pre-pass and the scene pass. The scene pass binds the result whenever it is lit; a frame
+    // without the pass just moves the image to the read layout (the shader does not sample it: SceneGpu::gtaoInfo.x is 0)
+    RgResource aoRes = RG_NO_RESOURCE;
+    if (impl_->litThisFrame && impl_->gtao.created()) {
+        aoRes = graph.importImage("gtao", impl_->aoState);
+        resources.set(aoRes, impl_->gtao.resultImage(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    const bool gtaoRuns = impl_->gtaoThisFrame && aoRes != RG_NO_RESOURCE && prepass;
+    const RgPass gtaoPass = gtaoRuns ? graph.addPass("gtao", true) : 0;
+    if (gtaoRuns) {
+        graph.use(gtaoPass, depthRes, RgAccess::SampledRead);
+        graph.use(gtaoPass, aoRes, RgAccess::StorageWrite, true); // every pixel is written
+    }
     const RgPass scenePass = graph.addPass("scene", true);
     graph.use(scenePass, hdrRes, RgAccess::ColorTarget, true); // cleared: the other slot's blit may still be reading it, the data is not needed
     graph.use(scenePass, depthRes, RgAccess::DepthTarget, !prepass);
+    if (aoRes != RG_NO_RESOURCE) {
+        graph.use(scenePass, aoRes, RgAccess::SampledRead);
+    }
     if (impl_->litThisFrame) {
         graph.use(scenePass, shadowRes, RgAccess::SampledRead); // the lit shader reads the cascades (never-written ones are not sampled: no light uses them)
     }
@@ -2771,6 +2825,15 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         emit();
         impl_->particles.recordDraw(commands, gpu.currentSlot, impl_->frameData[gpu.currentSlot].sceneAddress, impl_->hdrView, impl_->sceneWidth,
                                     impl_->sceneHeight, impl_->particleDebugThisFrame);
+        device.endPass();
+    };
+
+    const auto recordGtao = [&] {
+        device.beginPass("gtao");
+        STOK_PROFILE_ZONE("gtao pass");
+        emit();
+        impl_->gtao.record(commands, impl_->gtaoPush);
+        ++impl_->gtaoFrames;
         device.endPass();
     };
 
@@ -3467,6 +3530,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPrepass(true);
         } else if (clusterRuns && id == clusterPass) {
             recordClusters();
+        } else if (gtaoRuns && id == gtaoPass) {
+            recordGtao();
         } else if (particlesRun && id == particleSimPass) {
             recordParticleSim();
         } else if (id == scenePass) {
@@ -3523,6 +3588,9 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     }
     if (rcasRuns) {
         impl_->ldrState = plan.finalStates[ldrRes];
+    }
+    if (aoRes != RG_NO_RESOURCE) {
+        impl_->aoState = plan.finalStates[aoRes];
     }
     if (motionRuns) {
         impl_->velocityState = plan.finalStates[velocityRes];
@@ -3809,6 +3877,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     viewModelDraws = 0;
     viewModelDepthRange = std::clamp(view.list.viewModel.depthRange, 0.0001f, 0.5f);
     prepassThisFrame = false;
+    gtaoThisFrame = false;
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
     clustersThisFrame = false;
@@ -4599,6 +4668,53 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             scene->iblParams[2] = static_cast<float>(Environment::SPECULAR_MIPS - 1);
         }
         scene->counts[0] = static_cast<uint32_t>(count);
+        // Task 11.7: GTAO needs the pre-pass depth and a perspective camera; the positions are rebuilt with the inverse of the matrix the depth was drawn with
+        // (with the jitter), so the result matches the lit shader's pixel
+        if (gtao.created() && prepassThisFrame && (view.gtao || view.debugView == DebugView::Gtao)) {
+            const float *vp = view.list.camera.viewProjection;
+            const bool perspective = std::abs(vp[3]) + std::abs(vp[7]) + std::abs(vp[11]) > 1e-6f;
+            glm::dmat4 matrix(1.0);
+            for (int i = 0; i < 16; ++i) {
+                matrix[i / 4][i % 4] = static_cast<double>(scene->viewProjection[i]);
+            }
+            const glm::dmat4 inverse = glm::inverse(matrix);
+            const double c = inverse[3][3]; // 1 / (clip w) = c + e * depth, and clip w is the distance in front of the camera
+            const double e = inverse[2][3];
+            if (perspective && std::abs(e) > 1e-12 && std::isfinite(c) && std::isfinite(e)) {
+                const auto unproject = [&](double x, double y, double d) {
+                    const glm::dvec4 h = inverse * glm::dvec4(x, y, d, 1.0);
+                    return glm::dvec3(h) / h.w;
+                };
+                const double t = 1.0 / (c + 0.5 * e);
+                const double tanHalf = glm::length(unproject(0.0, 1.0, 0.5) - unproject(0.0, 0.0, 0.5)) / t; // vertical half angle
+                const float radius = std::clamp(view.gtaoRadius, 0.05f, 5.0f);
+                const float falloffRange = 0.615f * radius;
+                Gtao::Push &push = gtaoPush;
+                push = {};
+                for (int column = 0; column < 4; ++column) {
+                    for (int row = 0; row < 4; ++row) {
+                        push.invViewProj[column * 4 + row] = static_cast<float>(inverse[column][row]);
+                    }
+                }
+                push.cameraRadius[0] = view.list.camera.position[0];
+                push.cameraRadius[1] = view.list.camera.position[1];
+                push.cameraRadius[2] = view.list.camera.position[2];
+                push.cameraRadius[3] = radius;
+                push.focal = static_cast<float>(0.5 * static_cast<double>(sceneHeight) / tanHalf);
+                push.power = std::clamp(view.gtaoIntensity, 0.1f, 4.0f);
+                push.noise = taaThisFrame ? static_cast<float>(jitterIndex % 16) / 16.0f : 0.0f; // TAA averages the noise away; without it the pattern stays
+                push.falloffMul = -1.0f / falloffRange;
+                push.falloffAdd = radius * (1.0f - 0.615f) / falloffRange + 1.0f;
+                push.beta = static_cast<float>(1.0 / e);
+                push.alpha = static_cast<float>(-c / e);
+                push.fullWidth = sceneWidth;
+                push.fullHeight = sceneHeight;
+                push.halfWidth = std::max((sceneWidth + 1) / 2, 1u);
+                push.halfHeight = std::max((sceneHeight + 1) / 2, 1u);
+                gtaoThisFrame = true;
+                scene->gtaoInfo[0] = 1;
+            }
+        }
         if (clustersThisFrame) {
             clusterLightCount = lightsClusteredThisFrame ? static_cast<uint32_t>(count) : 0u; // the pass lists lights only when the shader reads them
             if (lightsClusteredThisFrame) {
@@ -5123,6 +5239,19 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.motion.objects", impl_->motionObjects);
     stats.setCounter("render.motion.bytes", static_cast<int64_t>(impl_->motion.bytes()));
     stats.setCounter("render.jitter.active", impl_->jitterThisFrame ? 1 : 0);
+    stats.setCounter("render.gtao.active", impl_->gtaoThisFrame ? 1 : 0); // Task 11.7 (the pass time is gpu.pass.gtao.us)
+    stats.setCounter("render.gtao.frames", impl_->gtaoFrames);
+    stats.setCounter("render.gtao.bytes", static_cast<int64_t>(impl_->gtao.bytes()));
+    stats.setCounter("render.gtao.radiusMm", impl_->gtaoThisFrame ? std::llround(1000.0 * impl_->gtaoPush.cameraRadius[3]) : 0);
+    {
+        int64_t gtaoUs = 0;
+        for (const GpuPassTime &pass : impl_->device->passTimes()) {
+            if (std::string_view(pass.name) == "gtao") {
+                gtaoUs = static_cast<int64_t>(pass.lastMs * 1000.0);
+            }
+        }
+        stats.setCounter("render.gtao.us", impl_->gtaoThisFrame ? gtaoUs : 0);
+    }
     stats.setCounter("render.taa.active", impl_->taaThisFrame ? 1 : 0); // Task 11.2
     stats.setCounter("render.taa.frames", impl_->taaFrames);
     stats.setCounter("render.taa.resets", impl_->taaResets);
@@ -5223,7 +5352,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -5486,6 +5615,7 @@ void registerRenderCVars(CVarRegistry &registry) {
                               const int64_t v = std::get<int64_t>(value);
                               return (v >= 64 && v <= 131072) ? std::string() : "must be between 64 and 131072, got " + std::to_string(v);
                           });
+    registry.add<bool>("render.gtao", true, "Ground-truth ambient occlusion from the depth (half resolution, denoised) on the ambient and image-based light of the lit shader; needs the depth pre-pass and a perspective camera (Task 11.7, decision 098)");
     registry.add<bool>("render.clustered", true, "Clustered lights: the lit shader loops over the lights of its fragment's 16x9x24 cluster instead of over all of them, and up to 1024 lights are shaded instead of 256 (Task 11.4, decision 095)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
@@ -5495,6 +5625,8 @@ void registerRenderCVars(CVarRegistry &registry) {
             return (v >= low && v <= high) ? std::string() : std::format("{} must be between {} and {}, got {}", name, low, high, v);
         });
     };
+    ranged("render.gtao.radius", 1.0, 0.05, 5.0, "GTAO: how far from a pixel, in metres, occluders count (Task 11.7)");
+    ranged("render.gtao.intensity", 2.0, 0.1, 4.0, "GTAO: exponent of the occlusion, above 1 = darker creases (Task 11.7)");
     ranged("render.scale", 1.0, 0.5, 1.0, "Render scale: the scene renders at this share of the output size and TAA (or FSR 1 EASU without TAA) upscales it; the UI stays at full size (Task 11.3, decision 094; read when the player starts)");
     ranged("render.sharpness", -1.0, -1.0, 1.0, "FSR 1 RCAS sharpening after the tonemap: -1 = automatic (0.9 when render.scale < 1, else off), 0 = off, up to 1 = strongest (Task 11.3; read when the player starts)");
     registry.add<bool>("render.shadow", true, "Cascaded shadow maps for the first directional light that casts shadows (Task 5.5; read when the player starts)");
@@ -5532,7 +5664,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.overdraw", false, "Count the lit fragment invocations on the GPU into render.overdraw.fragments (Task 5.3; read when the player starts)");
     registry.add<std::string>("render.debug_view", "none",
                               "What meshes show: none (lit), normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas, overdraw, light_count, wireframe, "
-                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals or particles (Task 3.3b, 5.1, 5.2, 5.10, 11.4, 11.6; read when the player starts)",
+                              "lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles or gtao (Task 3.3b, 5.1, 5.2, 5.10, 11.4, 11.6, 11.7; read when the player starts)",
                               CVAR_NONE, [](const CVarValue &value) -> std::string {
                                   DebugView ignored;
                                   std::string reason;

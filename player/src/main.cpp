@@ -936,6 +936,9 @@ int main(int argc, char **argv) {
         renderView.clustered = std::get<bool>(cvars.info("render.clustered")->value);
         renderView.decals = std::get<bool>(cvars.info("render.decals")->value);
         renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
+        renderView.gtao = std::get<bool>(cvars.info("render.gtao")->value);
+        renderView.gtaoRadius = static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
+        renderView.gtaoIntensity = static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
         renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
         renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);

@@ -93,6 +93,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/post.cpp
     src/render/quality.cpp
     src/render/skinning.cpp
+    src/render/gtao.cpp
     src/render/taa.cpp
     src/render/fsr.cpp
     src/render/hdr_image.cpp

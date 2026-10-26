@@ -164,8 +164,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 43 pipelines (light clusters compute, EASU, checker and RCAS, velocity compute x2 and draw x2, TAA resolve and view, Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 43 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 46 pipelines (3 GTAO compute, light clusters compute, EASU, checker and RCAS, velocity compute x2 and draw x2, TAA resolve and view, Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 46 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 
@@ -246,11 +246,16 @@ for scene, lights in (("spheres", 6), ("transparent", 0)):
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tmp / f"{scene}_user"), "--frames", "3", "--screenshot", str(shot_pp),
              "--stats", str(stats_pp), "--set", "gpu.validation=true", "--set", "render.width=256", "--set", "render.height=256",
-             "--set", f"render.test_scene={scene}", "--set", f"render.depth_prepass={prepass}", "--set", "render.overdraw=true"],
+             "--set", f"render.test_scene={scene}", "--set", f"render.depth_prepass={prepass}", "--set", "render.overdraw=true", "--set", "render.gtao=false"],
             capture_output=True, text=True, timeout=60)
         check(f"{scene}: player exits 0 with render.depth_prepass={prepass}", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
-        r = compare(shot_pp, GOLDEN_DIR / f"{scene}_256x256.png", "--tolerance", "0")
-        check(f"{scene}: render.depth_prepass={prepass} is pixel-identical to the golden", r.returncode == 0, r.stdout + r.stderr)
+        # GTAO needs the pre-pass, so both runs draw without it (Task 11.7): with and without the pre-pass the picture is the same, and render.gtao=false
+        # is the picture from before GTAO (docs/visual_gate/phase11/before_gtao, checked by hand with tolerance 0)
+        if prepass == "true":
+            reference_pp = shot_pp
+        else:
+            r = compare(shot_pp, reference_pp, "--tolerance", "0")
+            check(f"{scene}: render.depth_prepass=false is pixel-identical to render.depth_prepass=true", r.returncode == 0, r.stdout + r.stderr)
         c = json.loads(stats_pp.read_text()) if stats_pp.exists() else {}
         c = c.get("counters", c)
         counts[prepass] = c.get("render.overdraw.fragments", 0)
@@ -527,6 +532,33 @@ for scene, size in (("spheres", (256, 256)), ("local_shadows", (320, 180))):
         shots[state] = shot_np
     r = compare(shots["true"], shots["false"], "--tolerance", "0")
     check(f"no particles {scene}: render.particles true and false give the identical picture", r.returncode == 0, r.stdout + r.stderr)
+
+# Task 11.7: GTAO (decision 098). The scene `gtao` (a wall corner, two stacked boxes, a slab on two pillars, open ground) matches its golden and its debug view
+# (the occlusion, white = open) matches too; render.gtao=false draws the plain picture and runs no pass.
+gt_args = ["--set", "render.width=320", "--set", "render.height=180", "--set", "render.test_scene=gtao", "--set", "render.taa=false"]
+for variant, extra, golden in (("", [], "gtao_320x180.png"), ("debug", ["--set", "render.debug_view=gtao"], "gtao_debug_320x180.png")):
+    shot_gt, stats_gt = tmp / f"gtao_{variant}.png", tmp / f"gtao_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--user-dir", str(tmp / "gt_user"), "--frames", "6", "--screenshot", str(shot_gt), "--stats", str(stats_gt),
+         "--set", "gpu.validation=true"] + gt_args + extra, capture_output=True, text=True, timeout=60)
+    check(f"gtao {variant or 'lit'}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_gt, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+    check(f"gtao {variant or 'lit'}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+    c = json.loads(stats_gt.read_text()) if stats_gt.exists() else {}
+    c = c.get("counters", c)
+    check(f"gtao {variant or 'lit'}: zero validation errors, the pass ran",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0 and c.get("render.gtao.active") == 1,
+          {k: v for k, v in c.items() if k.startswith("render.gtao") or k.startswith("gpu.v")})
+shot_gt_off, stats_gt_off = tmp / "gtao_off.png", tmp / "gtao_off.json"
+r = subprocess.run(
+    [PLAYER, "--headless", "--user-dir", str(tmp / "gt_user"), "--frames", "6", "--screenshot", str(shot_gt_off), "--stats", str(stats_gt_off)] + gt_args +
+    ["--set", "render.gtao=false"], capture_output=True, text=True, timeout=60)
+check("gtao off: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+r = compare(shot_gt_off, GOLDEN_DIR / "gtao_320x180.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("gtao off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+c = json.loads(stats_gt_off.read_text()) if stats_gt_off.exists() else {}
+c = c.get("counters", c)
+check("gtao off: no pass runs", c.get("render.gtao.active") == 0, {k: v for k, v in c.items() if k.startswith("render.gtao")})
 
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
