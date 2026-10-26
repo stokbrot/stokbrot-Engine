@@ -54,6 +54,7 @@ bool EditorScene::save(const std::filesystem::path &sceneFile, std::string *erro
         return false;
     }
     ++saves_;
+    savedRevision_ = editing_.revision();
     STOK_LOG_INFO(Editor, "saved scene {}", sceneFile.string());
     return true;
 }
@@ -127,6 +128,7 @@ void EditorScene::publishStats(FrameStats &stats) const {
     browser_.publishStats(stats);
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
     stats.setCounter("editor.scene.saves", saves_);
+    stats.setCounter("editor.scene.dirty", dirty() ? 1 : 0);
     stats.setCounter("editor.play.state", static_cast<int64_t>(playState_));
     stats.setCounter("editor.play.starts", playStarts_);
     stats.setCounter("editor.play.stops", playStops_);

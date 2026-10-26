@@ -313,6 +313,29 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the uniform scale run exits 0 with zero validation messages", scaled_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, scaled_run.stdout + scaled_run.stderr)
     check("dragging the centre box is one gizmo drag and one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("the centre box is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+    check("the scene is marked as changed after an edit (the * after the project name)", c.get("editor.scene.dirty") == 1, str(c.get("editor.scene.dirty")))
+
+    # F over the viewport looks at the selected entity (5 m back from a unit cube), Delete over the viewport deletes it; no edit, no star
+    keys = tmp / "keys.json"
+    keys.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 8, "type": "key_down", "key": "F"},
+        {"frame": 9, "type": "key_up", "key": "F"}]}), encoding="utf-8")
+    focused = run(*common, "--project", str(cube_file), "--frames", "14", "--input-script", str(keys))
+    c = counters(stats)
+    check("F focuses the selected cube: the camera moved and stands 5 m from it", focused.returncode == EXIT_OK and c.get("editor.camera.moved_frames", 0) >= 1 and c.get("editor.camera.distance_mm") == 5000, str(c.get("editor.camera.distance_mm")))
+    check("a run without edits is not marked as changed", c.get("editor.scene.dirty") == 0, str(c.get("editor.scene.dirty")))
+    keys.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 8, "type": "key_down", "key": "Delete"},
+        {"frame": 9, "type": "key_up", "key": "Delete"}]}), encoding="utf-8")
+    deleted = run(*common, "--project", str(cube_file), "--frames", "14", "--input-script", str(keys))
+    c = counters(stats)
+    check("Delete over the viewport destroys the selected cube", deleted.returncode == EXIT_OK and c.get("editor.entities.destroyed") == 1 and c.get("editor.scene.dirty") == 1, str(c))
 
     # Task 6.7: Play, drag the cube's gizmo while playing (not recorded for undo), Stop: the scene is restored to what it was before Play
     play = tmp / "play.json"

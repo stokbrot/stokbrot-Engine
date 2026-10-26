@@ -193,6 +193,7 @@ int main(int argc, char **argv) {
     int64_t cookRunsSeen = 0;
     std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
     bool saveNoticeIsError = false;
+    bool sceneDirtyShown = false; // whether the project name shows the unsaved-changes star
     std::chrono::steady_clock::time_point saveNoticeTime;
     PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
     int64_t perfDrawCalls = 0;
@@ -397,6 +398,7 @@ int main(int argc, char **argv) {
             return {status.text, status.error};
         });
         shell.setProjectName(project->name());
+        sceneDirtyShown = false;
         if (window) {
             window->setTitle("Stokbrot Editor - " + project->name());
         }
@@ -434,6 +436,7 @@ int main(int argc, char **argv) {
         STOK_LOG_INFO(Editor, "closed project '{}'", project->name());
         project.reset();
         shell.setProjectName("");
+        sceneDirtyShown = false;
         if (window) {
             window->setTitle("Stokbrot Editor");
         }
@@ -562,6 +565,9 @@ int main(int argc, char **argv) {
         stok::Window::pollEvents(script ? nullptr : &input); // a scripted run ignores the real devices
         const stok::WindowState &state = window->state();
         if (state.closeRequested || shell.closeRequested()) {
+            if (scene && scene->dirty()) {
+                STOK_LOG_WARN(Editor, "closing with unsaved scene changes (File > Save Scene, Ctrl+S, saves them)");
+            }
             STOK_LOG_INFO(Editor, "closing");
             break;
         }
@@ -594,6 +600,9 @@ int main(int argc, char **argv) {
             cameraSettings.flySpeed = static_cast<float>(std::get<double>(cvars.info("editor.camera.fly_speed")->value));
             cameraSettings.lookSensitivity = static_cast<float>(std::get<double>(cvars.info("editor.camera.look_sensitivity")->value));
             editorCamera.update(input, shell.viewportHovered(), view.deltaSeconds, cameraSettings);
+            if (const auto focus = scene->tools().takeFocusRequest()) { // F over the viewport
+                editorCamera.focus(focus->center, focus->distance);
+            }
             if (!options.headless && editorCamera.grabbing() != pointerCaptured) {
                 pointerCaptured = editorCamera.grabbing();
                 window->setRelativeMouseMode(pointerCaptured);
@@ -615,6 +624,11 @@ int main(int argc, char **argv) {
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height);
+            if (project && scene->dirty() != sceneDirtyShown) { // a * after the project name (status bar and window title) while the scene differs from the file
+                sceneDirtyShown = scene->dirty();
+                shell.setProjectName(project->name() + (sceneDirtyShown ? " *" : ""));
+                window->setTitle("Stokbrot Editor - " + project->name() + (sceneDirtyShown ? " *" : ""));
+            }
             view.list = scene->renderList();
             const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(editorCamera.camera(), targetWidth, targetHeight, x, y, width, height);
             std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));

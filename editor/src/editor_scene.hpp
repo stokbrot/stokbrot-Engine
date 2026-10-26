@@ -66,6 +66,8 @@ class EditorScene {
 
     // Task 12.1: File > Save Scene: writes the world to `sceneFile` (atomically). Refused while Play runs (the world is the simulation then).
     bool save(const std::filesystem::path &sceneFile, std::string *error);
+    // Task 12.4: true when an edit, undo or redo happened since the scene was loaded or last saved (the title and the status bar show it). Edits of Play do not count.
+    bool dirty() const { return editing_.revision() != savedRevision_; }
 
     // Task 6.7: Play-in-editor. Play stores the scene text and runs the simulation in the editor's world (fixed ticks of sim.tick_rate, as the player
     // does); Pause holds it; Stop restores the stored text, so the scene serializes exactly as before Play. Edits made while playing are not
@@ -97,6 +99,7 @@ class EditorScene {
     Guid playSelection_;
     FrameClock clock_;
     double playSeconds_ = 0.0;
+    int64_t savedRevision_ = 0; // editing_.revision() at the last load or save
     int64_t saves_ = 0;
     int64_t playStarts_ = 0;
     int64_t playStops_ = 0;

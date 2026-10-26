@@ -48,6 +48,12 @@ void EditorCamera::reset(const glm::vec3 &eye, const glm::vec3 &target) {
     pivot_ = eye + forwardOf(yaw_, pitch_) * distance_; // the clamps may have moved it
 }
 
+void EditorCamera::focus(const glm::vec3 &center, float distance) {
+    pivot_ = center;
+    distance_ = std::clamp(distance, MIN_DISTANCE, MAX_DISTANCE);
+    ++movedFrames_;
+}
+
 void EditorCamera::update(const InputState &input, bool hovered, double seconds, const EditorCameraSettings &settings) {
     STOK_PROFILE_ZONE("editor camera");
     using stok::Key;

@@ -32,6 +32,12 @@ class ViewportTools {
     void draw();
     // The pixel of a click that was not on a gizmo and not a drag; empty if there was none since the last call.
     std::optional<glm::ivec2> takePickRequest();
+    // F over the viewport with an entity selected: where to look (its world position) and how far back to stand (from its scale); empty if there was none.
+    struct FocusRequest {
+        glm::vec3 center;
+        float distance;
+    };
+    std::optional<FocusRequest> takeFocusRequest();
     // The result of a pick: selects the entity (entt::null clears the selection).
     void pickResolved(Entity entity);
 
@@ -61,6 +67,7 @@ class ViewportTools {
     int hoveredAxis_ = -1;
     std::optional<glm::vec2> pendingClick_;
     std::optional<glm::ivec2> pickRequest_;
+    std::optional<FocusRequest> focusRequest_;
     int64_t drags_ = 0;
     int64_t pickRequests_ = 0;
     int64_t pickHits_ = 0;
