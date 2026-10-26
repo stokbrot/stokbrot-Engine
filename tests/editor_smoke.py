@@ -293,6 +293,27 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
 
+    # Task 12.4: the Scale tool's centre box scales all three axes together: select the cube, press Scale, drag the box to the right
+    uniform = tmp / "uniform.json"
+    uniform.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 6, "type": "mouse_move", "dx": 0, "dy": 0, "x": 440, "y": 53},
+        {"frame": 7, "type": "mouse_down", "button": "Left"},
+        {"frame": 8, "type": "mouse_up", "button": "Left"},
+        {"frame": 9, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 10, "type": "mouse_down", "button": "Left"},
+        {"frame": 11, "type": "mouse_move", "dx": 0, "dy": 0, "x": 640, "y": 300},
+        {"frame": 12, "type": "mouse_move", "dx": 0, "dy": 0, "x": 660, "y": 300},
+        {"frame": 13, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    uniform_shot = tmp / "uniform.png"
+    scaled_run = run(*common, "--project", str(cube_file), "--frames", "18", "--input-script", str(uniform), "--screenshot", str(uniform_shot))
+    c = counters(stats)
+    check("the uniform scale run exits 0 with zero validation messages", scaled_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, scaled_run.stdout + scaled_run.stderr)
+    check("dragging the centre box is one gizmo drag and one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
+    check("the centre box is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+
     # Task 6.7: Play, drag the cube's gizmo while playing (not recorded for undo), Stop: the scene is restored to what it was before Play
     play = tmp / "play.json"
     play.write_text(json.dumps({"version": 1, "events": [

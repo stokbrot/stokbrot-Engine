@@ -195,6 +195,14 @@ void ViewportTools::draw() {
                 list->AddRectFilled(ImVec2(points.back().x - 4.0f, points.back().y - 4.0f), ImVec2(points.back().x + 4.0f, points.back().y + 4.0f), color);
             }
         }
+        if (gizmo_.mode == GizmoMode::Scale) { // the centre box: all three axes together (drag right or up to grow, left or down to shrink)
+            if (const std::optional<glm::vec2> center = projectToPixel(view_, target.position)) {
+                const bool highlighted = gizmo_.dragging() ? gizmo_.activeAxis() == Gizmo::UNIFORM_HANDLE : hoveredAxis_ == Gizmo::UNIFORM_HANDLE;
+                const float half = gizmo_.centerHalfSize * (highlighted ? 1.0f : 0.8f);
+                list->AddRectFilled(ImVec2(center->x - half, center->y - half), ImVec2(center->x + half, center->y + half),
+                                    highlighted ? IM_COL32(255, 255, 255, 255) : IM_COL32(200, 200, 200, 220));
+            }
+        }
     }
 }
 

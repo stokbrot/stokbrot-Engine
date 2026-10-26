@@ -32,6 +32,7 @@ class ScenePanels {
     std::string lastError_;
     std::unordered_map<uint32_t, std::string> textEdits_; // by widget id: text being typed that is not a value yet (GUIDs)
     std::unordered_map<uint32_t, glm::vec3> eulerEdits_;  // by widget id: the Euler angles (degrees) of a rotation while it is dragged
+    bool scaleLocked_ = false; // the lock next to Transform.scale (uniform scale)
     int64_t widgets_ = 0;
 };
 

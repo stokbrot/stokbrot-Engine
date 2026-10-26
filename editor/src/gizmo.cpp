@@ -115,7 +115,34 @@ std::vector<glm::vec3> Gizmo::handle(const GizmoView &view, const GizmoTarget &t
     return points;
 }
 
+glm::vec3 lockedUniformScale(const glm::vec3 &before, const glm::vec3 &edited) {
+    int changed = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (edited[i] != before[i]) {
+            changed = i;
+            break;
+        }
+    }
+    if (changed < 0) {
+        return edited;
+    }
+    glm::vec3 result = edited;
+    for (int i = 0; i < 3; ++i) {
+        if (i != changed) {
+            result[i] = before[changed] != 0.0f ? before[i] * (edited[changed] / before[changed]) : edited[changed];
+        }
+    }
+    return result;
+}
+
 int Gizmo::hover(const GizmoView &view, const GizmoTarget &target, glm::vec2 mouse) const {
+    if (mode == GizmoMode::Scale) {
+        if (const std::optional<glm::vec2> center = projectToPixel(view, target.position)) {
+            if (std::abs(mouse.x - center->x) <= centerHalfSize && std::abs(mouse.y - center->y) <= centerHalfSize) {
+                return UNIFORM_HANDLE;
+            }
+        }
+    }
     int best = -1;
     float bestDistance = pickRadius;
     for (int axis = 0; axis < 3; ++axis) {
@@ -139,6 +166,13 @@ bool Gizmo::begin(const GizmoView &view, const GizmoTarget &target, glm::vec2 mo
     const int axis = hover(view, target, mouse);
     if (axis < 0) {
         return false;
+    }
+    if (axis == UNIFORM_HANDLE) { // all three axes by how far the pointer travels on the screen
+        axis_ = axis;
+        dragMode_ = mode;
+        start_ = target;
+        startMouse_ = mouse;
+        return true;
     }
     const Ray ray = rayFromPixel(view, mouse);
     const glm::vec3 direction = axisDirection(target, axis);
@@ -171,8 +205,13 @@ std::optional<GizmoTarget> Gizmo::drag(const GizmoView &view, glm::vec2 mouse) {
     if (axis_ < 0) {
         return std::nullopt;
     }
-    const Ray ray = rayFromPixel(view, mouse);
     GizmoTarget result = start_;
+    if (axis_ == UNIFORM_HANDLE) {
+        const glm::vec2 travel = mouse - startMouse_;
+        result.scale = start_.scale * std::max(1.0f + (travel.x - travel.y) * uniformSensitivity, 0.001f);
+        return result;
+    }
+    const Ray ray = rayFromPixel(view, mouse);
     switch (dragMode_) {
     case GizmoMode::Translate:
         result.position = start_.position + direction_ * (axisParameter(ray, start_.position, direction_) - startParameter_);
