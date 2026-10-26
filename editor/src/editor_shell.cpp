@@ -81,7 +81,12 @@ void EditorShell::drawPanel(Panel &panel) {
     if (std::exchange(panel.focusPending, false)) {
         ImGui::SetNextWindowFocus();
     }
+    // opaque: the 6 % the default alpha lets through would show the scene behind the panels now that the dockspace paints no background
+    ImVec4 background = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+    background.w = 1.0f;
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
     panel.drawnLastFrame = ImGui::Begin(panel.title, &panel.open); // false: collapsed, or a tab behind another
+    ImGui::PopStyleColor();
     if (panel.drawnLastFrame) {
         if (panel.content) {
             panel.content();
@@ -200,7 +205,12 @@ void EditorShell::draw() {
 
     ImGuiViewport *viewport = ImGui::GetMainViewport();
     const ImGuiID dockSpaceId = ImGui::GetID(DOCK_SPACE_NAME);
-    ImGui::DockSpaceOverViewport(dockSpaceId, viewport, ImGuiDockNodeFlags_PassthruCentralNode); // the middle stays see-through for the scene
+    // The middle stays see-through for the scene. PassthruCentralNode only does that while the central node is EMPTY: the Viewport panel is docked
+    // there, so the dockspace would paint ImGuiCol_WindowBg (alpha 0.94) over the whole picture and the scene looked like a ghost behind a gray
+    // veil. Every docked panel draws its own background, so the dockspace's own one is switched off.
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::DockSpaceOverViewport(dockSpaceId, viewport, ImGuiDockNodeFlags_PassthruCentralNode);
+    ImGui::PopStyleColor();
     if (layoutPending_) {
         buildDefaultLayout(dockSpaceId, viewport->WorkSize.x, viewport->WorkSize.y);
         layoutPending_ = false;

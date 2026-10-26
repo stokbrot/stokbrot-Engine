@@ -38,6 +38,42 @@ def write_png(path, width, height, pixel):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def png_pixel(path, x, y):
+    """(r, g, b, a) of one pixel of an 8-bit RGB/RGBA PNG written by the engine (any filter)."""
+    data = Path(path).read_bytes()
+    pos, idat = 8, b""
+    while pos < len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height, _, color_type = struct.unpack(">IIBB", body[:10])
+            channels = 4 if color_type == 6 else 3
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + size
+    raw, stride, previous, offset = zlib.decompress(idat), width * channels, bytearray(width * channels), 0
+    for row in range(y + 1):
+        filter_type, line = raw[offset], bytearray(raw[offset + 1:offset + 1 + stride])
+        offset += 1 + stride
+        for i in range(stride):
+            a = line[i - channels] if i >= channels else 0
+            b = previous[i]
+            c = previous[i - channels] if i >= channels else 0
+            if filter_type == 1:
+                line[i] = (line[i] + a) & 255
+            elif filter_type == 2:
+                line[i] = (line[i] + b) & 255
+            elif filter_type == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 255
+            elif filter_type == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 255
+        previous = line
+    pixel = tuple(previous[x * channels:x * channels + channels])
+    return pixel + (255,) if channels == 3 else pixel
+
+
 def run(*args, exe=None):
     return subprocess.run([exe or EDITOR, *args], capture_output=True, text=True, timeout=120)
 
@@ -178,6 +214,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the camera did not move without input", c.get("editor.camera.moved_frames") == 0)
     result = compare(cube_shot, GOLDEN_DIR / "editor_viewport_1280x720.png", "--diff", tmp / "cube_diff.png")
     check("the viewport with the cube matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+    # the scene must not be seen through a veil: the dockspace used to paint ImGuiCol_WindowBg (alpha 0.94) over the viewport, so the procedural sky
+    # (about 204,221,251 at the top) came out as 36,39,46 and a model looked like a ghost. The side panels must stay opaque.
+    sky, panel = png_pixel(cube_shot, 600, 80), png_pixel(cube_shot, 100, 300)
+    check("the viewport shows the sky at full brightness (no veil over the scene)", min(sky[:3]) > 150, str(sky))
+    check("the hierarchy panel is an opaque dark background (the scene does not shine through)", max(panel[:3]) < 45 and panel[3] == 255, str(panel))
 
     # scripted input: the pointer goes over the viewport, the right button is held, the mouse moves 50 counts to the right and W is held for 5 frames
     script = tmp / "fly.json"
