@@ -6,6 +6,7 @@
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/guid.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,6 +43,10 @@ class AssetBrowser {
     void draw();
     // Task 12.1: the background cook (decision 099): shown above the grid; a tile whose cooked file is missing or stale says so
     void setCookStatus(bool running, std::string text, bool error);
+    // the cooker's progress line ("Cooking X 12/43 textures") and 0..1 (-1 = unknown), shown with a Cancel button while it runs
+    void setCookProgress(std::string text, double fraction);
+    // what the Cancel button (while cooking) and the Cook now button (assets wait, nothing runs, e.g. after a cancel) do
+    void setCookActions(std::function<void()> cancel, std::function<void()> cookNow);
 
     // Assets (and files without a .meta) that wait for the cook, as of the last refresh
     size_t pendingCook() const { return uncooked_.size() + missingMetas_; }
@@ -68,6 +73,9 @@ class AssetBrowser {
     std::unordered_set<Guid> uncooked_; // assets whose cooked file is missing or stale (as of the last refresh)
     size_t missingMetas_ = 0;
     bool cookRunning_ = false;
+    std::string cookProgress_;
+    double cookFraction_ = -1.0;
+    std::function<void()> cancelCook_, cookNow_;
     std::string cookText_;
     bool cookError_ = false;
     int64_t refreshes_ = 0;

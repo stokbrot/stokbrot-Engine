@@ -20,6 +20,10 @@ struct CommandLine {
     std::optional<std::filesystem::path> inputScript; // Task 6.2: scripted input (stok/platform/input_script.hpp) replaces the real devices
     bool perfPanel = false;                          // --perf-panel: open the Performance panel at startup (Task 10.0)
     bool waitForCook = false;                        // --wait-for-cook: after --frames, keep running until the background cook has finished (tests, Task 12.1)
+    // Tests (Task 12.2): what a person would click, at a frame. The close and the cancel go through the same code as the menu and the button.
+    std::optional<int64_t> testCloseProjectFrame;   // --test-close-project-frame N: File > Close Project at frame N
+    std::optional<std::filesystem::path> testSwitchProject; // --test-switch-project PATH: with the above, open this project at that frame instead
+    std::optional<int64_t> testCancelCookFrame;     // --test-cancel-cook-frame N: the Cancel button of the Assets panel at frame N
     bool resetLayout = false;                        // ignore the saved window layout and build the default one
 
     // Task 6.1: no window, no GPU: do one job and exit

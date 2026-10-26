@@ -135,6 +135,14 @@ void ViewportTools::draw() {
 
     GizmoTarget target;
     const bool haveTarget = viewSet_ && currentTarget(&target);
+    if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
+        if (haveTarget && ImGui::IsKeyPressed(ImGuiKey_F, false)) { // look at the selected entity
+            focusRequest_ = FocusRequest{target.position, 3.0f + 2.0f * std::max({target.scale.x, target.scale.y, target.scale.z})};
+        } else if (editing_.selected() != entt::null && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) { // as in the Hierarchy
+            editing_.destroyEntity(editing_.selected());
+            return;
+        }
+    }
     const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
 
     // the drag in progress
@@ -195,12 +203,26 @@ void ViewportTools::draw() {
                 list->AddRectFilled(ImVec2(points.back().x - 4.0f, points.back().y - 4.0f), ImVec2(points.back().x + 4.0f, points.back().y + 4.0f), color);
             }
         }
+        if (gizmo_.mode == GizmoMode::Scale) { // the centre box: all three axes together (drag right or up to grow, left or down to shrink)
+            if (const std::optional<glm::vec2> center = projectToPixel(view_, target.position)) {
+                const bool highlighted = gizmo_.dragging() ? gizmo_.activeAxis() == Gizmo::UNIFORM_HANDLE : hoveredAxis_ == Gizmo::UNIFORM_HANDLE;
+                const float half = gizmo_.centerHalfSize * (highlighted ? 1.0f : 0.8f);
+                list->AddRectFilled(ImVec2(center->x - half, center->y - half), ImVec2(center->x + half, center->y + half),
+                                    highlighted ? IM_COL32(255, 255, 255, 255) : IM_COL32(200, 200, 200, 220));
+            }
+        }
     }
 }
 
 std::optional<glm::ivec2> ViewportTools::takePickRequest() {
     const std::optional<glm::ivec2> request = pickRequest_;
     pickRequest_.reset();
+    return request;
+}
+
+std::optional<ViewportTools::FocusRequest> ViewportTools::takeFocusRequest() {
+    const std::optional<FocusRequest> request = focusRequest_;
+    focusRequest_.reset();
     return request;
 }
 

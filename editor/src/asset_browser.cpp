@@ -81,6 +81,16 @@ void AssetBrowser::setCookStatus(bool running, std::string text, bool error) {
     cookError_ = error;
 }
 
+void AssetBrowser::setCookProgress(std::string text, double fraction) {
+    cookProgress_ = std::move(text);
+    cookFraction_ = fraction;
+}
+
+void AssetBrowser::setCookActions(std::function<void()> cancel, std::function<void()> cookNow) {
+    cancelCook_ = std::move(cancel);
+    cookNow_ = std::move(cookNow);
+}
+
 void AssetBrowser::draw() {
     STOK_PROFILE_ZONE("asset browser panel");
     if (ImGui::SmallButton("Refresh")) {
@@ -101,8 +111,26 @@ void AssetBrowser::draw() {
     }
     if (cookError_) {
         ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.35f, 1.0f), "%s", cookText_.c_str());
+    } else if (cookRunning_) {
+        ImGui::TextDisabled("%s", cookProgress_.empty() ? "Cooking assets..." : cookProgress_.c_str());
+        if (cookFraction_ >= 0.0) {
+            ImGui::SameLine();
+            ImGui::ProgressBar(static_cast<float>(cookFraction_), ImVec2(120.0f, 0.0f));
+        }
+        if (cancelCook_) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Cancel")) {
+                cancelCook_();
+            }
+        }
     } else if (pendingCook() != 0) {
-        ImGui::TextDisabled("%s", cookRunning_ ? "Cooking assets..." : "Waiting for the cook...");
+        ImGui::TextDisabled("%s%zu asset(s) wait for the cook", cookText_.empty() ? "" : (cookText_ + ": ").c_str(), pendingCook());
+        if (cookNow_) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Cook now")) {
+                cookNow_();
+            }
+        }
     } else if (!cookText_.empty()) {
         ImGui::TextDisabled("%s", cookText_.c_str());
     }

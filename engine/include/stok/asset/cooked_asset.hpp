@@ -23,7 +23,8 @@ class Vfs;
 //        6    2 assetType         1 model, 2 texture, 3 material
 //        8    2 typeVersion       the layout of the payload for that type (cookedTypeVersion)
 //       10    2 importerVersion   which importer build wrote it; a newer importer makes the file stale (cookedImporterVersion)
-//       12    4 reserved          0
+//       12    1 quality           0 full, 1 fast (an editor cook: textures capped in size; a full cook replaces it, see AssetDatabase::needsCook)
+//       13    3 reserved          0
 //       16    8 guid high
 //       24    8 guid low
 //       32    8 payloadSize       the file is exactly 64 + payloadSize bytes
@@ -35,6 +36,8 @@ class Vfs;
 inline constexpr uint16_t COOKED_FORMAT_VERSION = 1;
 inline constexpr size_t COOKED_HEADER_SIZE = 64;
 inline constexpr size_t COOKED_PAYLOAD_ALIGNMENT = 16;
+inline constexpr uint8_t COOK_QUALITY_FULL = 0;
+inline constexpr uint8_t COOK_QUALITY_FAST = 1;
 
 // The payload layout version of a type, and the version of the importer that writes it. Both start at 1 and are
 // raised by the task that changes a payload layout or an importer's output (3.3a for models, 3.4b for textures, ...).
@@ -45,6 +48,7 @@ struct CookedHeader {
     AssetType type = AssetType::Texture;
     uint16_t typeVersion = 0;
     uint16_t importerVersion = 0;
+    uint8_t quality = 0; // 0 full, 1 fast (COOK_QUALITY_FAST)
     Guid guid;
     uint64_t payloadSize = 0; // filled in by readCooked; writeCooked uses the payload's own size
     uint64_t sourceHash = 0;
@@ -59,7 +63,7 @@ struct CookedAsset {
 // "cache://cooked/<guid>.stok"
 STOK_API std::string cookedPath(Guid guid);
 
-// Serializes header + payload. Only `type`, `guid`, `sourceHash` and the two versions of `header` are used.
+// Serializes header + payload. Only `type`, `guid`, `sourceHash`, `quality` and the two versions of `header` are used.
 STOK_API std::vector<uint8_t> writeCooked(const CookedHeader &header, std::span<const uint8_t> payload);
 
 // Checks and parses a whole file. Rejects (nullopt, message in `error`): a short or truncated file, extra bytes after

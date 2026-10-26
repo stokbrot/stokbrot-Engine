@@ -193,6 +193,7 @@ int main(int argc, char **argv) {
     int64_t cookRunsSeen = 0;
     std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
     bool saveNoticeIsError = false;
+    bool sceneDirtyShown = false; // whether the project name shows the unsaved-changes star
     std::chrono::steady_clock::time_point saveNoticeTime;
     PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
     int64_t perfDrawCalls = 0;
@@ -367,7 +368,16 @@ int main(int argc, char **argv) {
         // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar and the Assets panel show how it goes
         if (std::get<bool>(cvars.info("editor.auto_cook")->value)) {
             const fs::path cookerExe = executableDirectory(argv[0]) / "stok_cooker.exe";
-            autoCooker.emplace(AutoCooker::Config{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()});
+            AutoCooker::Config cookConfig{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()};
+            { // tests: a slow cook of a small project
+                char *delay = nullptr;
+                size_t delayLength = 0;
+                if (_dupenv_s(&delay, &delayLength, "STOK_TEST_COOK_DELAY_MS") == 0 && delay != nullptr) {
+                    cookConfig.testDelayMs = static_cast<uint32_t>(std::strtoul(delay, nullptr, 10));
+                    std::free(delay);
+                }
+            }
+            autoCooker.emplace(std::move(cookConfig));
             cookRunsSeen = 0;
         }
         saveNotice.clear();
@@ -379,12 +389,16 @@ int main(int argc, char **argv) {
                 return {};
             }
             const AutoCooker::Status status = autoCooker->status();
+            if (status.running && !status.progress.empty()) {
+                return {status.progress, false};
+            }
             if (status.text.empty() && scene && scene->assetBrowser().pendingCook() != 0) {
                 return {"Cooking " + std::to_string(scene->assetBrowser().pendingCook()) + " asset(s)...", false};
             }
             return {status.text, status.error};
         });
         shell.setProjectName(project->name());
+        sceneDirtyShown = false;
         if (window) {
             window->setTitle("Stokbrot Editor - " + project->name());
         }
@@ -422,6 +436,7 @@ int main(int argc, char **argv) {
         STOK_LOG_INFO(Editor, "closed project '{}'", project->name());
         project.reset();
         shell.setProjectName("");
+        sceneDirtyShown = false;
         if (window) {
             window->setTitle("Stokbrot Editor");
         }
@@ -550,6 +565,9 @@ int main(int argc, char **argv) {
         stok::Window::pollEvents(script ? nullptr : &input); // a scripted run ignores the real devices
         const stok::WindowState &state = window->state();
         if (state.closeRequested || shell.closeRequested()) {
+            if (scene && scene->dirty()) {
+                STOK_LOG_WARN(Editor, "closing with unsaved scene changes (File > Save Scene, Ctrl+S, saves them)");
+            }
             STOK_LOG_INFO(Editor, "closing");
             break;
         }
@@ -582,6 +600,9 @@ int main(int argc, char **argv) {
             cameraSettings.flySpeed = static_cast<float>(std::get<double>(cvars.info("editor.camera.fly_speed")->value));
             cameraSettings.lookSensitivity = static_cast<float>(std::get<double>(cvars.info("editor.camera.look_sensitivity")->value));
             editorCamera.update(input, shell.viewportHovered(), view.deltaSeconds, cameraSettings);
+            if (const auto focus = scene->tools().takeFocusRequest()) { // F over the viewport
+                editorCamera.focus(focus->center, focus->distance);
+            }
             if (!options.headless && editorCamera.grabbing() != pointerCaptured) {
                 pointerCaptured = editorCamera.grabbing();
                 window->setRelativeMouseMode(pointerCaptured);
@@ -598,9 +619,16 @@ int main(int argc, char **argv) {
                     scene->assetBrowser().refresh();
                 }
                 scene->assetBrowser().setCookStatus(cook.running, cook.text, cook.error);
+                scene->assetBrowser().setCookProgress(cook.progress, cook.fraction);
+                scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); }, [&] { autoCooker->requestCook(); });
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height);
+            if (project && scene->dirty() != sceneDirtyShown) { // a * after the project name (status bar and window title) while the scene differs from the file
+                sceneDirtyShown = scene->dirty();
+                shell.setProjectName(project->name() + (sceneDirtyShown ? " *" : ""));
+                window->setTitle("Stokbrot Editor - " + project->name() + (sceneDirtyShown ? " *" : ""));
+            }
             view.list = scene->renderList();
             const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(editorCamera.camera(), targetWidth, targetHeight, x, y, width, height);
             std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));
@@ -681,6 +709,20 @@ int main(int argc, char **argv) {
         }
         if (shell.takeCloseProjectRequest()) {
             closeProject();
+        }
+        // tests: what a person would click, at a frame (the Cancel button, File > Close Project, opening another project from the start screen)
+        if (options.testCancelCookFrame && renderedFrames == *options.testCancelCookFrame && autoCooker) {
+            autoCooker->cancel();
+        }
+        if (options.testCloseProjectFrame && renderedFrames == *options.testCloseProjectFrame && project) {
+            if (options.testSwitchProject) {
+                std::string error;
+                if (!openProject(*options.testSwitchProject, &error)) {
+                    STOK_LOG_ERROR(Editor, "--test-switch-project: {}", error);
+                }
+            } else {
+                closeProject();
+            }
         }
         input.endFrame();
         STOK_PROFILE_FRAME();

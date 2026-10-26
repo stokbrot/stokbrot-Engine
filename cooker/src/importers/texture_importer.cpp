@@ -252,6 +252,23 @@ bool importTextureBytes(std::span<const uint8_t> bytes, std::string_view sourceP
         base = resized.GetImage(0, 0, 0);
         STOK_LOG_INFO(Cooker, "{}: {}x{} is not a multiple of 4, resized to {}x{}", sourcePath, width, height, newWidth, newHeight);
     }
+    // fast cook: shrink by powers of two until no side is larger than maxSize, before the mip chain is built (16x less work for 2048 -> 512)
+    DirectX::ScratchImage shrunk;
+    if (settings.maxSize != 0 && settings.mips && std::max(base->width, base->height) > settings.maxSize) {
+        size_t shift = 0;
+        while ((std::max(base->width, base->height) >> shift) > settings.maxSize) {
+            ++shift;
+        }
+        const size_t newWidth = std::max<size_t>(4, ((base->width >> shift) + 3) & ~size_t(3));
+        const size_t newHeight = std::max<size_t>(4, ((base->height >> shift) + 3) & ~size_t(3));
+        const DirectX::TEX_FILTER_FLAGS shrinkFilter =
+            static_cast<DirectX::TEX_FILTER_FLAGS>(DirectX::TEX_FILTER_TRIANGLE | DirectX::TEX_FILTER_FORCE_NON_WIC | srgbFlag);
+        const HRESULT result = DirectX::Resize(*base, newWidth, newHeight, shrinkFilter, shrunk);
+        if (FAILED(result)) {
+            return fail(error, std::format("cannot shrink {}x{} to {}x{}: {}", base->width, base->height, newWidth, newHeight, hresultText(result)));
+        }
+        base = shrunk.GetImage(0, 0, 0);
+    }
     local.width = static_cast<uint32_t>(base->width);
     local.height = static_cast<uint32_t>(base->height);
 
@@ -308,7 +325,8 @@ bool importTextureBytes(std::span<const uint8_t> bytes, std::string_view sourceP
                 band.result = DirectX::Compress(band.image, blockFormat, flags, DirectX::TEX_THRESHOLD_DEFAULT, band.compressed);
             }
         };
-        const size_t threadCount = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), bands.size());
+        const size_t wanted = settings.threads != 0 ? settings.threads : std::max(1u, std::thread::hardware_concurrency());
+        const size_t threadCount = std::max<size_t>(1, std::min<size_t>(wanted, bands.size()));
         {
             std::vector<std::jthread> threads;
             for (size_t t = 1; t < threadCount; ++t) {
@@ -318,7 +336,7 @@ bool importTextureBytes(std::span<const uint8_t> bytes, std::string_view sourceP
         }
         local.compressMs = msSince(compressStarted);
 
-        std::vector<uint64_t> levelBytes(mips.GetImageCount(), 0);
+        std::vector<uint64_t> levelBytes(mips.GetImageCount(), 0); // indexed by the level of the full chain
         for (const Band &band : bands) {
             if (FAILED(band.result)) {
                 return fail(error, std::format("cannot compress {} to {}: {}", sourcePath, gpuFormatName(local.format), hresultText(band.result)));

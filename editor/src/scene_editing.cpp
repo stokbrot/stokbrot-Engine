@@ -161,6 +161,7 @@ bool SceneEditing::setField(Entity entity, std::string_view component, std::stri
     if (!recording_) {
         return true;
     }
+    ++revision_;
     const IdComponent *id = world_.registry().try_get<IdComponent>(entity);
     const std::optional<FieldValue> after = types_.getField(world_.registry(), entity, component, field, nullptr);
     if (!before || !after || !id) {
@@ -274,6 +275,7 @@ template <typename F> bool SceneEditing::recorded(F &&change) {
     if (command.textAfter != command.textBefore) {
         command.selectedAfter = selectedId();
         push(std::move(command));
+        ++revision_;
     }
     return true;
 }
@@ -313,6 +315,7 @@ bool SceneEditing::undo() {
     }
     command.open = false;
     --cursor_;
+    ++revision_;
     ++undone_;
     return true;
 }
@@ -333,6 +336,7 @@ bool SceneEditing::redo() {
         }
     }
     ++cursor_;
+    ++revision_;
     ++redone_;
     return true;
 }

@@ -53,15 +53,23 @@ struct GizmoTarget {
     glm::vec3 scale{1.0f};
 };
 
+// The inspector's scale lock: `edited` is `before` with one component changed by the user; the result scales the other two by the same ratio, so the
+// proportions stay. A component that was 0 cannot give a ratio and is set to the edited value.
+glm::vec3 lockedUniformScale(const glm::vec3 &before, const glm::vec3 &edited);
+
 class Gizmo {
   public:
+    // Scale mode only: the box at the origin that scales all three axes together (hover and activeAxis return this instead of 0..2).
+    static constexpr int UNIFORM_HANDLE = 3;
+    float uniformSensitivity = 0.01f; // scale factor per pixel of pointer travel (right and up grow, left and down shrink)
+    float centerHalfSize = 7.0f;      // pixels: half the side of the centre box
     GizmoMode mode = GizmoMode::Translate;
     float pickRadius = 7.0f;   // pixels around a handle that count as over it
     float screenSize = 110.0f; // how long an axis looks, in pixels
 
     // The world points of one handle (axis 0..2): a line from the origin for translate and scale, a ring around the axis for rotate.
     std::vector<glm::vec3> handle(const GizmoView &view, const GizmoTarget &target, int axis) const;
-    // The axis whose handle is nearest to `mouse` within pickRadius, -1 for none.
+    // The axis whose handle is nearest to `mouse` within pickRadius, -1 for none; in Scale mode the centre box wins (UNIFORM_HANDLE).
     int hover(const GizmoView &view, const GizmoTarget &target, glm::vec2 mouse) const;
 
     // Starts dragging the hovered axis; false (and nothing started) if the pointer is over none.
@@ -82,6 +90,7 @@ class Gizmo {
     glm::vec3 direction_{1.0f, 0.0f, 0.0f};
     float startParameter_ = 0.0f;
     float startAngle_ = 0.0f;
+    glm::vec2 startMouse_{0.0f};
 };
 
 } // namespace stok::editor

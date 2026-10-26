@@ -1,5 +1,7 @@
 #include "scene_panels.hpp"
 
+#include "gizmo.hpp"
+
 #include "stok/core/guid.hpp"
 #include "stok/core/profile.hpp"
 
@@ -142,7 +144,8 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
         glm::vec3 value = std::get<glm::vec3>(*current);
         const bool changed = field.isColor ? ImGui::ColorEdit3(widgetLabel.c_str(), &value.x) : ImGui::DragFloat3(widgetLabel.c_str(), &value.x, speed);
         if (changed) {
-            edited = value;
+            const bool isScale = component.name == "Transform" && field.name == "scale";
+            edited = isScale && scaleLocked_ ? lockedUniformScale(std::get<glm::vec3>(*current), value) : value;
         }
         break;
     }
@@ -235,6 +238,11 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(label);
+    if (component.name == "Transform" && field.name == "scale") { // uniform scale: editing one number scales the other two by the same ratio
+        ImGui::SameLine();
+        ImGui::Checkbox("lock##scale_lock", &scaleLocked_);
+        ImGui::SetItemTooltip("Keep the proportions: changing one axis scales the other two by the same ratio");
+    }
     if (edited) {
         std::string error;
         if (editing_.setField(entity, component.name, field.name, *edited, &error)) {

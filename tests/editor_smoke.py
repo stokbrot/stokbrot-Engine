@@ -38,6 +38,42 @@ def write_png(path, width, height, pixel):
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def png_pixel(path, x, y):
+    """(r, g, b, a) of one pixel of an 8-bit RGB/RGBA PNG written by the engine (any filter)."""
+    data = Path(path).read_bytes()
+    pos, idat = 8, b""
+    while pos < len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height, _, color_type = struct.unpack(">IIBB", body[:10])
+            channels = 4 if color_type == 6 else 3
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + size
+    raw, stride, previous, offset = zlib.decompress(idat), width * channels, bytearray(width * channels), 0
+    for row in range(y + 1):
+        filter_type, line = raw[offset], bytearray(raw[offset + 1:offset + 1 + stride])
+        offset += 1 + stride
+        for i in range(stride):
+            a = line[i - channels] if i >= channels else 0
+            b = previous[i]
+            c = previous[i - channels] if i >= channels else 0
+            if filter_type == 1:
+                line[i] = (line[i] + a) & 255
+            elif filter_type == 2:
+                line[i] = (line[i] + b) & 255
+            elif filter_type == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 255
+            elif filter_type == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else (b if pb <= pc else c))) & 255
+        previous = line
+    pixel = tuple(previous[x * channels:x * channels + channels])
+    return pixel + (255,) if channels == 3 else pixel
+
+
 def run(*args, exe=None):
     return subprocess.run([exe or EDITOR, *args], capture_output=True, text=True, timeout=120)
 
@@ -178,6 +214,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the camera did not move without input", c.get("editor.camera.moved_frames") == 0)
     result = compare(cube_shot, GOLDEN_DIR / "editor_viewport_1280x720.png", "--diff", tmp / "cube_diff.png")
     check("the viewport with the cube matches the golden screenshot", result.returncode == 0, result.stdout + result.stderr)
+    # the scene must not be seen through a veil: the dockspace used to paint ImGuiCol_WindowBg (alpha 0.94) over the viewport, so the procedural sky
+    # (about 204,221,251 at the top) came out as 36,39,46 and a model looked like a ghost. The side panels must stay opaque.
+    sky, panel = png_pixel(cube_shot, 600, 80), png_pixel(cube_shot, 100, 300)
+    check("the viewport shows the sky at full brightness (no veil over the scene)", min(sky[:3]) > 150, str(sky))
+    check("the hierarchy panel is an opaque dark background (the scene does not shine through)", max(panel[:3]) < 45 and panel[3] == 255, str(panel))
 
     # scripted input: the pointer goes over the viewport, the right button is held, the mouse moves 50 counts to the right and W is held for 5 frames
     script = tmp / "fly.json"
@@ -251,6 +292,50 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the gizmo drag exits 0 with zero validation messages", dragged.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, dragged.stdout + dragged.stderr)
     check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+
+    # Task 12.4: the Scale tool's centre box scales all three axes together: select the cube, press Scale, drag the box to the right
+    uniform = tmp / "uniform.json"
+    uniform.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 6, "type": "mouse_move", "dx": 0, "dy": 0, "x": 440, "y": 53},
+        {"frame": 7, "type": "mouse_down", "button": "Left"},
+        {"frame": 8, "type": "mouse_up", "button": "Left"},
+        {"frame": 9, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 10, "type": "mouse_down", "button": "Left"},
+        {"frame": 11, "type": "mouse_move", "dx": 0, "dy": 0, "x": 640, "y": 300},
+        {"frame": 12, "type": "mouse_move", "dx": 0, "dy": 0, "x": 660, "y": 300},
+        {"frame": 13, "type": "mouse_up", "button": "Left"}]}), encoding="utf-8")
+    uniform_shot = tmp / "uniform.png"
+    scaled_run = run(*common, "--project", str(cube_file), "--frames", "18", "--input-script", str(uniform), "--screenshot", str(uniform_shot))
+    c = counters(stats)
+    check("the uniform scale run exits 0 with zero validation messages", scaled_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, scaled_run.stdout + scaled_run.stderr)
+    check("dragging the centre box is one gizmo drag and one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
+    check("the centre box is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
+    check("the scene is marked as changed after an edit (the * after the project name)", c.get("editor.scene.dirty") == 1, str(c.get("editor.scene.dirty")))
+
+    # F over the viewport looks at the selected entity (5 m back from a unit cube), Delete over the viewport deletes it; no edit, no star
+    keys = tmp / "keys.json"
+    keys.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 8, "type": "key_down", "key": "F"},
+        {"frame": 9, "type": "key_up", "key": "F"}]}), encoding="utf-8")
+    focused = run(*common, "--project", str(cube_file), "--frames", "14", "--input-script", str(keys))
+    c = counters(stats)
+    check("F focuses the selected cube: the camera moved and stands 5 m from it", focused.returncode == EXIT_OK and c.get("editor.camera.moved_frames", 0) >= 1 and c.get("editor.camera.distance_mm") == 5000, str(c.get("editor.camera.distance_mm")))
+    check("a run without edits is not marked as changed", c.get("editor.scene.dirty") == 0, str(c.get("editor.scene.dirty")))
+    keys.write_text(json.dumps({"version": 1, "events": [
+        {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
+        {"frame": 4, "type": "mouse_down", "button": "Left"},
+        {"frame": 5, "type": "mouse_up", "button": "Left"},
+        {"frame": 8, "type": "key_down", "key": "Delete"},
+        {"frame": 9, "type": "key_up", "key": "Delete"}]}), encoding="utf-8")
+    deleted = run(*common, "--project", str(cube_file), "--frames", "14", "--input-script", str(keys))
+    c = counters(stats)
+    check("Delete over the viewport destroys the selected cube", deleted.returncode == EXIT_OK and c.get("editor.entities.destroyed") == 1 and c.get("editor.scene.dirty") == 1, str(c))
 
     # Task 6.7: Play, drag the cube's gizmo while playing (not recorded for undo), Stop: the scene is restored to what it was before Play
     play = tmp / "play.json"
@@ -356,6 +441,52 @@ with tempfile.TemporaryDirectory() as tmp:
     again = run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "5", "--wait-for-cook")
     c = counters(stats)
     check("a second run finds everything cooked and cooks nothing", again.returncode == EXIT_OK and c.get("editor.cook.cooked") == 0 and c.get("editor.cook.runs", 0) >= 1, str(c.get("editor.cook.cooked")))
+
+    # Task 12.2: closing the project, switching the project, cancelling and quitting while the cooker is busy. STOK_TEST_COOK_DELAY_MS makes the
+    # cook of the crate wait 30 s after every texture; before the fix the editor waited for the cooker process (minutes with a big model).
+    slow_env = dict(os.environ, STOK_TEST_COOK_DELAY_MS="30000")
+
+    def slow_cook_project(name):
+        folder = projects / name
+        run("--new-project", name, "--dir", str(projects))
+        for crate_file in ("crate.gltf", "crate.bin", "crate.gltf.meta"):
+            shutil.copy(sandbox_assets / crate_file, folder / "assets" / crate_file)
+        # the crate has no texture, so the cook would not wait: give its material one
+        gltf_path = folder / "assets" / "crate.gltf"
+        gltf = json.loads(gltf_path.read_text(encoding="utf-8"))
+        gltf["images"] = [{"uri": "crate_color.png"}]
+        gltf["textures"] = [{"source": 0}]
+        gltf["materials"][0]["pbrMetallicRoughness"] = {"baseColorTexture": {"index": 0}}
+        gltf_path.write_text(json.dumps(gltf), encoding="utf-8")
+        write_png(folder / "assets" / "crate_color.png", 64, 64, lambda x, y: (x * 4, y * 4, 90))
+        return folder
+
+    def run_timed(*args):
+        import time
+        started = time.monotonic()
+        result = subprocess.run([EDITOR, *args], capture_output=True, text=True, timeout=120, env=slow_env)
+        return result, time.monotonic() - started
+
+    for label, extra in (("closing the project", ["--test-close-project-frame", "8"]), ("cancelling the cook", ["--test-cancel-cook-frame", "8"]),
+                         ("quitting the editor", [])):
+        slow_dir = slow_cook_project("Slow" + label.split()[0].capitalize())
+        frames = "300" if label == "cancelling the cook" else "20"
+        result, seconds = run_timed(*common, "--project", str(next(slow_dir.glob("*.stokproj"))), "--frames", frames, *extra)
+        c = counters(stats)
+        check(f"{label} while the cooker is busy exits 0 in well under the 30 s texture delay", result.returncode == EXIT_OK and seconds < 25, f"{result.returncode} {seconds:.1f}s {result.stderr[-400:]}")
+        check(f"{label} while cooking: zero validation messages and no log errors", c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("log.errors") == 0
+              and c.get("log.critical") == 0, str({k: v for k, v in c.items() if k.startswith("log.") or k.startswith("gpu.validation")}))
+        check(f"{label} while cooking: the cook was cut short, the model is not cooked", not (slow_dir / ".cache" / "cooked" / f"{crate_guid}.stok").exists())
+        if label == "closing the project":
+            check("the project was closed", c.get("editor.projects.closed") == 1, str(c.get("editor.projects.closed")))
+
+    # switching to another project mid-cook: the first cook is stopped, the second project opens (and cooks, slowly, until the editor quits)
+    first_dir, second_dir = slow_cook_project("SlowFirst"), slow_cook_project("SlowSecond")
+    result, seconds = run_timed(*common, "--project", str(first_dir / "SlowFirst.stokproj"), "--frames", "30", "--test-close-project-frame", "8",
+                                "--test-switch-project", str(second_dir / "SlowSecond.stokproj"))
+    c = counters(stats)
+    check("switching the project while the cooker is busy exits 0 quickly with two projects opened", result.returncode == EXIT_OK and seconds < 25 and c.get("editor.projects.opened") == 2
+          and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, f"{result.returncode} {seconds:.1f}s {c.get('editor.projects.opened')} {result.stderr[-400:]}")
 
 print(f"{len(failures)} failure(s)" if failures else "all checks passed")
 sys.exit(1 if failures else 0)

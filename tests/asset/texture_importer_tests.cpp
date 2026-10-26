@@ -141,6 +141,30 @@ TEST_CASE("Texture import: color becomes BC7 sRGB with a full mip chain and a sm
     std::printf("color BC7 64x64: PSNR %.2f dB, max error %.0f/255\n", result.stats.psnrDb, result.stats.maxError);
 }
 
+TEST_CASE("Texture import: maxSize shrinks a large picture before the mips and leaves a small one alone") {
+    Folder folder("maxsize");
+    writeSource(folder, "big.png", makePicture(256, 128));
+    TextureImportSettings settings;
+    settings.maxSize = 64;
+    settings.threads = 1;
+    std::string error;
+    Imported big;
+    REQUIRE_MESSAGE(stok::importTexture(folder.vfs, "project://big.png", settings, false, &big.info, &big.chain, &big.stats, &error), error);
+    CHECK(big.info.width == 64); // 256 -> 64
+    CHECK(big.info.height == 32);
+    CHECK(big.info.mipLevels == 7);
+    CHECK(big.chain.size() == stok::gpuImageChainBytes(big.info.format, 64, 32, 7));
+    const Imported full = importOk(folder, "big.png", "{}");
+    CHECK(full.info.width == 256);
+    CHECK(full.chain.size() > 4 * big.chain.size());
+
+    settings.maxSize = 512; // larger than the picture: unchanged
+    Imported same;
+    REQUIRE_MESSAGE(stok::importTexture(folder.vfs, "project://big.png", settings, false, &same.info, &same.chain, &same.stats, &error), error);
+    CHECK(same.info.width == 256);
+    CHECK(same.chain == full.chain);
+}
+
 TEST_CASE("Texture import: normal is BC5 and mask is BC4, both decode back close to the source") {
     Folder folder("kinds");
     writeSource(folder, "picture.png", makePicture(64, 32));

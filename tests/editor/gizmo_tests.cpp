@@ -106,6 +106,46 @@ TEST_CASE("Gizmo: scale multiplies the scale on the grabbed axis by the ratio of
     CHECK(scaled->scale.y == doctest::Approx(1.0f));
 }
 
+TEST_CASE("Gizmo: the centre box scales all three axes by the pointer's travel") {
+    const GizmoView view = makeView();
+    Gizmo gizmo;
+    gizmo.mode = GizmoMode::Scale;
+    GizmoTarget target;
+    target.scale = {2.0f, 1.0f, 0.5f};
+    const glm::vec2 center = pixelOf(view, target.position);
+    CHECK(gizmo.hover(view, target, center + glm::vec2(3.0f, -3.0f)) == Gizmo::UNIFORM_HANDLE);
+    gizmo.mode = GizmoMode::Translate; // the box belongs to the Scale tool
+    CHECK(gizmo.hover(view, target, center + glm::vec2(3.0f, -3.0f)) != Gizmo::UNIFORM_HANDLE);
+    gizmo.mode = GizmoMode::Scale;
+    REQUIRE(gizmo.begin(view, target, center));
+    CHECK(gizmo.activeAxis() == Gizmo::UNIFORM_HANDLE);
+    const std::optional<GizmoTarget> grown = gizmo.drag(view, center + glm::vec2(50.0f, 0.0f)); // 50 px right: x1.5
+    REQUIRE(grown.has_value());
+    CHECK(grown->scale.x == doctest::Approx(3.0f));
+    CHECK(grown->scale.y == doctest::Approx(1.5f));
+    CHECK(grown->scale.z == doctest::Approx(0.75f)); // the proportions stay
+    const std::optional<GizmoTarget> shrunk = gizmo.drag(view, center + glm::vec2(-50.0f, 30.0f)); // left and down: x(1 - 0.8)
+    REQUIRE(shrunk.has_value());
+    CHECK(shrunk->scale.x == doctest::Approx(0.4f));
+    const std::optional<GizmoTarget> tiny = gizmo.drag(view, center + glm::vec2(-5000.0f, 0.0f)); // never zero or negative
+    REQUIRE(tiny.has_value());
+    CHECK(tiny->scale.x > 0.0f);
+    CHECK(tiny->position == target.position);
+}
+
+TEST_CASE("Gizmo: the inspector's scale lock keeps the proportions") {
+    const glm::vec3 before(2.0f, 1.0f, 0.5f);
+    const glm::vec3 y = lockedUniformScale(before, {2.0f, 3.0f, 0.5f}); // Y x3
+    CHECK(y.x == doctest::Approx(6.0f));
+    CHECK(y.y == doctest::Approx(3.0f));
+    CHECK(y.z == doctest::Approx(1.5f));
+    const glm::vec3 x = lockedUniformScale(before, {1.0f, 1.0f, 0.5f}); // X halved
+    CHECK(x == glm::vec3(1.0f, 0.5f, 0.25f));
+    CHECK(lockedUniformScale(before, before) == before);                                    // nothing changed
+    const glm::vec3 fromZero = lockedUniformScale({0.0f, 1.0f, 1.0f}, {2.0f, 1.0f, 1.0f}); // no ratio from zero: the others follow the value
+    CHECK(fromZero == glm::vec3(2.0f, 2.0f, 2.0f));
+}
+
 TEST_CASE("Gizmo: rotate turns the entity by the angle the pointer travels around the ring") {
     const GizmoView view = makeView();
     Gizmo gizmo;

@@ -79,6 +79,8 @@ class SceneEditing {
     // Forgets the history (a new scene was loaded).
     void clearHistory();
     size_t historySize() const { return history_.size(); }
+    // Counts every recorded change, undo and redo (never goes down, not even by undo): "the scene may differ from the file" is revision() != the value at the last save.
+    int64_t revision() const { return revision_; }
     // The entity with this IdComponent, or entt::null.
     Entity findById(const Guid &id) const;
 
@@ -114,6 +116,7 @@ class SceneEditing {
     size_t cursor_ = 0; // entries before it are applied; the ones after are the redo stack
     int64_t undone_ = 0;
     int64_t redone_ = 0;
+    int64_t revision_ = 0;
     int64_t edits_ = 0;
     int64_t refused_ = 0;
     int64_t created_ = 0;
