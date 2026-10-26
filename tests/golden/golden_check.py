@@ -629,6 +629,71 @@ for label, golden, scene_args, frames in (
     r = compare(shot_old, GOLDEN_DIR / golden, "--tolerance", "0")
     check(f"ssr off: {label} is the picture from before SSR (tolerance 0)", r.returncode == 0, r.stdout + r.stderr)
 
+# Task 11.9c: lightmaps at runtime (decision 105). The Cornell box `gi_box` is baked (stok_player --bake-lightmaps on a temp copy of the project, tests/gi_box.py),
+# then drawn with the lightmaps on (matches its golden; the red wall bleeds onto the white back wall and the floor), with render.lightmaps=false (differs from the
+# golden, no atlas bound, nothing created: the environment light as before) and in the `lightmap` debug view (the raw baked value). With the cvar on but no
+# baked scene the pictures from before are unchanged at tolerance 0 (gtao and the spheres under the sky; probes and spheres_sky are also checked in the ssr section).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import gi_box  # noqa: E402
+
+lm_project = tmp / "lm_project"
+lm_project.mkdir()
+gi_box.create(lm_project)
+r = subprocess.run([PLAYER, "--headless", "--bake-lightmaps", "--project", str(lm_project), "--user-dir", str(tmp / "lm_user"), "--set", "lightmap.bake.samples=128"],
+                   capture_output=True, text=True, timeout=300)
+check("lightmaps: gi_box bakes", r.returncode == EXIT_OK and (lm_project / "scenes" / "gi_box.lightmaps.json").exists(), f"exit {r.returncode}: {r.stdout}{r.stderr}")
+
+
+def lm_region(image, x0, x1, y0, y1):
+    width, _, data = image
+    total, count = [0, 0, 0], 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            for k in range(3):
+                total[k] += data[(y * width + x) * 4 + k]
+            count += 1
+    return [v / count for v in total]
+
+
+lm_shots = {}
+for variant, extra, golden in (("on", ["--set", "render.lightmaps=true"], "gi_box_lit_480x270.png"), ("off", ["--set", "render.lightmaps=false"], None),
+                               ("debug", ["--set", "render.debug_view=lightmap"], "gi_box_lightmap_debug_480x270.png")):
+    shot_lm, stats_lm = tmp / f"lightmaps_{variant}.png", tmp / f"lightmaps_{variant}.json"
+    r = subprocess.run(
+        [PLAYER, "--headless", "--project", str(lm_project), "--user-dir", str(tmp / "lm_user"), "--frames", "5", "--screenshot", str(shot_lm), "--stats", str(stats_lm),
+         "--set", "gpu.validation=true", "--set", "render.width=480", "--set", "render.height=270", "--set", "render.taa=false"] + extra,
+        capture_output=True, text=True, timeout=60)
+    check(f"lightmaps {variant}: player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    lm_shots[variant] = shot_lm
+    c = json.loads(stats_lm.read_text()) if stats_lm.exists() else {}
+    c = c.get("counters", c)
+    lit = variant != "off"
+    check(f"lightmaps {variant}: zero validation errors, atlases bound only when on",
+          c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0
+          and c.get("render.lightmaps.active") == (1 if lit else 0) and c.get("render.lightmaps.atlases") == (1 if lit else 0)
+          and c.get("render.lightmaps.draws") == (7 if lit else 0), {k: v for k, v in c.items() if k.startswith("render.lightmaps") or k.startswith("gpu.v")})
+    if golden is not None:
+        r = compare(shot_lm, GOLDEN_DIR / golden, "--tolerance", "8", "--max-diff-fraction", "0.005")
+        check(f"lightmaps {variant}: matches the golden image", r.returncode == 0, r.stdout + r.stderr)
+r = compare(lm_shots["off"], GOLDEN_DIR / "gi_box_lit_480x270.png", "--tolerance", "8", "--max-diff-fraction", "0.005")
+check("lightmaps off: the picture differs from the golden", r.returncode != 0, r.stdout + r.stderr)
+lm_on, lm_off = decode_png(lm_shots["on"]), decode_png(lm_shots["off"])
+for label, box in (("back wall beside the red wall", (190, 215, 70, 110)), ("floor beside the red wall", (160, 185, 205, 222))):
+    on_r, on_g, on_b = lm_region(lm_on, *box)
+    off_r, off_g, off_b = lm_region(lm_off, *box)
+    on_red, off_red = on_r - (on_g + on_b) / 2, off_r - (off_g + off_b) / 2
+    check(f"lightmaps: the {label} is redder with lightmaps on ({on_red:.1f}) than off ({off_red:.1f})", on_red > off_red + 6.0 and on_r > off_r,
+          f"on {(on_r, on_g, on_b)}, off {(off_r, off_g, off_b)}")
+for label, golden, scene_args, frames in (
+        ("gtao", "gtao_320x180.png", gt_args, "6"),
+        ("spheres_sky", "spheres_sky_256x256.png", ["--set", "render.width=256", "--set", "render.height=256", "--set", "render.test_scene=spheres", "--set", "render.environment=sky"], "3")):
+    shot_old = tmp / f"lm_default_{label}.png"
+    r = subprocess.run([PLAYER, "--headless", "--user-dir", str(tmp / "lm_user"), "--frames", frames, "--screenshot", str(shot_old), "--set", "render.lightmaps=true"] + scene_args,
+                       capture_output=True, text=True, timeout=60)
+    check(f"lightmaps on, none baked: {label} player exits 0", r.returncode == EXIT_OK, f"exit {r.returncode}: {r.stderr}")
+    r = compare(shot_old, GOLDEN_DIR / golden, "--tolerance", "0")
+    check(f"lightmaps on, none baked: {label} is the picture from before lightmaps (tolerance 0)", r.returncode == 0, r.stdout + r.stderr)
+
 # Task 2.12b: the ImGui overlay (themed test window) drawn over the clear colour, through the UNORM view of the sRGB target.
 shot_ui, stats_ui = tmp / "ui.png", tmp / "ui.json"
 r = subprocess.run(

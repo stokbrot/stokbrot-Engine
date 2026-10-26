@@ -117,6 +117,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/runtime/ui_runtime.cpp
     src/runtime/save_game.cpp
     src/runtime/lightmap_bake.cpp
+    src/runtime/scene_lightmaps.cpp
     src/runtime/scene_runtime.cpp
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp

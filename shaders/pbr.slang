@@ -243,9 +243,17 @@ float4 traceSsr(SceneGpu *scene, float4 fragCoord, float3 worldPosition, float3 
     return float4(colour * (scene->ssrParams.z / max(scene->iblParams.x, 1e-4)), confidence);
 }
 
+// Task 11.9c (decision 105): `lightmap` is the baked value V = E / pi of a static draw (lightmapOn = 1), the lightmap's indirect light: it replaces the
+// diffuse part of the environment light (and the constant ambient) with V * albedo * (1 - metallic) * the material's occlusion, which is what the baker
+// computed (the bake already holds the occlusion by all static geometry, so the screen-space occlusion is not applied to it; it still shapes the
+// specular term, where it stands for what the probes and the environment cannot know). The specular light stays as it is. lightmapOn = 0: the code below
+// is exactly the one without lightmaps.
 float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, float3 baseColor, float metallic, float roughness, float occlusion, float gtao,
-                    float4 ssr) {
+                    float4 ssr, float3 lightmap, bool lightmapOn) {
     if (scene->iblParams.y < 0.5) {
+        if (lightmapOn) {
+            return lightmap * baseColor * ((1.0 - metallic) * occlusion);
+        }
         const float diffuseAo = gtao >= 1.0 ? 1.0 : multiBounceAo(gtao, baseColor);
         return scene->ambient.xyz * baseColor * (1.0 - metallic) * (occlusion * diffuseAo);
     }
@@ -268,6 +276,11 @@ float3 ambientLight(SceneGpu *scene, float3 worldPosition, float3 n, float3 v, f
     const float3 averageFresnel = f0 + (float3(1.0, 1.0, 1.0) - f0) / 21.0;
     const float3 multiScatter = missing * singleScatter * averageFresnel / (float3(1.0, 1.0, 1.0) - averageFresnel * missing);
     const float3 diffuse = baseColor * (1.0 - metallic) * (float3(1.0, 1.0, 1.0) - singleScatter - multiScatter);
+    if (lightmapOn) {
+        const float3 baked = lightmap * baseColor * ((1.0 - metallic) * occlusion);
+        const float specularAo = gtao < 1.0 ? specularOcclusion(nDotV, gtao, roughness) * occlusion : occlusion;
+        return singleScatter * radiance * (scene->iblParams.x * specularAo) + baked;
+    }
     if (gtao < 1.0) {
         const float diffuseAo = multiBounceAo(gtao, baseColor) * occlusion;
         const float specularAo = specularOcclusion(nDotV, gtao, roughness) * occlusion;
@@ -379,6 +392,7 @@ static const uint DEBUG_DECALS = 12;
 static const uint DEBUG_GTAO = 13;
 static const uint DEBUG_REFLECTIONS = 14;
 static const uint DEBUG_SSR = 15;
+static const uint VIEW_FLAG_LIGHTMAP_DEBUG = 0x800u; // Task 11.9c: the Lightmap debug view (the mode field above only has 4 bits)
 
 float3 heatColor(float t) { // blue (0) - cyan - green - yellow - red (1)
     const float x = saturate(t);
@@ -437,6 +451,15 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     }
     if (mode == DEBUG_OVERDRAW) {
         return float4(1.0, 0.55, 0.15, 0.25); // blended without depth writes: every fragment adds, so the brightness counts the layers
+    }
+    // Task 11.9c: the baked value of this draw (V = E / pi), read bilinearly at mip 0; a draw that has none stays dark
+    const bool hasLightmap = draw->lightmap >= 0 && (draw->flags & 2u) == 0;
+    float3 lightmapValue = float3(0.0, 0.0, 0.0);
+    if (hasLightmap) {
+        lightmapValue = textures[NonUniformResourceIndex(uint(draw->lightmap))].SampleLevel(colorSampler, input.lightmapUv, 0).rgb;
+    }
+    if ((pc.viewFlags & VIEW_FLAG_LIGHTMAP_DEBUG) != 0) {
+        return float4(hasLightmap ? lightmapValue : float3(0.1, 0.1, 0.1), 1.0);
     }
 
     // the shading normal: the interpolated normal, bent by the normal map in the tangent frame (glTF: +Y of the map points up, OpenGL style)
@@ -559,7 +582,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
         return float4((environment * (1.0 - probeWeight) + probes) * lerp(0.25, 1.0, probeWeight), 1.0);
     }
     if (mode == DEBUG_IBL_ONLY) {
-        return float4(ambientLight(scene, input.worldPosition, n, v, base.rgb, metallic, roughness, occlusion, gtao, ssr), 1.0);
+        return float4(ambientLight(scene, input.worldPosition, n, v, base.rgb, metallic, roughness, occlusion, gtao, ssr, lightmapValue, hasLightmap), 1.0);
     }
     const float3 albedo = mode == DEBUG_LIGHTING_ONLY ? float3(1.0, 1.0, 1.0) : base.rgb;
     uint litLights = 0;
@@ -609,7 +632,7 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_LIGHT_COUNT) {
         return float4(litLights == 0 ? float3(0.05, 0.05, 0.05) : heatColor(float(litLights) / 8.0), 1.0);
     }
-    color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao, ssr);
+    color += ambientLight(scene, input.worldPosition, n, v, albedo, metallic, roughness, mode == DEBUG_LIGHTING_ONLY ? 1.0 : occlusion, gtao, ssr, lightmapValue, hasLightmap);
     color += mode == DEBUG_LIGHTING_ONLY ? float3(0.0, 0.0, 0.0) : emissive;
     const float alpha = (material->info.x & 2u) != 0 ? base.a : 1.0;
     return float4(color * scene->cameraExposure.w, alpha);

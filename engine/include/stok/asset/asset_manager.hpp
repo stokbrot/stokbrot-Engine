@@ -178,6 +178,9 @@ class STOK_API AssetManager {
     // Handles' `gpu()` results (and the draws of a model) are valid until the next update().
     void reload(Guid guid);
     void setUploadBudget(int64_t bytes);
+    // Task 11.9c: models loaded from now on also upload their lightmap UVs (8 bytes per vertex, needed by baked lightmaps; default off, so a scene
+    // without lightmaps pays nothing). Call before the scene's models are asked for.
+    void setLightmapUvs(bool enabled);
 
     AssetManagerStats stats() const;
     // Sets the counters asset.<type>.<state>, asset.<type>.gpu_bytes, asset.<type>.loaded/failed/unloaded and asset.cache_hits.

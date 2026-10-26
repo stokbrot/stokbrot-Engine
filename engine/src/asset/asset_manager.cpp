@@ -113,6 +113,7 @@ struct AssetCore {
     MeshHandle cube;
     std::vector<MeshDraw> fallbackDraws;
     AssetManagerStats stats;
+    bool lightmapUvs = false; // Task 11.9c: upload the models' lightmap UVs (AssetManager::setLightmapUvs)
 
     // Async loading (Task 3.6b); group == null: everything is finished inside acquire().
     std::unique_ptr<JobGroup> group;
@@ -289,7 +290,7 @@ void AssetCore::finalizeReload(AssetEntry &entry) {
     case AssetType::Model:
         if (entry.decodedModel) {
             UploadedModel fresh;
-            if (uploadModel(*renderer, *entry.decodedModel, "asset.model." + entry.guid.toString(), &fresh, &error)) {
+            if (uploadModel(*renderer, *entry.decodedModel, "asset.model." + entry.guid.toString(), &fresh, &error, lightmapUvs)) {
                 destroyModel(*renderer, entry.model); // the mesh and the debug materials of the old version
                 entry.model = std::move(fresh);
                 entry.gpuBytes = static_cast<int64_t>(entry.decodedModel->vertices.size() * sizeof(ModelVertex) +
@@ -380,7 +381,7 @@ void AssetCore::finalize(AssetEntry &entry) {
         break;
     case AssetType::Model:
         if (entry.decodedModel) {
-            if (uploadModel(*renderer, *entry.decodedModel, "asset.model." + entry.guid.toString(), &entry.model, &error)) {
+            if (uploadModel(*renderer, *entry.decodedModel, "asset.model." + entry.guid.toString(), &entry.model, &error, lightmapUvs)) {
                 entry.gpuBytes = static_cast<int64_t>(entry.decodedModel->vertices.size() * sizeof(ModelVertex) +
                                                       entry.decodedModel->indices.size() * sizeof(uint32_t));
                 for (const uint32_t slot : entry.model.drawMaterialSlots) {
@@ -756,6 +757,10 @@ void AssetManager::reload(Guid guid) {
             core_->reloadTree(entry, visited);
         }
     }
+}
+
+void AssetManager::setLightmapUvs(bool enabled) {
+    core_->lightmapUvs = enabled;
 }
 
 void AssetManager::setUploadBudget(int64_t bytes) {

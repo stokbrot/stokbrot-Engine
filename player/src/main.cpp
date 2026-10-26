@@ -38,6 +38,7 @@
 #include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/save_game.hpp"
 #include "stok/runtime/scene_runtime.hpp"
+#include "stok/runtime/scene_lightmaps.hpp"
 #include "stok/runtime/ui_runtime.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/reflection.hpp"
@@ -236,6 +237,7 @@ int main(int argc, char **argv) {
     std::optional<stok::AssetManager> assets;   // after the renderer, so it goes first (Task 3.6a)
     stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
     std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
+    std::optional<stok::SceneLightmaps> sceneLightmaps; // Task 11.9c: the atlases of the scene's baked lightmaps (only with a sidecar)
     std::optional<stok::AnimationRuntime> animation; // Task 9.4: Animator components -> skin matrices; after the scene runtime, so it goes first
     stok::EventBus::Subscription animEventForward;           // AnimationEventFired -> the module's events
     std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
@@ -943,6 +945,7 @@ int main(int argc, char **argv) {
         renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
         renderView.gtao = std::get<bool>(cvars.info("render.gtao")->value);
         renderView.reflectionProbes = std::get<bool>(cvars.info("render.reflection_probes")->value); // Task 11.8a
+        renderView.lightmaps = std::get<bool>(cvars.info("render.lightmaps")->value); // Task 11.9c
         renderView.ssr = std::get<bool>(cvars.info("render.ssr")->value); // Task 11.8b
         renderView.ssrMaxSteps = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.ssr.max_steps")->value), 4, 256));
         renderView.ssrThickness = static_cast<float>(std::get<double>(cvars.info("render.ssr.thickness")->value));
@@ -1101,6 +1104,20 @@ int main(int argc, char **argv) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             stok::updateTransforms(world);
+            // Task 11.9c: the scene's baked lightmaps (only with render.lightmaps on and a sidecar next to the scene; otherwise nothing is created)
+            if (renderer && std::get<bool>(cvars.info("render.lightmaps")->value)) {
+                const fs::path sidecar = stok::SceneLightmaps::sidecarPath(*scenePath);
+                std::error_code sidecarError;
+                if (fs::exists(sidecar, sidecarError)) {
+                    assets->setLightmapUvs(true); // before the models are asked for
+                    sceneLightmaps.emplace(*assets);
+                    std::string lightmapError;
+                    if (!sceneLightmaps->load(sidecar, &lightmapError)) {
+                        sceneLightmaps.reset();
+                        assets->setLightmapUvs(false);
+                    }
+                }
+            }
             sceneRuntime->resolveModels();
             assets->finishLoading(); // the screenshot runs want the whole scene; a game would keep drawing fallbacks meanwhile
             for (auto [entity, camera, wt] : world.registry().view<stok::CameraComponent, stok::WorldTransform>().each()) {
@@ -1389,6 +1406,9 @@ int main(int argc, char **argv) {
                 }
                 if (renderer && sceneRuntime) {
                     renderView.list = sceneRuntime->renderList();
+                    if (sceneLightmaps) {
+                        renderView.lightmapTextures = sceneLightmaps->textures();
+                    }
                     renderView.probeBakeAllowed = !(assets && assets->busy()); // Task 11.8a: bake once the scene's assets are in
                     if (renderView.list.lights.empty()) { // no light entities yet (Task 5.3): the player's default sun
                         renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);

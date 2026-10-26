@@ -25,6 +25,7 @@ constexpr std::array QUALITY_TABLE = {
     QualityPresetRow{"render.taa", {"false", "true", "true", "true"}}, // Task 11.2: +0.28 ms on `level` at 1080p (with the motion vectors)
     QualityPresetRow{"render.gtao", {"false", "true", "true", "true"}}, // Task 11.7 (decision 098)
     QualityPresetRow{"render.reflection_probes", {"false", "true", "true", "true"}}, // Task 11.8a (decision 100)
+    QualityPresetRow{"render.lightmaps", {"true", "true", "true", "true"}}, // Task 11.9c (decision 105): one texture fetch per lit fragment of a baked draw, nothing without a bake
     QualityPresetRow{"render.ssr", {"false", "false", "false", "false"}}, // Task 11.8b (decision 102): off in every preset, measured +1.7 ms (level) to +3.9 ms (ssr scene) at 1080p
     QualityPresetRow{"render.decals", {"true", "true", "true", "true"}}, // Task 11.5 (decision 096)
     QualityPresetRow{"render.particles", {"true", "true", "true", "true"}}, // Task 11.6 (decision 097)

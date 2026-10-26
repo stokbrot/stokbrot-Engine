@@ -39,7 +39,9 @@ STOK_API void modelDebugColor(uint32_t materialSlot, float out[4]);
 STOK_API void applyModelMaterials(Renderer &renderer, Vfs &vfs, Guid modelGuid, UploadedModel *model, int *loadedMaterials,
                                   int *missingMaterials);
 
-STOK_API bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error);
+// `lightmapUvs` (Task 11.9c): also uploads the model's lightmap UVs (8 bytes per vertex) when it has them; off, they stay on the CPU side.
+STOK_API bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error,
+                          bool lightmapUvs = false);
 STOK_API void destroyModel(Renderer &renderer, UploadedModel &model);
 
 } // namespace stok

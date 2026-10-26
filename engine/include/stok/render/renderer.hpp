@@ -71,9 +71,16 @@ struct MeshSkinVertex {
 };
 static_assert(sizeof(MeshSkinVertex) == 24, "shaders/skin.slang reads the skin stream as 6 words per vertex");
 inline constexpr uint32_t MAX_SKIN_JOINTS = 256;
+// Task 11.9c (decision 105): the second UV set of a static mesh (the cooked model's uv1, 0..1 inside the model's lightmap rectangle).
+struct MeshLightmapUv {
+    float uv[2];
+};
+static_assert(sizeof(MeshLightmapUv) == 8, "the vertex stage reads the lightmap UVs as float2");
 struct MeshData {
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
+    // Task 11.9c: empty, or one per vertex. A separate GPU buffer (8 bytes per vertex), made only when given, so a mesh without it costs nothing.
+    std::vector<MeshLightmapUv> lightmapUvs;
     std::vector<MeshSkinVertex> skin; // empty (a static mesh) or one per vertex (a mesh that can be drawn with a palette)
 };
 struct MeshTag;
@@ -170,7 +177,7 @@ struct MeshDraw {
     uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
     // Task 11.9a: the lightmap of this instance (an index chosen by the baker, -1 = none) and where the model's lightmap UVs (uv1 of the cooked
     // model, 0..1) sit inside it: uv = uv1 * scale + offset, as (scaleX, scaleY, offsetX, offsetY). Carried to the GPU instance record; the lit
-    // shader ignores both until Task 11.9c.
+    // shader reads both when RenderView::lightmaps is on (and the mesh has lightmap UVs, MeshData::lightmapUvs).
     int32_t lightmap = -1;
     float lightmapScaleOffset[4] = {1, 1, 0, 0};
     uint32_t pickId = 0;                // Task 6.5: what DebugView::EntityId draws this mesh as (24 bits; 0 = nothing, the colour of the background)
@@ -221,11 +228,12 @@ struct QuadDraw {
 // the pixels outside every probe at a quarter of the brightness (it turns the probes on, and bakes them, even with render.reflection_probes off).
 // Ssr (Task 11.8b) shows what the screen-space reflections do for each pixel: dark grey = not traced (rough surface, no history yet), dark red = the ray
 // missed or left the screen (the probes and the environment show), else the light the ray found weighted by its confidence (it runs the SSR passes even with render.ssr off).
+// Lightmap (Task 11.9c) shows the raw baked value V (E / pi) of every draw that has a lightmap, dark grey for the others (it turns the lightmaps on even with render.lightmaps off).
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Ssr, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, RenderScale, Clusters, Decals, Particles, Gtao, Reflections, Ssr, Lightmap, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection, render_scale, clusters, decals, particles, gtao, reflections, ssr, lightmap
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -501,6 +509,13 @@ struct RenderView {
     uint32_t ssrMaxSteps = 48;
     float ssrThickness = 0.5f; // metres a ray may pass behind a surface and still hit it
     float ssrIntensity = 1.0f; // scales the traced light
+    // Task 11.9c (render.lightmaps, decision 105): the lit shader takes the indirect diffuse light of the draws with MeshDraw::lightmap >= 0 from the baked
+    // atlas lightmapTextures[lightmap] (V = E / pi, multiplied by the albedo) instead of the image-based or constant ambient diffuse; the specular term
+    // stays. The draw's mesh needs lightmap UVs (MeshData::lightmapUvs), the atlas has to be a texture of this renderer; a draw whose atlas is missing (null
+    // handle, still loading) or whose mesh has no UVs keeps the ambient light. Off, or no draw has a lightmap: nothing is read and the picture is exactly the
+    // one without it. The debug view Lightmap turns it on.
+    bool lightmaps = false;
+    std::span<const TextureHandle> lightmapTextures; // by lightmap index; only read in the frame
     // False holds the baking back (the scene is still loading); the probes already baked keep working.
     bool probeBakeAllowed = true;
     uint32_t particleCapacity = 16384;

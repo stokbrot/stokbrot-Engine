@@ -67,7 +67,7 @@ void modelDebugColor(uint32_t materialSlot, float out[4]) {
     out[3] = 1.0f;
 }
 
-bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error) {
+bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &name, UploadedModel *out, std::string *error, bool lightmapUvs) {
     STOK_PROFILE_ZONE("asset uploadModel");
     MeshData data;
     data.vertices.resize(model.vertices.size());
@@ -76,6 +76,10 @@ bool uploadModel(Renderer &renderer, const ModelData &model, const std::string &
     if (!model.skin.empty()) {
         data.skin.resize(model.skin.size());
         std::memcpy(data.skin.data(), model.skin.data(), model.skin.size() * sizeof(MeshSkinVertex));
+    }
+    if (lightmapUvs && model.hasLightmapUvs()) {
+        data.lightmapUvs.resize(model.lightmapUvs.size());
+        std::memcpy(data.lightmapUvs.data(), model.lightmapUvs.data(), model.lightmapUvs.size() * sizeof(MeshLightmapUv));
     }
     UploadedModel result;
     if (model.skinned()) {

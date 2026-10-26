@@ -41,6 +41,7 @@ struct VsOut {
     float4 worldTangent : TEXCOORD3; // xyz: tangent in world space, w: bitangent sign
     float3 worldPosition : TEXCOORD4;
     nointerpolation uint drawId : TEXCOORD5; // the instance record of this draw (fragment stages read it instead of pc.drawIndex)
+    float2 lightmapUv : TEXCOORD6;           // Task 11.9c: uv1 placed in the atlas (0 when the draw has no lightmap)
 };
 
 // The vertex stage's work for the vertex at `vertexIndex` of `vertices` (absolute, the draw's vertexOffset included); the mesh stage
@@ -62,6 +63,10 @@ VsOut transformVertex(uint drawIndex, float *vertices, uint vertexIndex) {
     output.worldTangent = float4(mul(draw->model, float4(v[8], v[9], v[10], 0.0)).xyz, v[11]);
     output.worldPosition = world.xyz;
     output.drawId = drawIndex;
+    output.lightmapUv = float2(0.0, 0.0);
+    if (draw->lightmap >= 0) {
+        output.lightmapUv = draw->lightmapUv[vertexIndex] * draw->lightmapScaleOffset.xy + draw->lightmapScaleOffset.zw;
+    }
     return output;
 }
 

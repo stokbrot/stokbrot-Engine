@@ -70,6 +70,8 @@ struct MeshEntry {
     GpuBufferHandle skin;      // Task 7.8c: the skin stream (null for a static mesh)
     uint64_t skinAddress = 0;
     uint32_t skinJoints = 0;   // the palette size a draw of this mesh needs (highest joint index + 1)
+    GpuBufferHandle uv1;       // Task 11.9c: the lightmap UVs, one float2 per vertex (null when the mesh was made without them)
+    uint64_t uv1Address = 0;
     std::string name;
 };
 
@@ -130,11 +132,14 @@ static uint32_t litDebugMode(DebugView view) {
     case DebugView::Gtao: return 13;
     case DebugView::Reflections: return 14;
     case DebugView::Ssr: return 15;
-    default: return 0;
+    default: return 0; // (Lightmap is bit 11 of the flags, litDebugFlags: the mode field only has 4 bits)
     }
 }
+// Bit 11 of viewFlags: the Lightmap debug view
+constexpr uint32_t MESH_VIEW_FLAG_LIGHTMAP_DEBUG = 1u << 11;
+static uint32_t litDebugFlags(DebugView view) { return (litDebugMode(view) << 4) | (view == DebugView::Lightmap ? MESH_VIEW_FLAG_LIGHTMAP_DEBUG : 0u); }
 
-// One instance in the draw buffer (208 bytes; 192 before Task 11.9a), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
+// One instance in the draw buffer (224 bytes; 192 before Task 11.9a, 208 before 11.9c), mirrored by DrawGpu in shaders/lib/mesh_common.slang. The matrices are column-major like GLM;
 // the normal matrix is the three columns of the model's inverse-transpose 3x3, each padded to a vec4. Task 10.2: the record holds nothing that
 // depends on the camera (the vertex shader multiplies the model with SceneGpu::viewProjection), so a static instance's record never changes.
 struct DrawGpu {
@@ -144,10 +149,12 @@ struct DrawGpu {
     uint32_t material; // index into the material buffer
     uint32_t flags;    // DRAW_GPU_FLAG_*
     uint32_t pickId;   // Task 6.5: DebugView::EntityId
-    int32_t lightmap;  // Task 11.9a: MeshDraw::lightmap (-1 = none); no shader reads it before Task 11.9c
+    int32_t lightmap;  // Task 11.9a/c: the bindless slot of the draw's lightmap atlas (-1 = none: no lightmap, the cvar is off, the mesh has no lightmap UVs or the atlas is not there)
     float lightmapScaleOffset[4]; // MeshDraw::lightmapScaleOffset
+    uint64_t lightmapUv; // GPU address of the mesh's uv1 stream (MeshEntry::uv1Address), 0 = none; read only when lightmap >= 0
+    uint64_t pad;        // keeps the size a multiple of 16 whatever the shader compiler's struct alignment
 };
-static_assert(sizeof(DrawGpu) == 208);
+static_assert(sizeof(DrawGpu) == 224);
 constexpr uint32_t DRAW_GPU_FLAG_AXIS_COLORS = 1u << 0;
 constexpr uint32_t DRAW_GPU_FLAG_VIEW_MODEL = 1u << 1; // the vertex shader uses SceneGpu::viewModelViewProjection
 
@@ -567,6 +574,8 @@ struct Renderer::Impl {
     bool probeRequestAll = false;
     bool probeBaking = false;             // inside a bake (its six frames are ordinary frames of this renderer)
     bool probeFailed = false;             // creating the probe resources failed once: not tried again
+    int64_t lightmapDrawsThisFrame = 0; // Task 11.9c: draws that read a lightmap, and the atlases they use
+    int64_t lightmapAtlasesThisFrame = 0;
     bool probesThisFrame = false;
     uint32_t probeCountThisFrame = 0;
     uint32_t probeSubmittedThisFrame = 0;
@@ -3430,7 +3439,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 if (impl_->gpuCullThisFrame) {
                     drawIndirectBuckets(false, viewport, scissor,
                                         (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) | (view.debugView == DebugView::Wireframe ? 4u : 0u) |
-                                            (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
+                                            (view.debugView == DebugView::EntityId ? 8u : 0u) | litDebugFlags(view.debugView) |
                                             (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u),
                                         0, impl_->occlusionThisFrame ? 2 : 1);
                 }
@@ -3457,7 +3466,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                     constants.drawIndex = draw.recordIndex;
                     ++drawIndex;
                     constants.viewFlags = (view.debugView == DebugView::Normals ? MESH_VIEW_FLAG_NORMALS : 0u) |
-                                          (view.debugView == DebugView::Wireframe ? 4u : 0u) | (view.debugView == DebugView::EntityId ? 8u : 0u) | (litDebugMode(view.debugView) << 4) |
+                                          (view.debugView == DebugView::Wireframe ? 4u : 0u) | (view.debugView == DebugView::EntityId ? 8u : 0u) | litDebugFlags(view.debugView) |
                                           (impl_->countingThisFrame ? MESH_VIEW_FLAG_COUNT_OVERDRAW : 0u);
                     vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
                     if (draw.indexBuffer != boundIndex) {
@@ -3939,6 +3948,10 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
             }
         }
     }
+    if (!data.lightmapUvs.empty() && data.lightmapUvs.size() != data.vertices.size()) {
+        fail(error, std::format("cannot create mesh '{}': {} lightmap UVs for {} vertices", name, data.lightmapUvs.size(), data.vertices.size()));
+        return {};
+    }
     GpuDevice &device = *impl_->device;
     const uint64_t vertexBytes = data.vertices.size() * sizeof(MeshVertex);
     const uint64_t indexBytes = data.indices.size() * sizeof(uint32_t);
@@ -3970,10 +3983,21 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
         entry.skin = device.createBuffer(skinDesc, &message);
         skinOk = !entry.skin.isNull() && device.uploadToBuffer(entry.skin, 0, data.skin.data(), skinDesc.size, &message);
     }
-    if (!geometryOk || !skinOk || !impl_->arena.upload(entry.geometry, 0, data.vertices.data(), vertexBytes, &message) ||
+    bool uvOk = true;
+    if (geometryOk && skinOk && !data.lightmapUvs.empty()) {
+        GpuBufferDesc uvDesc;
+        uvDesc.size = data.lightmapUvs.size() * sizeof(MeshLightmapUv);
+        uvDesc.usage = GpuBufferUsage::DeviceAddress | GpuBufferUsage::TransferDst;
+        uvDesc.tag = GpuMemoryTag::Geometry;
+        uvDesc.name = "mesh." + name + ".uv1";
+        entry.uv1 = device.createBuffer(uvDesc, &message);
+        uvOk = !entry.uv1.isNull() && device.uploadToBuffer(entry.uv1, 0, data.lightmapUvs.data(), uvDesc.size, &message);
+    }
+    if (!geometryOk || !skinOk || !uvOk || !impl_->arena.upload(entry.geometry, 0, data.vertices.data(), vertexBytes, &message) ||
         !impl_->arena.upload(entry.geometry, indexOffset, data.indices.data(), indexBytes, &message)) {
         impl_->arena.release(entry.geometry); // nothing has been drawn with it
         device.destroyBuffer(entry.skin);
+        device.destroyBuffer(entry.uv1);
         fail(error, std::format("cannot create mesh '{}': {}", name, message));
         return {};
     }
@@ -3991,8 +4015,12 @@ MeshHandle Renderer::createMesh(const MeshData &data, const std::string &name, s
     if (!entry.skin.isNull()) {
         entry.skinAddress = device.bufferAddress(entry.skin);
     }
-    STOK_LOG_INFO(Render, "mesh '{}': {} vertices, {} triangles, {} bytes{}", name, data.vertices.size(), data.indices.size() / 3,
-                  vertexBytes + indexBytes + data.skin.size() * sizeof(MeshSkinVertex), data.skin.empty() ? "" : ", skinned");
+    if (!entry.uv1.isNull()) {
+        entry.uv1Address = device.bufferAddress(entry.uv1);
+    }
+    STOK_LOG_INFO(Render, "mesh '{}': {} vertices, {} triangles, {} bytes{}{}", name, data.vertices.size(), data.indices.size() / 3,
+                  vertexBytes + indexBytes + data.skin.size() * sizeof(MeshSkinVertex) + data.lightmapUvs.size() * sizeof(MeshLightmapUv),
+                  data.skin.empty() ? "" : ", skinned", data.lightmapUvs.empty() ? "" : ", lightmap UVs");
     return impl_->meshes.create(std::move(entry));
 }
 
@@ -4005,6 +4033,7 @@ bool Renderer::destroyMesh(MeshHandle mesh) {
     impl_->meshlets.forget(entry->meshletId);
     impl_->arena.release(entry->geometry); // reusable once the frames in flight that may still draw it are finished
     impl_->device->retireBuffer(entry->skin); // (a null handle is harmless)
+    impl_->device->retireBuffer(entry->uv1);
     return impl_->meshes.destroy(mesh);
 }
 
@@ -4174,6 +4203,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     decalsThisFrame = false;
     decalSelected.clear();
     decalCountThisFrame = decalDroppedThisFrame = decalSubmittedThisFrame = 0;
+    lightmapDrawsThisFrame = lightmapAtlasesThisFrame = 0;
     probesThisFrame = false;
     probeCountThisFrame = probeSubmittedThisFrame = probeDroppedThisFrame = 0;
     particlesThisFrame = false;
@@ -4499,8 +4529,45 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             casterSources.push_back({&draw, materialIndex, entry.recordIndex});
         }
     }
+    // Task 11.9c (decision 105): where a draw reads its lightmap: the bindless slot of its atlas and the address of its mesh's uv1 stream; slot -1 =
+    // none (the cvar is off, the draw has no lightmap, its atlas is not a texture of this renderer or still loading, or its mesh has no lightmap UVs)
+    const bool lightmapsOn = (view.lightmaps || view.debugView == DebugView::Lightmap) && !view.lightmapTextures.empty();
+    struct LightmapSource {
+        int32_t slot = -1;
+        uint64_t uv = 0;
+    };
+    const auto lightmapOf = [&](const MeshDraw &draw) {
+        LightmapSource source;
+        if (!lightmapsOn || draw.lightmap < 0 || static_cast<size_t>(draw.lightmap) >= view.lightmapTextures.size()) {
+            return source;
+        }
+        const TextureEntry *atlas = textures.get(view.lightmapTextures[static_cast<size_t>(draw.lightmap)]);
+        const MeshEntry *mesh = meshes.get(draw.mesh);
+        if (atlas != nullptr && mesh != nullptr && mesh->uv1Address != 0) {
+            source.slot = static_cast<int32_t>(atlas->slot);
+            source.uv = mesh->uv1Address;
+        }
+        return source;
+    };
+    int64_t lightmapDraws = 0;
+    int64_t lightmapAtlases = 0;
+    if (lightmapsOn) {
+        std::vector<int32_t> slots;
+        for (const MeshDraw &draw : view.list.draws) {
+            const LightmapSource source = lightmapOf(draw);
+            if (source.slot >= 0) {
+                ++lightmapDraws;
+                if (std::find(slots.begin(), slots.end(), source.slot) == slots.end()) {
+                    slots.push_back(source.slot);
+                }
+            }
+        }
+        lightmapAtlases = static_cast<int64_t>(slots.size());
+    }
+    lightmapDrawsThisFrame = lightmapDraws;
+    lightmapAtlasesThisFrame = lightmapAtlases;
     // Task 10.2: the record of one instance; nothing in it depends on the camera
-    const auto makeRecord = [](const MeshDraw &draw, uint32_t material, bool viewModel) {
+    const auto makeRecord = [&](const MeshDraw &draw, uint32_t material, bool viewModel) {
         DrawGpu record{};
         std::memcpy(record.model, draw.model, sizeof(record.model));
         std::memcpy(record.previousModel, previousModelOf(draw), sizeof(record.previousModel));
@@ -4511,7 +4578,9 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         record.material = material;
         record.flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
         record.pickId = draw.pickId;
-        record.lightmap = draw.lightmap;
+        const LightmapSource lightmap = lightmapOf(draw);
+        record.lightmap = lightmap.slot;
+        record.lightmapUv = lightmap.uv;
         std::memcpy(record.lightmapScaleOffset, draw.lightmapScaleOffset, sizeof(record.lightmapScaleOffset));
         return record;
     };
@@ -4555,8 +4624,9 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             const bool viewModel = isViewModel(draw) && (draw.flags & DRAW_SHADOW_ONLY) == 0;
             const uint32_t flags = (draw.axisColors ? DRAW_GPU_FLAG_AXIS_COLORS : 0u) | (viewModel ? DRAW_GPU_FLAG_VIEW_MODEL : 0u);
             DrawGpu &mirror = frame.instanceMirror[i];
+            const LightmapSource lightmap = lightmapOf(draw);
             if (frame.instanceValid[i] != 0 && mirror.material == materialIndex && mirror.flags == flags && mirror.pickId == draw.pickId &&
-                mirror.lightmap == draw.lightmap && std::memcmp(mirror.lightmapScaleOffset, draw.lightmapScaleOffset, sizeof(mirror.lightmapScaleOffset)) == 0 &&
+                mirror.lightmap == lightmap.slot && mirror.lightmapUv == lightmap.uv && std::memcmp(mirror.lightmapScaleOffset, draw.lightmapScaleOffset, sizeof(mirror.lightmapScaleOffset)) == 0 &&
                 std::memcmp(mirror.model, draw.model, sizeof(mirror.model)) == 0 &&
                 std::memcmp(mirror.previousModel, previousModelOf(draw), sizeof(mirror.previousModel)) == 0) {
                 endRun(i);
@@ -4874,6 +4944,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         for (size_t i = 0; i < casterSources.size(); ++i) {
             const MeshDraw &draw = *casterSources[i].draw;
             DrawGpu record{};
+            record.lightmap = -1; // (shadow passes never read it)
             std::memcpy(record.model, draw.model, sizeof(record.model));
             record.material = casterSources[i].material;
             shadowCasters[i].recordIndex = shadowDrawBase + static_cast<uint32_t>(i);
@@ -5686,6 +5757,10 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.clusters.maxPerCluster", static_cast<int64_t>(impl_->clusters.lastCounters().maxPerCluster));
     stats.setCounter("render.clusters.bytes", static_cast<int64_t>(impl_->clusters.bytes()));
     // Task 11.5: decals (decision 096). overflow/maxPerCluster/entries are the GPU's, two frames late.
+    // Task 11.9c: lightmaps (decision 105)
+    stats.setCounter("render.lightmaps.active", impl_->lightmapDrawsThisFrame > 0 ? 1 : 0);
+    stats.setCounter("render.lightmaps.atlases", impl_->lightmapAtlasesThisFrame);
+    stats.setCounter("render.lightmaps.draws", impl_->lightmapDrawsThisFrame);
     // Task 11.8a: reflection probes (decision 100). bakes/bakeMs are the work done at the start of a frame, outside the frame's own cost.
     stats.setCounter("render.reflection_probes.active", impl_->probesThisFrame ? 1 : 0);
     stats.setCounter("render.reflection_probes.inUse", static_cast<int64_t>(impl_->probeCountThisFrame));
@@ -5766,7 +5841,7 @@ void Renderer::reportStats(FrameStats &stats) const {
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
                                         "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
-                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections", "ssr"};
+                                        "velocity", "taa_rejection", "render_scale", "clusters", "decals", "particles", "gtao", "reflections", "ssr", "lightmap"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -6023,6 +6098,7 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
     registry.add<bool>("render.reflection_probes", true,
                        "Box reflection probes: baked from the scene at load and reflected parallax-corrected by the lit shader (Task 11.8a, decision 100)");
+    registry.add<bool>("render.lightmaps", true, "Baked lightmaps: the lit shader takes the indirect diffuse light of static draws that have a lightmap from it instead of the environment (Task 11.9c, decision 105)");
     registry.add<bool>("render.ssr", false, "Screen-space reflections: the lit shader ray marches a depth pyramid and reflects the previous frame's colour, the probes and the environment fill in where the ray misses; needs the depth pre-pass and environment lighting (Task 11.8b, decision 102)");
     registry.add<int64_t>("render.ssr.max_steps", 48, "SSR: most steps of one ray through the depth pyramid, 4..256", CVAR_NONE, [](const CVarValue &value) -> std::string {
         const int64_t v = std::get<int64_t>(value);

@@ -10,8 +10,10 @@ struct DrawGpu {
     uint material;             // index into the material buffer
     uint flags;                // bit 0: axis colours (test aid), bit 1: view-model (uses SceneGpu.viewModelViewProj)
     uint pickId;               // Task 6.5: DebugView::EntityId
-    int lightmap;              // Task 11.9a: lightmap index of the instance (-1 = none); not read by any shader yet (11.9c)
+    int lightmap;              // Task 11.9c: bindless slot of the instance's lightmap atlas (-1 = none)
     float4 lightmapScaleOffset; // xy: scale, zw: offset of the model's lightmap UVs inside that lightmap
+    float2 *lightmapUv;        // the mesh's uv1 stream (one float2 per vertex), read only when lightmap >= 0
+    uint64_t pad;              // keeps the record 224 bytes (a multiple of 16)
 };
 
 struct MaterialGpu {
