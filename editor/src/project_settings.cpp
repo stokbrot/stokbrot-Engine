@@ -4,6 +4,8 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
+#include "scene_files.hpp"
+
 #include <imgui.h>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
@@ -29,11 +31,15 @@ void ProjectSettings::draw(Project *project) {
         ImGui::TextDisabled("engine %s   %s", project->engineVersion().c_str(), project->projectFile().string().c_str());
         ImGui::Separator();
 
-        char scene[260];
-        std::snprintf(scene, sizeof(scene), "%s", startScene_.c_str());
+        // Task 13.2: a list of the project's .scene files, not a text field
         ImGui::SetNextItemWidth(-120.0f);
-        if (ImGui::InputText("Start scene", scene, sizeof(scene))) {
-            startScene_ = scene;
+        if (ImGui::BeginCombo("Start scene", startScene_.c_str())) {
+            for (const std::string &file : SceneFiles::listScenes(project->rootDirectory())) {
+                if (ImGui::Selectable(file.c_str(), file == startScene_)) {
+                    startScene_ = file;
+                }
+            }
+            ImGui::EndCombo();
         }
         ImGui::Spacing();
         ImGui::TextUnformatted("Settings");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "asset_browser.hpp"
+#include "game_overlay.hpp"
 #include "scene_editing.hpp"
 #include "scene_panels.hpp"
 #include "viewport_tools.hpp"
@@ -8,12 +9,20 @@
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/frame_clock.hpp"
 #include "stok/game/game_module.hpp"
+#include "stok/game/gameplay.hpp"
+#include "stok/platform/input_actions.hpp"
 #include "stok/render/camera.hpp"
+#include "stok/runtime/audio_runtime.hpp"
+#include "stok/runtime/gameplay_glue.hpp"
+#include "stok/runtime/nav_runtime.hpp"
+#include "stok/runtime/physics_runtime.hpp"
+#include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/scene_runtime.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/world.hpp"
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -21,6 +30,7 @@ namespace stok {
 class FrameStats;
 class Renderer;
 class Vfs;
+class InputState;
 } // namespace stok
 
 namespace stok::editor {
@@ -44,9 +54,22 @@ class EditorScene {
 
     // Loads a .scene file into the (empty) world and the models it names; false and a message if the file cannot be read (the world stays empty).
     bool load(const std::filesystem::path &sceneFile, std::string *error);
+    // Task 13.2: File > New Scene: an empty world, no history, not dirty. Refused (false) while Play runs.
+    bool newScene(std::string *error);
+    // Task 13.2: File > Open Scene: replaces the world by the file; on a file that cannot be read the old scene stays. Refused while Play runs.
+    bool openScene(const std::filesystem::path &sceneFile, std::string *error);
 
     // Uploads what the asset manager finished loading, refreshes the transforms and extracts the render list. `aspect` is the viewport's.
-    void update(double deltaSeconds, float aspect);
+    // While Playing, `input` (null = no input) drives the game's actions: the player, the facade's actionPressed, the camera rig (decision 108).
+    void update(double deltaSeconds, float aspect, InputState *input = nullptr);
+    // Task 13.1: false in headless runs: Play then renders its audio offline instead of opening the sound device.
+    void setAudioDevice(bool open) { audioDevice_ = open; }
+    // While Play runs: where the game's active camera looks from (the rig or the scene's camera); empty when stopped or without a camera.
+    const std::optional<Camera> &playCamera() const { return playCamera_; }
+    // The game's UI (prompt, popups) as the Viewport draws it (decision 108)
+    GameOverlay &overlay() { return overlay_; }
+    // The facade, for tests and the stats
+    game::Gameplay &gameplay() { return gameplay_; }
 
     const RenderList &renderList() const { return runtime_.renderList(); }
     // Where the first active camera entity of the scene looks from, if the scene has one (valid after load).
@@ -101,9 +124,26 @@ class EditorScene {
     double playSeconds_ = 0.0;
     int64_t savedRevision_ = 0; // editing_.revision() at the last load or save
     int64_t saves_ = 0;
+    int64_t newScenes_ = 0;
+    int64_t opens_ = 0;
     int64_t playStarts_ = 0;
     int64_t playStops_ = 0;
     int64_t playTicks_ = 0;
+    // Task 13.1: what Play adds (decision 108). Declared last: destroyed first, before the world they hold pointers into.
+    void ensureGameServices();
+    Vfs &vfs_;
+    bool audioDevice_ = false;
+    std::optional<ActionMap> actionMap_;
+    std::optional<ActionState> actionState_;
+    PhysicsRuntime physics_;
+    NavRuntime nav_;
+    PlayerRuntime player_;
+    game::Gameplay gameplay_;
+    EventBus::Subscription triggers_;
+    std::unique_ptr<AudioRuntime> audio_;
+    bool gameServices_ = false;
+    GameOverlay overlay_;
+    std::optional<Camera> playCamera_;
     int64_t stopIdentical_ = -1; // after the last Stop: 1 if the scene text equals the one from Play, 0 if not, -1 before any Stop
 };
 

@@ -1,9 +1,11 @@
 #pragma once
 
+#include "primitives.hpp"
 #include "scene_editing.hpp"
 
 #include <glm/glm.hpp>
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 
@@ -22,13 +24,23 @@ class ScenePanels {
     // The Edit menu (Undo, Redo) and the Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z shortcuts (Task 6.4); runs inside the main menu bar.
     void drawEditMenu();
 
+    // Task 13.4: Entity > Cube / Plane (and the "+ Entity" list); the handler writes the shape's files, creates and selects the entity.
+    void setPrimitiveHandler(std::function<void(PrimitiveKind)> handler) { addPrimitive_ = std::move(handler); }
+    // Task 13.5: F2 / double click in the Hierarchy renames; Ctrl+D duplicates; Delete deletes (all undoable).
+    void beginRename(Entity entity);
+
     int64_t inspectorWidgets() const { return widgets_; } // widgets drawn so far (editor.inspector.widgets)
 
   private:
     // One field of one component; true if the user changed it (and the edit was made, or `lastError_` says why not).
+    void drawAddEntityItems();
     void drawField(Entity entity, const ComponentInfo &component, const FieldInfo &field);
 
     SceneEditing &editing_;
+    std::function<void(PrimitiveKind)> addPrimitive_;
+    Entity renaming_ = entt::null;
+    bool renameFocus_ = false;
+    char renameText_[128] = "";
     std::string lastError_;
     std::unordered_map<uint32_t, std::string> textEdits_; // by widget id: text being typed that is not a value yet (GUIDs)
     std::unordered_map<uint32_t, glm::vec3> eulerEdits_;  // by widget id: the Euler angles (degrees) of a rotation while it is dragged

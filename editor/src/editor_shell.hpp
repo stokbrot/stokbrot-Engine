@@ -67,6 +67,10 @@ class EditorShell {
     // Task 6.4: a menu the open project adds to the menu bar after File (it draws its own BeginMenu); empty = none.
     void setEditMenu(std::function<void()> draw) { editMenu_ = std::move(draw); }
     // Task 12.1: File > Save Scene (Ctrl+S) calls this; empty = the item is disabled.
+    // Task 13.2: extra items at the top of the File menu (New Scene, Open Scene, Save As, Play in Player); empty = none.
+    void setFileMenu(std::function<void()> draw) { fileMenu_ = std::move(draw); }
+    // The close request was answered with Cancel (the unsaved-changes window): the editor goes on.
+    void cancelClose() { closeRequested_ = false; }
     void setSaveHandler(std::function<void()> save) { saveHandler_ = std::move(save); }
     // Task 12.1: a message for the status bar (the background cook: "Cooking...", "Cooked crate.gltf", an error); returns {text, isError}. Empty = none.
     void setStatusProvider(std::function<std::pair<std::string, bool>()> provider) { statusProvider_ = std::move(provider); }
@@ -105,6 +109,7 @@ class EditorShell {
     bool closeRequested_ = false;
     bool closeProjectRequested_ = false;
     std::function<void()> editMenu_;
+    std::function<void()> fileMenu_;
     std::function<void()> saveHandler_;
     std::function<void()> overlay_;
     bool projectSettingsRequested_ = false;

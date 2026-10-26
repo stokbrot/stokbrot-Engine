@@ -128,6 +128,9 @@ void EditorShell::drawMenuBar() {
         saveHandler_();
     }
     if (ImGui::BeginMenu("File")) {
+        if (fileMenu_) {
+            fileMenu_(); // New Scene, Open Scene, Save As (Task 13.2)
+        }
         if (ImGui::MenuItem("Save Scene", "Ctrl+S", false, static_cast<bool>(saveHandler_))) {
             saveHandler_();
         }

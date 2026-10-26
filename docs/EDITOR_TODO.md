@@ -19,11 +19,11 @@ Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week
 
 | # | Item | Size | Notes |
 |---|---|---|---|
-| 1 | Close/quit with unsaved changes asks (Save / Discard / Cancel) | S | Only a log warning now. `EditorScene::dirty()` is ready. |
-| 2 | Duplicate entity (Ctrl+D) and copy/paste | S-M | Needs a "serialise subtree to text, load under new GUIDs" helper; the scene text round trip exists (`saveSceneToString`). |
-| 3 | Rename an entity in the Hierarchy (F2 / double click) | S | Today only through `Name.value` in the Inspector. |
+| 1 | DONE (round 2): close/quit/new/open ask Save / Discard / Cancel | S | `SceneFiles` (editor/src/scene_files.cpp). |
+| 2 | Duplicate (Ctrl+D) DONE; copy/paste still open | S-M | Duplicate = prefab round trip in one undo step. |
+| 3 | DONE (round 2): rename with F2 / double click | S | |
 | 4 | Add Model to Scene places the entity at the origin | S | Place it in front of the editor camera or at the picked ground point. |
-| 5 | New Scene / Open Scene / Save Scene As | M | Only the project's `startScene` can be edited and saved. Needed for every project with more than one level. |
+| 5 | DONE (round 2): New Scene / Open Scene (picker) / Save Scene As, start scene dropdown | M | |
 | 6 | Snapping for Move / Rotate / Scale (hold Ctrl, or a toolbar toggle with a step cvar) | S | `Gizmo` is pure maths, so a step is a few lines plus a unit test. |
 | 7 | Multi-selection (Ctrl+click, box select) | M | `SceneEditing` has one `selected_`; gizmo, inspector and undo assume one entity. |
 
@@ -38,7 +38,7 @@ Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week
 | 12 | Array / list fields in the inspector, and `Vec2/Vec4/quat` Euler edge cases | M | Check what game components need before building. |
 | 13 | Edit data files (`project://data`) and game module reload inside the editor | M | The module is loaded once at project open (a library is never unloaded); data files hot reload only in the player. |
 | 14 | Camera bookmarks, "frame all" (Shift+F), top/front/side views | S | Only F on a selection exists. |
-| 15 | Play: start with the scene's camera/game input, show game view not editor camera | M | Play runs the simulation but you still look through the editor camera. |
+| 15 | Play: game input, facade, physics, audio DONE (round 2, ImGui overlay instead of RmlUi); RmlUi UI in Play still open | M | `runtime/gameplay_glue.hpp` is shared with the player; Play in Player button runs the real player. |
 | 16 | Undo for Project Settings and CVar edits | S | Both bypass the history by design; at least mark them in the UI. |
 | 17 | Reveal in Explorer, Reimport, Delete asset from the Assets panel | S-M | The Assets panel is read only. Importing is "copy the file into assets/". |
 | 18 | Native file dialogs (open project, add asset) | M | SDL3 has `SDL_ShowOpenFileDialog`; the browser takes a typed path now. |

@@ -49,6 +49,10 @@ class SceneEditing {
 
     // A new entity with a Name, an IdComponent and a Transform, below `parent` (entt::null: a root). Not selected.
     Entity createEntity(std::string name, Entity parent = entt::null);
+    // Task 13.4: createEntity plus a MeshRenderer showing `model`, as ONE undo step.
+    Entity createPrimitive(std::string name, const Guid &model, Entity parent = entt::null);
+    // Task 13.5: a copy of the entity and its subtree (new Ids, name + " (copy)", same parent) as one undo step; entt::null when refused.
+    Entity duplicate(Entity entity);
     // Makes `child` a child of `parent` (entt::null: a root), keeping its local transform; refused for a cycle or a dead entity.
     bool reparent(Entity child, Entity parent, std::string *error);
     // The entity and its children; false for a dead entity.
@@ -78,6 +82,8 @@ class SceneEditing {
     void endGesture();
     // Forgets the history (a new scene was loaded).
     void clearHistory();
+    // Task 13.2: destroys every entity, deselects and forgets the history (File > New Scene, before another file is loaded). Not undoable.
+    void clearAll();
     size_t historySize() const { return history_.size(); }
     // Counts every recorded change, undo and redo (never goes down, not even by undo): "the scene may differ from the file" is revision() != the value at the last save.
     int64_t revision() const { return revision_; }

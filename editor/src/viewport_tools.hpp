@@ -7,6 +7,8 @@
 
 #include <functional>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace stok {
 class FrameStats;
@@ -48,6 +50,16 @@ class ViewportTools {
     };
     void setPlayControls(PlayControls controls) { play_ = std::move(controls); }
 
+    // Task 13.1 / 13.2: the scene list in the toolbar and the "Play in Player" button. Without `sceneName` the scene list is not drawn.
+    struct SceneControls {
+        std::function<std::string()> sceneName;               // "Untitled" or the project-relative file, with a * when changed
+        std::function<std::vector<std::string>()> listScenes; // every .scene file of the project
+        std::function<void(const std::string &)> openScene;   // asks about unsaved changes, then opens
+        std::function<bool()> playerRunning;
+        std::function<void()> playInPlayer;
+    };
+    void setSceneControls(SceneControls controls) { scenes_ = std::move(controls); }
+
     Gizmo &gizmo() { return gizmo_; }
     // True while a handle is dragged or the pointer is over one (the editor camera and the click-to-select leave the pointer alone).
     bool busy() const { return gizmo_.dragging(); }
@@ -61,6 +73,7 @@ class ViewportTools {
 
     SceneEditing &editing_;
     PlayControls play_;
+    SceneControls scenes_;
     Gizmo gizmo_;
     GizmoView view_;
     bool viewSet_ = false;

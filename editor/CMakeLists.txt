@@ -3,6 +3,10 @@ add_executable(stok_editor
     src/command_line.cpp
     src/editor_camera.cpp
     src/editor_scene.cpp
+    src/game_overlay.cpp
+    src/player_process.cpp
+    src/primitives.cpp
+    src/scene_files.cpp
     src/scene_editing.cpp
     src/gizmo.cpp
     src/asset_browser.cpp

@@ -73,6 +73,41 @@ Entity SceneEditing::createEntity(std::string name, Entity parent) {
     return entity;
 }
 
+Entity SceneEditing::createPrimitive(std::string name, const Guid &model, Entity parent) {
+    Entity entity = entt::null;
+    recorded([&] {
+        entity = createEntityNow(std::move(name), parent);
+        world_.registry().emplace<MeshRenderer>(entity, MeshRenderer{model});
+        return true;
+    });
+    STOK_LOG_INFO(Editor, "created primitive {}", label(entity));
+    return entity;
+}
+
+Entity SceneEditing::duplicate(Entity entity) {
+    if (!world_.valid(entity)) {
+        return entt::null;
+    }
+    Entity copy = entt::null;
+    recorded([&] {
+        const std::string text = savePrefabToString(world_, types_, entity);
+        const Entity parent = parentOf(world_, entity);
+        std::string error;
+        if (!instantiatePrefabFromString(world_, types_, text, "duplicate", parent, &copy, &error)) {
+            STOK_LOG_ERROR(Editor, "duplicate failed: {}", error);
+            copy = entt::null;
+            return false;
+        }
+        types_.setField(world_.registry(), copy, "Name", "value", FieldValue{label(entity) + " (copy)"}, nullptr);
+        selected_ = copy;
+        return true;
+    });
+    if (copy != entt::null) {
+        STOK_LOG_INFO(Editor, "duplicated {}", label(entity));
+    }
+    return copy;
+}
+
 Entity SceneEditing::createEntityNow(std::string name, Entity parent) {
     const Entity entity = world_.create();
     entt::registry &reg = world_.registry();
@@ -345,6 +380,20 @@ void SceneEditing::endGesture() {
     if (!history_.empty()) {
         history_.back().open = false;
     }
+}
+
+void SceneEditing::clearAll() {
+    std::vector<Entity> roots;
+    for (const Entity entity : world_.registry().view<entt::entity>()) {
+        if (parentOf(world_, entity) == entt::null) {
+            roots.push_back(entity);
+        }
+    }
+    for (const Entity root : roots) {
+        world_.destroy(root);
+    }
+    selected_ = entt::null;
+    clearHistory();
 }
 
 void SceneEditing::clearHistory() {

@@ -9,6 +9,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace stok::editor {
@@ -24,7 +25,11 @@ ImVec4 errorColor() { return ImVec4(1.0f, 0.45f, 0.4f, 1.0f); }
 void ScenePanels::drawHierarchy() {
     STOK_PROFILE_ZONE("hierarchy panel");
     if (ImGui::SmallButton("+ Entity")) {
-        editing_.select(editing_.createEntity("New Entity"));
+        ImGui::OpenPopup("add_entity");
+    }
+    if (ImGui::BeginPopup("add_entity")) {
+        drawAddEntityItems();
+        ImGui::EndPopup();
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(editing_.selected() == entt::null);
@@ -41,8 +46,27 @@ void ScenePanels::drawHierarchy() {
     for (const HierarchyRow &row : rows) {
         ImGui::PushID(static_cast<int>(entt::to_integral(row.entity)));
         ImGui::Indent(static_cast<float>(row.depth) * 14.0f);
-        if (ImGui::Selectable(row.label.c_str(), editing_.selected() == row.entity)) {
+        if (renaming_ == row.entity) {
+            if (renameFocus_) {
+                ImGui::SetKeyboardFocusHere();
+                renameFocus_ = false;
+            }
+            const bool done = ImGui::InputText("##rename", renameText_, sizeof(renameText_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            if (done || (!ImGui::IsItemActive() && !renameFocus_ && ImGui::IsItemDeactivated())) {
+                if (renameText_[0] != '\0' && editing_.label(row.entity) != renameText_) {
+                    std::string renameError;
+                    editing_.setField(row.entity, "Name", "value", FieldValue{std::string(renameText_)}, &renameError);
+                    editing_.endGesture();
+                }
+                renaming_ = entt::null;
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                renaming_ = entt::null;
+            }
+        } else if (ImGui::Selectable(row.label.c_str(), editing_.selected() == row.entity, ImGuiSelectableFlags_AllowDoubleClick)) {
             editing_.select(row.entity);
+            if (ImGui::IsMouseDoubleClicked(0)) {
+                beginRename(row.entity);
+            }
         }
         ImGui::Unindent(static_cast<float>(row.depth) * 14.0f);
         if (ImGui::BeginDragDropSource()) {
@@ -61,6 +85,12 @@ void ScenePanels::drawHierarchy() {
             editing_.select(row.entity);
             if (ImGui::MenuItem("Create Child")) {
                 toCreateUnder = row.entity;
+            }
+            if (ImGui::MenuItem("Rename", "F2")) {
+                beginRename(row.entity);
+            }
+            if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
+                editing_.duplicate(row.entity);
             }
             if (ImGui::MenuItem("Delete")) {
                 toDestroy = row.entity;
@@ -93,8 +123,33 @@ void ScenePanels::drawHierarchy() {
     if (toDestroy != entt::null) {
         editing_.destroyEntity(toDestroy);
     }
-    if (ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete, false) && editing_.selected() != entt::null) {
-        editing_.destroyEntity(editing_.selected());
+    if (ImGui::IsWindowFocused() && renaming_ == entt::null && editing_.selected() != entt::null) {
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+            editing_.destroyEntity(editing_.selected());
+        } else if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+            beginRename(editing_.selected());
+        }
+    }
+}
+
+void ScenePanels::beginRename(Entity entity) {
+    if (entity == entt::null) {
+        return;
+    }
+    renaming_ = entity;
+    renameFocus_ = true;
+    std::snprintf(renameText_, sizeof(renameText_), "%s", editing_.label(entity).c_str());
+}
+
+// The shared items of the "+ Entity" list and the Entity menu.
+void ScenePanels::drawAddEntityItems() {
+    if (ImGui::MenuItem("Empty")) {
+        editing_.select(editing_.createEntity("New Entity"));
+    }
+    for (const PrimitiveKind kind : ALL_PRIMITIVES) {
+        if (ImGui::MenuItem(primitiveName(kind), nullptr, false, static_cast<bool>(addPrimitive_))) {
+            addPrimitive_(kind);
+        }
     }
 }
 
@@ -266,6 +321,27 @@ void ScenePanels::drawEditMenu() {
         doUndo |= ImGui::MenuItem("Undo", "Ctrl+Z", false, editing_.canUndo());
         doRedo |= ImGui::MenuItem("Redo", "Ctrl+Y", false, editing_.canRedo());
         ImGui::EndMenu();
+    }
+    const bool doDuplicate = !typing && editing_.selected() != entt::null && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal);
+    if (ImGui::BeginMenu("Entity")) {
+        if (ImGui::BeginMenu("Add")) {
+            drawAddEntityItems();
+            ImGui::EndMenu();
+        }
+        const bool has = editing_.selected() != entt::null;
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has)) {
+            editing_.duplicate(editing_.selected());
+        }
+        if (ImGui::MenuItem("Rename", "F2", false, has)) {
+            beginRename(editing_.selected());
+        }
+        if (ImGui::MenuItem("Delete", "Del", false, has)) {
+            editing_.destroyEntity(editing_.selected());
+        }
+        ImGui::EndMenu();
+    }
+    if (doDuplicate) {
+        editing_.duplicate(editing_.selected());
     }
     if (doUndo) {
         editing_.undo();

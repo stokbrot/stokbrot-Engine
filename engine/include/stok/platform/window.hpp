@@ -81,6 +81,8 @@ class STOK_API Window {
 
     const WindowState &state() const { return state_; }
     void requestClose() { state_.closeRequested = true; }
+    // Task 13.1: the program decided not to close (an editor asking about unsaved changes); the next close request sets it again.
+    void cancelClose() { state_.closeRequested = false; }
     void setTitle(const std::string &title);
     // The size of the window (in windowed mode) or the resolution asked of an exclusive mode; false if the driver refuses (the dummy driver
     // of a headless window accepts and reports the new size). The next pollEvents() reports the change in state().resized.

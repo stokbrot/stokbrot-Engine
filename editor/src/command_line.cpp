@@ -54,6 +54,24 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             (argument == "--test-cancel-cook-frame" ? options.testCancelCookFrame : options.testCloseProjectFrame) = frame;
+        } else if (argument == "--test-do") {
+            const char *text = value("FRAME:ACTION[:ARG]");
+            if (text == nullptr) {
+                return result;
+            }
+            const std::string_view spec = text;
+            const size_t first = spec.find(':');
+            const size_t second = first == std::string_view::npos ? first : spec.find(':', first + 1);
+            CommandLine::TestAction action;
+            if (first == std::string_view::npos || !parseInt(spec.substr(0, first), &action.frame)) {
+                result.error = "--test-do expects FRAME:ACTION[:ARG], got '" + std::string(spec) + "'";
+                return result;
+            }
+            action.action = std::string(spec.substr(first + 1, second == std::string_view::npos ? std::string_view::npos : second - first - 1));
+            if (second != std::string_view::npos) {
+                action.arg = std::string(spec.substr(second + 1));
+            }
+            options.testActions.push_back(std::move(action));
         } else if (argument == "--test-switch-project") {
             const char *text = value("a path");
             if (text == nullptr) {
@@ -124,6 +142,8 @@ const char *usageText() {
            "  --input-script PATH  play scripted input (see stok/platform/input_script.hpp) instead of the real mouse and keyboard\n"
            "  --perf-panel         open the Performance panel at startup\n"
            "  --wait-for-cook      after --frames, run on until the background cook of the project has finished and been shown\n"
+           "  --test-do FRAME:ACTION[:ARG]   tests: click something at a frame (new_scene, open_scene:F, save_as:F, save, answer_save|discard|cancel, close,\n"
+           "                       add_cube, add_plane, duplicate, delete, play, stop, play_in_player); repeatable\n"
            "  --test-close-project-frame N, --test-switch-project PATH, --test-cancel-cook-frame N   tests: do that at frame N\n"
            "  --reset-layout       ignore the saved window layout and build the default one\n"
            "\n"

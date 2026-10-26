@@ -114,12 +114,14 @@ add_executable(stok_tests
     render/renderer_tests.cpp
     render/ui_tests.cpp
     editor/editor_camera_tests.cpp
+    editor/primitives_tests.cpp
     editor/scene_editing_tests.cpp
     editor/gizmo_tests.cpp
     editor/asset_filter_tests.cpp
     editor/console_filter_tests.cpp
     ../editor/src/editor_camera.cpp
     ../editor/src/scene_editing.cpp
+    ../editor/src/primitives.cpp
     ../editor/src/gizmo.cpp
     ../editor/src/asset_filter.cpp
     ../editor/src/console_filter.cpp) # Task 6.2: the editor's camera is plain math over the public input API

@@ -25,22 +25,21 @@ What you use, all of it already in the `fps_game` project:
 * **The editor loads `fps_game.dll` once, when a project opens.** If somebody changes the game code (C++), rebuild
   and **restart the editor**; it does not reload code while it runs. You do not need this for the tutorial itself,
   only if you change code later.
-* The editor can edit and save the scene, but its **Play** button does not give the game its input, UI and sound
-  (the editor runs the game systems without those services). **Test in `stok_player.exe`** (step 12).
-* The editor has no "New scene" command: it always shows the project's **start scene**. Step 1 points the project
-  at a scene file of your own. This changes `projects/fps_game/fps_game.stokproj`; step 14 shows how to undo it.
+* The editor's **Play** button runs the game (click in the viewport to capture the mouse, **Esc** releases it). The
+  popup/prompt text is drawn by a simple overlay there. For the exact player look use **Play in Player** (File menu or
+  toolbar): it saves the scene and opens `stok_player.exe` in a window (step 12).
+* **File > New Scene** makes an empty scene; no need to touch the project's start scene.
 
 ## 1. Open the project and start an empty scene
 
 1. Run `build\dev\bin\stok_editor.exe`. In the project browser type the path of the project in the path box:
    `projects\fps_game\fps_game.stokproj` (or click it under **Recent projects**) and open it.
    *You see:* the Hierarchy full of entities (the start scene is the main menu).
-2. Menu **File > Project Settings...**. Change **Start scene** to `scenes/my_door.scene`, click **Save**.
-   *You see:* a green "Saved fps_game.stokproj" next to the buttons.
-3. Menu **File > Close Project**, then open the project again (path box or **Recent projects**).
-   *You see:* an empty Hierarchy ("The scene is empty.") and an empty viewport. The log (Console > Log) says it
-   cannot show the start scene because the file does not exist yet: that is fine, **File > Save Scene** (Ctrl+S)
-   creates it. Press **Ctrl+S** now once; the status bar says `Saved scenes/my_door.scene`.
+2. Menu **File > New Scene**. A window asks for a file name; type `scenes/my_door.scene` and click **Save**.
+   (If the scene has changes, the editor first asks Save / Discard / Cancel.)
+   *You see:* an empty Hierarchy ("The scene is empty."), an empty viewport, and `scenes/my_door.scene` in the
+   toolbar dropdown and the window title. The status bar says `Saved scenes/my_door.scene`. Later, **Ctrl+S** saves again.
+   To come back to a scene later: the dropdown in the viewport toolbar, or **File > Open Scene...**.
 
 ## 2. The vocabulary of the editor
 
@@ -169,7 +168,9 @@ a text editor but do not edit it while the editor has unsaved changes). The Hier
 
 ## 12. Play it
 
-Close nothing; the scene is saved. In a second terminal (the editor can stay open):
+Click **Play in Player** in the viewport toolbar (or File menu). It saves the scene and opens the player window. (Or
+press **Play** to test inside the editor: click the viewport first, **Esc** to get the mouse back.) The same thing
+by hand, in a terminal:
 
 ```
 build\dev\bin\stok_player.exe --project projects\fps_game --scene projects\fps_game\scenes\my_door.scene
@@ -195,16 +196,13 @@ build\dev\bin\stok_player.exe --project projects\fps_game --scene projects\fps_g
 | The door jumps to a wrong height | `closedY` must equal the door's `position.y`. |
 | Door sinks into the floor when opened | `openHeight` is negative or the closedY is wrong; use positive values. |
 | Popup text is missing | The files `ui/popup.rml`, `prompt.rml`, `popup.rcss` must exist in `projects/fps_game/ui`; Console log category `ui` names a failed document. |
-| The editor Play button does nothing useful | Expected: the editor does not give the game input, UI and sound. Use `stok_player.exe` (step 12). |
+| Play in the editor: no mouse look | Click inside the viewport first (Esc releases the mouse). For the real window use **Play in Player**. |
 | I changed the C++ code | Rebuild, restart the editor; the player picks up a rebuilt `fps_game.dll` by itself (hot reload). |
 
 ## 14. Compare with the demo, and undo the setup
 
-* To see the finished demo: **File > Project Settings...**, Start scene = `scenes/door_demo.scene`, **Save**,
-  **File > Close Project**, open the project again. Or just play it:
-  `build\dev\bin\stok_player.exe --project projects\fps_game --scene projects\fps_game\scenes\door_demo.scene`.
-* To get the normal game back: **File > Project Settings...**, Start scene = `scenes/main_menu.scene`, **Save**
-  (or `git checkout projects/fps_game/fps_game.stokproj`).
+* To see the finished demo: **File > Open Scene...**, double click `scenes/door_demo.scene`, then **Play in Player**.
+* Nothing needs undoing: the project's start scene was never changed.
 
 ## Where the data lives
 

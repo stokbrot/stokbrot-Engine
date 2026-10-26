@@ -76,8 +76,19 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 
 ## 5. Menus
 
-* **File:** Save Scene (Ctrl+S), Project Settings... (start scene and the `settings` table of the `.stokproj`),
-  Close Project, Exit.
+* **File:** New Scene (asks for a name, saves into `scenes/`), Open Scene... (lists every `.scene` under the project;
+  double click), Save Scene (Ctrl+S), Save Scene As..., Play in Player, Project Settings... (start scene is a
+  dropdown of the same list, plus the `settings` table of the `.stokproj`), Close Project, Exit. The open scene's
+  name is in the window title, the status bar and a dropdown in the viewport toolbar (click it to switch scenes).
+  New / Open / Close Project / Exit / the window's close button ask **Save / Discard / Cancel** first when the
+  scene has unsaved changes (` *`).
+* **Play in Player** (File menu and toolbar): saves the scene and starts `stok_player.exe` (next to the editor) in its
+  own window with `--project` and `--scene`. Its log lines appear in the Console (category `player`). Only one at a time.
+* **Play** (toolbar) runs the game inside the editor with the gameplay façade, physics and audio. Click in the
+  viewport to give the mouse to the game (look, shoot, E to use); **Esc** gives it back. Sound and UI are drawn by a
+  simple ImGui overlay, not by RmlUi, so it can look different from the player.
+* **Entity** menu and **+ Entity**: Empty, Cube, Plane (a grey default material; the files are written to
+  `assets/primitives/` and cooked), Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
 * **Edit:** Undo, Redo.
 * **View:** show/hide panels, Reset Layout.
 * **Help:** About.
@@ -109,8 +120,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 
 ## 9. What is NOT there (yet)
 
-No multi-selection; no copy/paste or duplicate; no rename in the Hierarchy; no snapping; no local/world toggle;
-no prefab tools; no material editor; no new/open/save-as scene (only the project's start scene); no ask-before-close
-for unsaved changes (only a log warning and the ` *`); no drag from Assets into the Viewport; no native file
+No multi-selection; no copy/paste; no snapping; no local/world toggle;
+no prefab tools; no material editor; no drag from Assets into the Viewport; no native file
 dialogs; no module hot reload or data file editing; no selection outline, light/camera gizmos or grid; no custom
 fonts or DPI scaling. Priorities and sizes: [EDITOR_TODO.md](EDITOR_TODO.md).
