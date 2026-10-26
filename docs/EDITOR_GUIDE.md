@@ -1,0 +1,112 @@
+# Stokbrot Editor: beginner guide
+
+Everything here was checked against the code in `editor/src/` (and the headless `editor_smoke` test). What is
+not there yet is listed at the end; the longer wish list is in [EDITOR_TODO.md](EDITOR_TODO.md). How the
+editor is built is in [ARCHITECTURE.md](ARCHITECTURE.md), section "The editor".
+
+## 1. Start and create a project
+
+Run `build\dev\bin\stok_editor.exe`. With no arguments you get the **project browser**:
+
+* **Recent projects** (click to open), a path box (a `.stokproj` file or its folder), and **New project**: name,
+  location (default `Documents\Stokbrot Projects`) and template. There is one template, `empty`: a scene
+  `scenes/main.scene` with a `Main Camera` and a `Sun`.
+* From the command line: `stok_editor --project path\to\Game.stokproj`, or without a window
+  `stok_editor --new-project MyGame [--template empty] [--dir D]`.
+
+The window title and the status bar show the project name. A trailing ` *` means the scene has unsaved changes.
+
+## 2. The window
+
+| Panel | What it does |
+|---|---|
+| **Hierarchy** (left) | The entity tree. Click selects. `+ Entity` creates, right click gives Create Child / Delete, drag one entity onto another to make it a child (drop on empty space = root). |
+| **Viewport** (middle) | The scene as the renderer draws it. Toolbar: Move (W), Rotate (E), Scale (R), Play, Pause/Resume, Stop. |
+| **Inspector** (right) | Every component of the selected entity, a widget per field. `Add Component` at the bottom; right click a component header to remove it. |
+| **Assets** (bottom tab) | Tiles for everything in `assets/`, name and type filter, size slider, cook progress. |
+| **Console** (bottom tab) | Tabs: Log (level, category and text filter), CVars (edit values live), Stats (frame times and counters). |
+
+Panels can be dragged, docked and toggled in the View menu; View > Reset Layout restores the default. The
+layout is saved between runs.
+
+## 3. First ten minutes
+
+1. **Add a model.** Copy a `.glb`/`.gltf` (or a texture) into `<project>/assets/`. The editor cooks it in the
+   background: the status bar says `Cooking ABeautifulGame 12/43 textures`, the Assets panel shows a progress
+   bar and **Cancel**. Cooking is `--fast` (textures at most 512 px) so the first look is quick; a plain
+   `stok_cooker cook` later produces full-quality files for players. A model that is not cooked yet shows as
+   a cube and is replaced when the cook finishes.
+2. **Place it.** Right click the model's tile > **Add to Scene** (new entity with a MeshRenderer at the origin), or
+   drag the tile onto a GUID field of the Inspector (for example `MeshRenderer.model`).
+3. **Look around.** Hold the right mouse button over the viewport and use W/A/S/D, E/Q (up/down), Shift (faster),
+   the wheel (fly speed). Middle button pans. Alt + left button orbits. The wheel alone zooms. Click an entity to
+   select it, click the sky to clear. **F** moves the camera to look at the selection.
+4. **Move it.** Press W, drag an arrow. E: drag a ring. R: drag an axis square, or the white centre box to scale
+   all three axes (right/up grows, left/down shrinks). In the Inspector, the lock next to `Transform.scale` keeps
+   the three values in proportion while you type.
+5. **Edit components.** Change numbers in the Inspector (drag or Ctrl+click to type). Rotation is in degrees.
+   A refused value (out of range, wrong type) changes nothing and says why.
+6. **Undo mistakes.** Ctrl+Z / Ctrl+Y. A drag is one step; 256 steps are kept.
+7. **Save.** File > Save Scene or **Ctrl+S**. The ` *` disappears.
+8. **Play.** Press Play: the simulation runs in the editor world. Stop restores the scene exactly as it was; edits
+   made during Play are not recorded and are lost.
+
+## 4. All shortcuts
+
+| Keys | Where | Action |
+|---|---|---|
+| Ctrl+S | anywhere (not while typing) | Save Scene (not while playing) |
+| Ctrl+Z | anywhere (not while typing) | Undo |
+| Ctrl+Y, Ctrl+Shift+Z | anywhere (not while typing) | Redo |
+| W / E / R | pointer over the viewport | Move / Rotate / Scale |
+| F | pointer over the viewport, entity selected | Focus the camera on the selection |
+| Delete | pointer over the viewport, or the Hierarchy focused | Delete the selected entity and its children |
+| Right button + W A S D E Q, Shift, wheel | viewport | Fly camera (wheel = speed) |
+| Middle button drag | viewport | Pan |
+| Alt + left button drag | viewport | Orbit |
+| Wheel | viewport | Zoom |
+| Left click | viewport | Select / clear selection |
+| Enter | GUID text field | Apply the typed GUID |
+
+Keys never act while a text box has the keyboard or while you fly (right/middle button or Alt held).
+
+## 5. Menus
+
+* **File:** Save Scene (Ctrl+S), Project Settings... (start scene and the `settings` table of the `.stokproj`),
+  Close Project, Exit.
+* **Edit:** Undo, Redo.
+* **View:** show/hide panels, Reset Layout.
+* **Help:** About.
+
+## 6. Game modules and data files
+
+* The game's C++ code is a DLL (`stokGetGameModule()`, see `stok/game/game_module.hpp`). When a project opens, the
+  editor looks for the module next to the editor exe (`findGameModuleFile`) and loads it **once**. Components the
+  game registers appear in the Hierarchy/Inspector (`Add Component`) with no editor code. After rebuilding
+  the game, **restart the editor**; there is no module hot reload in the editor (the player has it).
+* Data files live in `project://data` (JSON, `DataStore`, decision 064) and reload when they change in the
+  **player**. The editor has no data file editor: use a text editor.
+* The editor does not run the game's own systems differently from the player: Play uses the same fixed-tick /
+  frame loop. The physics and audio façade connections are the known gap from the player (see CLAUDE.md).
+
+## 7. Cooking, the Assets panel and the console
+
+* Anything you put under `assets/` is scanned (`.meta` files with the GUIDs are written next to the sources) and
+  cooked into `.cache/`. Change a file and it is cooked again within about a second.
+* If a cook fails the status bar turns red (`Cook failed: path: message`); the Console log has the cooker's output
+  (category `autocook`). After a cancel, **Cook now** starts it again.
+* `editor.auto_cook=false` (Console > CVars, applies to the next project open) turns the background cook off.
+
+## 8. Useful command lines (headless, for scripts and tests)
+
+`--headless`, `--frames N`, `--width/--height`, `--screenshot out.png`, `--stats out.json`, `--user-dir DIR`
+(never use your real user folder in tests), `--input-script file.json`, `--wait-for-cook`, `--reset-layout`,
+`--perf-panel`, `--list-templates`, `--new-project`, `--templates-dir`, `--help`.
+
+## 9. What is NOT there (yet)
+
+No multi-selection; no copy/paste or duplicate; no rename in the Hierarchy; no snapping; no local/world toggle;
+no prefab tools; no material editor; no new/open/save-as scene (only the project's start scene); no ask-before-close
+for unsaved changes (only a log warning and the ` *`); no drag from Assets into the Viewport; no native file
+dialogs; no module hot reload or data file editing; no selection outline, light/camera gizmos or grid; no custom
+fonts or DPI scaling. Priorities and sizes: [EDITOR_TODO.md](EDITOR_TODO.md).
