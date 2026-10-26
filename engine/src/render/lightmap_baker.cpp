@@ -36,6 +36,7 @@ bool failWith(std::string *error, const std::string &message) {
     return false;
 }
 
+constexpr float EDGE_MARGIN = 0.2f;     // texels: the closest a texel's sample point gets to the edge of its triangle
 constexpr uint32_t RECT_PAD = 2;        // texels kept free on every side of a rectangle (dilation and bilinear filtering live there)
 constexpr uint32_t MAX_TEXTURES = 32;   // the shader's texture array
 constexpr uint32_t MIN_ATLAS_SIDE = 4;  // BC6H blocks are 4x4
@@ -233,6 +234,21 @@ void rasterizeGeometry(const LightmapBakeGeometry &geometry, const LightmapPlace
                 if (grid.rank[texel] > rank || (grid.rank[texel] == rank && (rank == 2 || grid.distance[texel] <= distance))) {
                     continue;
                 }
+                // A sample that lies on a chart edge sits on the seam to the neighbouring surface (a wall on the floor): its rays start in the other
+                // surface's plane, and whether they hit it or fall through is a coin toss per ray (decision 107). Move it inside, at least
+                // EDGE_MARGIN texels from every edge (towards the centroid, so the point stays on the triangle).
+                {
+                    const float edgeLengthBc = glm::length(c - b), edgeLengthCa = glm::length(a - c), edgeLengthAb = glm::length(b - a);
+                    const float area2 = std::fabs(twiceArea);
+                    const float minWeights[3] = {EDGE_MARGIN * edgeLengthBc / area2, EDGE_MARGIN * edgeLengthCa / area2, EDGE_MARGIN * edgeLengthAb / area2};
+                    float pull = 0.0f;
+                    for (int k = 0; k < 3; ++k) {
+                        if (weights[k] < minWeights[k]) {
+                            pull = std::max(pull, std::min(1.0f, (minWeights[k] - weights[k]) / (1.0f / 3.0f - weights[k])));
+                        }
+                    }
+                    weights = weights * (1.0f - pull) + glm::vec3(1.0f / 3.0f) * pull;
+                }
                 const glm::vec3 worldPosition = weights.x * p0 + weights.y * p1 + weights.z * p2;
                 glm::vec3 n = faceNormal;
                 if (haveNormals) {
@@ -258,13 +274,14 @@ void rasterizeGeometry(const LightmapBakeGeometry &geometry, const LightmapPlace
 float luminanceOf(const float *rgb) { return 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2]; }
 
 // Three a-trous passes (steps 1, 2, 4) with the 5-tap B3 kernel. A neighbour counts less the further it lies from the centre's tangent plane,
-// the more its normal differs and the more its brightness differs (relative to the pair's brightness, tighter on every pass).
+// the more its normal differs and the more its brightness differs (relative to the pair's brightness, loose on the first pass and tighter on every
+// next one: the input is the indirect light only, whose noise is heavy-tailed, decision 107).
 void denoiseAtlas(uint32_t width, uint32_t height, std::vector<float> &rgb, const float *position, const float *normal, const uint8_t *rank) {
     static constexpr float KERNEL[5] = {1.0f / 16.0f, 1.0f / 4.0f, 3.0f / 8.0f, 1.0f / 4.0f, 1.0f / 16.0f};
     std::vector<float> next(rgb.size());
     for (int pass = 0; pass < 3; ++pass) {
         const int step = 1 << pass;
-        const float lumTolerance = 0.5f / static_cast<float>(1 << pass);
+        const float lumTolerance = 2.0f / static_cast<float>(1 << pass);
         for (uint32_t y = 0; y < height; ++y) {
             for (uint32_t x = 0; x < width; ++x) {
                 const uint32_t centre = y * width + x;
@@ -299,7 +316,7 @@ void denoiseAtlas(uint32_t width, uint32_t height, std::vector<float> &rgb, cons
                         const float nDot = std::max(0.0f, cn[0] * on[0] + cn[1] * on[1] + cn[2] * on[2]);
                         const float wNormal = nDot * nDot * nDot * nDot * nDot * nDot * nDot * nDot;
                         const float otherLum = luminanceOf(oc);
-                        const float tolerance = lumTolerance * 0.5f * (centreLum + otherLum) + 0.02f;
+                        const float tolerance = lumTolerance * 0.5f * (centreLum + otherLum) + 0.05f;
                         const float lumDelta = (centreLum - otherLum) / tolerance;
                         const float wLum = std::exp(-lumDelta * lumDelta);
                         const float weight = KERNEL[dx + 2] * KERNEL[dy + 2] * wPlane * wNormal * wLum;
@@ -1010,7 +1027,7 @@ bool bakeLightmaps(GpuDevice &device, Vfs &vfs, const LightmapBakeInput &input, 
 
     // --- trace ---------------------------------------------------------------------------------------------------------------------------
     BufferRef texelPosBuffer, texelNormalBuffer, accumBuffer, paramsBuffer, readbackRef;
-    const uint64_t accumBytes = 16ull * grid.total;
+    const uint64_t accumBytes = 32ull * grid.total; // two float4 per texel: [0] the radiance sum and the ray count, [1] the direct light sum
     if (!res.makeBuffer(&texelPosBuffer, "texel_position", GpuBufferUsage::Storage, 16ull * grid.total, grid.position.data(), error) ||
         !res.makeBuffer(&texelNormalBuffer, "texel_normal", GpuBufferUsage::Storage, 16ull * grid.total, grid.normal.data(), error) ||
         !res.makeBuffer(&accumBuffer, "accum", GpuBufferUsage::Storage | GpuBufferUsage::TransferSrc, accumBytes, nullptr, error)) {
@@ -1105,12 +1122,15 @@ bool bakeLightmaps(GpuDevice &device, Vfs &vfs, const LightmapBakeInput &input, 
         atlas.width = w;
         atlas.height = h;
         atlas.rgb.assign(3ull * w * h, 0.0f);
+        std::vector<float> directRgb(3ull * w * h, 0.0f);
         for (uint32_t i = 0; i < w * h; ++i) {
-            const float *texel = accum + 4ull * (base + i);
+            const float *texel = accum + 8ull * (base + i);
             if (grid.rank[base + i] != 0) {
                 for (int c = 0; c < 3; ++c) {
                     const float v = texel[c] * inverseSamples;
+                    const float direct = texel[4 + c] * inverseSamples;
                     atlas.rgb[3ull * i + static_cast<size_t>(c)] = std::isfinite(v) ? v : 0.0f;
+                    directRgb[3ull * i + static_cast<size_t>(c)] = std::isfinite(direct) ? std::min(direct, atlas.rgb[3ull * i + static_cast<size_t>(c)]) : 0.0f;
                 }
             }
             stats.rays += static_cast<int64_t>(texel[3]);
@@ -1118,8 +1138,14 @@ bool bakeLightmaps(GpuDevice &device, Vfs &vfs, const LightmapBakeInput &input, 
         {
             STOK_PROFILE_ZONE("denoise and dilate lightmap");
             const Clock::time_point start = Clock::now();
-            if (settings.denoise) {
+            if (settings.denoise) { // only the indirect part is noisy: the direct light is exact and keeps its sharp shadow edges
+                for (size_t i = 0; i < atlas.rgb.size(); ++i) {
+                    atlas.rgb[i] -= directRgb[i];
+                }
                 denoiseAtlas(w, h, atlas.rgb, &grid.position[4ull * base], &grid.normal[4ull * base], &grid.rank[base]);
+                for (size_t i = 0; i < atlas.rgb.size(); ++i) {
+                    atlas.rgb[i] += directRgb[i];
+                }
             }
             std::vector<uint8_t> filled(w * h);
             for (uint32_t i = 0; i < w * h; ++i) {

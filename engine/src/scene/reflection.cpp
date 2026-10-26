@@ -245,8 +245,8 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("ownerOnly", &MeshRenderer::ownerOnly).tooltip("Only the owner's (first-person) view sees it")
         .field("hiddenFromOwner", &MeshRenderer::hiddenFromOwner).tooltip("Everybody but the owner sees it")
         .field("owner", &MeshRenderer::owner).range(0, 1000000).tooltip("The camera owner id that ownerOnly and hiddenFromOwner refer to (0 = nobody)")
-        .field("lightmap", &MeshRenderer::lightmap).range(-1, 65535).hidden().tooltip("Baked lightmap index set by the lightmap baker (-1 = none); hidden until the editor has a bake UI (Task 11.9c)")
-        .field("lightmapScaleOffset", &MeshRenderer::lightmapScaleOffset).hidden().tooltip("Scale (xy) and offset (zw) of the model's lightmap UVs inside its lightmap, set by the baker");
+        .field("lightmap", &MeshRenderer::lightmap).range(-1, 65535).readOnly().tooltip("Baked lightmap index set by the lightmap baker (-1 = none); shown, not editable (decision 107)")
+        .field("lightmapScaleOffset", &MeshRenderer::lightmapScaleOffset).readOnly().tooltip("Scale (xy) and offset (zw) of the model's lightmap UVs inside its lightmap, set by the baker");
     registry.registerComponent<CameraComponent>("Camera")
         .field("fovY", &CameraComponent::fovY).range(0.01, 3.1).step(0.01).tooltip("Vertical field of view, radians")
         .field("nearPlane", &CameraComponent::nearPlane).range(0.001, 1000.0)

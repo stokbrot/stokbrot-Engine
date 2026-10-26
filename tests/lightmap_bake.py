@@ -108,6 +108,33 @@ def measure(project):
     return metrics
 
 
+def smoothness(project):
+    """name -> noise measures over the valid texels of the instance rectangle (decision 107): mean and 90th percentile of the relative luminance
+    difference of neighbouring texel pairs, and the number of 'dark outliers' (a texel under half of the mean of its valid 8 neighbours)"""
+    atlas, rects = instances(project)
+    width, height, image = read_hdr(project / atlas["source"])
+    lum = [0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2] for t in image]
+    result = {}
+    for name, (_, x0, y0, x1, y1) in rects.items():
+        at = lambda x, y: lum[y * width + x] if x0 <= x < x1 and y0 <= y < y1 else 0.0
+        diffs, dark = [], 0
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                v = at(x, y)
+                if v <= 0.0:
+                    continue
+                for ox, oy in ((1, 0), (0, 1)):
+                    w = at(x + ox, y + oy)
+                    if w > 0.0:
+                        diffs.append(abs(v - w) / (0.5 * (v + w)))
+                around = [at(x + dx, y + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if (dx or dy) and at(x + dx, y + dy) > 0.0]
+                if len(around) >= 3 and v < 0.5 * sum(around) / len(around):
+                    dark += 1
+        diffs.sort()
+        result[name] = {"mean": sum(diffs) / len(diffs), "p90": diffs[int(0.9 * (len(diffs) - 1))], "dark": dark}
+    return result
+
+
 def area(name):
     if name.endswith("wall") or name in ("Floor", "Ceiling"):
         return 16.0
@@ -140,7 +167,8 @@ def main():
         cooked = project / ".cache" / "cooked" / (atlas["guid"] + ".stok")
         check(cooked.exists(), f"the atlas is cooked ({cooked.name})")
         size = cooked.stat().st_size
-        check(size >= atlas["width"] * atlas["height"] and size < atlas["width"] * atlas["height"] * 2, f"BC6H size {size} bytes for {atlas['width']}x{atlas['height']}")
+        texels = atlas["width"] * atlas["height"]
+        check(texels * 1.25 < size < texels * 1.4, f"BC6H size {size} bytes for {atlas['width']}x{atlas['height']}: a full mip chain is 4/3 of the base level (decision 107)")
         check((project / (atlas["source"] + ".meta")).exists(), "the atlas has a .meta with a GUID")
 
         # --- 2. the picture ----------------------------------------------------------------------------------------------------------------------
@@ -162,6 +190,17 @@ def main():
         flux = math.pi * sum(area(n) * (m[n]["mean"][0] + m[n]["mean"][1] + m[n]["mean"][2]) / 3.0 for n in m)
         power = 4.0 * math.pi * gi_box.LIGHT_INTENSITY
         check(0.5 * power < flux < 5.0 * power, f"energy sanity: absorbed + reflected flux {flux:.0f} against the light's {power:.0f}")
+
+        # --- 2b. no noise, no leaks (decision 107). Before the fix the short box had a mean neighbour difference of 0.112 and a 90th percentile of 0.238,
+        # the back wall 80 dark outliers on its seam texels (rays that fell through the floor plane), the right wall 27.
+        s = smoothness(project)
+        if "--print" in flags:
+            print(json.dumps(s, indent=1))
+        check(s["Short box"]["mean"] < 0.08 and s["Short box"]["p90"] < 0.15,
+              f"short box: neighbouring texels differ by {s['Short box']['mean']:.3f} on average, {s['Short box']['p90']:.3f} at the 90th percentile")
+        check(s["Tall box"]["mean"] < 0.11, f"tall box: neighbouring texels differ by {s['Tall box']['mean']:.3f} on average")
+        for wall in ("Back wall", "Left wall", "Right wall"):
+            check(s[wall]["dark"] == 0 and s[wall]["mean"] < 0.1, f"{wall}: no dark outlier texel ({s[wall]['dark']}), neighbour difference {s[wall]['mean']:.3f}")
 
         # --- 3. the reference ----------------------------------------------------------------------------------------------------------------
         summary = {name: {"mean": [round(v, 4) for v in m[name]["mean"]], "max": round(m[name]["max"], 4)} for name in sorted(m)}

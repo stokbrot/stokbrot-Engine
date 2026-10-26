@@ -164,7 +164,9 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::Color: {
         glm::vec4 value = std::get<glm::vec4>(*current);
-        if (ImGui::ColorEdit4(widgetLabel.c_str(), &value.x)) {
+        // a read-only vec4 is numbers (MeshRenderer::lightmapScaleOffset, decision 107), not a colour swatch
+        const bool changed = field.readOnly ? ImGui::DragFloat4(widgetLabel.c_str(), &value.x, speed, 0.0f, 0.0f, "%.3f") : ImGui::ColorEdit4(widgetLabel.c_str(), &value.x);
+        if (changed) {
             edited = value;
         }
         break;

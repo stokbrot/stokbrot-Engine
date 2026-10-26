@@ -314,7 +314,7 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         meta["guid"] = guid.toString();
         meta["importer"] = "texture";
         meta["metaVersion"] = 1;
-        meta["settings"] = {{"kind", "hdr"}, {"mips", false}};
+        meta["settings"] = {{"kind", "hdr"}, {"mips", true}};
         if (!writeFile(fs::path(source.string() + ".meta"), meta.dump(2) + "\n", error)) {
             return false;
         }

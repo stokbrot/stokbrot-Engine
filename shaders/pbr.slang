@@ -452,11 +452,13 @@ float4 shade(VsOut input, bool isFront, bool maskTest) {
     if (mode == DEBUG_OVERDRAW) {
         return float4(1.0, 0.55, 0.15, 0.25); // blended without depth writes: every fragment adds, so the brightness counts the layers
     }
-    // Task 11.9c: the baked value of this draw (V = E / pi), read bilinearly at mip 0; a draw that has none stays dark
+    // Task 11.9c: the baked value of this draw (V = E / pi), read with the hardware filter and the mip level of the uv's screen derivatives (decision 107); a draw that has none stays dark
     const bool hasLightmap = draw->lightmap >= 0 && (draw->flags & 2u) == 0;
     float3 lightmapValue = float3(0.0, 0.0, 0.0);
+    const float2 lightmapDx = ddx(input.lightmapUv); // outside the branch: derivatives need uniform control flow
+    const float2 lightmapDy = ddy(input.lightmapUv);
     if (hasLightmap) {
-        lightmapValue = textures[NonUniformResourceIndex(uint(draw->lightmap))].SampleLevel(colorSampler, input.lightmapUv, 0).rgb;
+        lightmapValue = textures[NonUniformResourceIndex(uint(draw->lightmap))].SampleGrad(colorSampler, input.lightmapUv, lightmapDx, lightmapDy).rgb;
     }
     if ((pc.viewFlags & VIEW_FLAG_LIGHTMAP_DEBUG) != 0) {
         return float4(hasLightmap ? lightmapValue : float3(0.1, 0.1, 0.1), 1.0);
