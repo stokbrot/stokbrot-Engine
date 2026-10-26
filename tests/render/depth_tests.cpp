@@ -204,7 +204,7 @@ TEST_CASE("Depth: the convention scene shows X to the right, Y up and Z towards 
 TEST_CASE("Depth: the depth buffer is a second render target that follows the target size") {
     CleanRun clean;
     Scene scene;
-    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 13); // the post chain bloom, histogram and exposure images (Task 5.8), colour + depth + HDR scene target + shadow map (Task 5.5) + shadow atlas (Task 5.6) + the 4 environment maps (Task 5.7) + the depth pyramid (Task 10.4)
+    CHECK(scene.device->memoryStats().count[static_cast<int>(GpuMemoryTag::RenderTarget)] == 16); // the velocity image (Task 11.1) and the 2 TAA histories (Task 11.2), the post chain bloom, histogram and exposure images (Task 5.8), colour + depth + HDR scene target + shadow map (Task 5.5) + shadow atlas (Task 5.6) + the 4 environment maps (Task 5.7) + the depth pyramid (Task 10.4)
     CHECK(scene.device->memoryStats().bytes[static_cast<int>(GpuMemoryTag::RenderTarget)] >=
           static_cast<int64_t>(WIDTH) * HEIGHT * 16);
     scene.renderer->renderFrame({}, false);

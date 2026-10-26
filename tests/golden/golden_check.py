@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """End-to-end golden-image check (Task 2.4): player --screenshot -> stok_golden_compare -> committed golden image.
 
-Usage: golden_check.py <stok_player.exe> <stok_golden_compare.exe> <golden folder>
+Usage: golden_check.py <stok_player.exe> <stok_golden_compare.exe> <golden folder> [--update NAME.png,NAME.png,...]
+
+--update rewrites the named golden images from this run (only those: the compare-tool checks use the goldens on purpose).
 
 Also decodes the screenshot itself (stdlib only) and checks the exact pixel values, so the test does not depend on the
 compare tool alone. The golden image clear_color_64x48.png was made by this player on the RTX 3060 Ti and is checked
 by value below: linear (0.5, 0.25, 0.0, 1.0) on an sRGB target is (188, 137, 0, 255).
 """
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -16,6 +19,7 @@ import zlib
 from pathlib import Path
 
 PLAYER, COMPARE, GOLDEN_DIR = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+UPDATE = set(sys.argv[sys.argv.index("--update") + 1].split(",")) if "--update" in sys.argv else set()
 EXIT_OK, EXIT_RUNTIME_FAILURE = 0, 1
 failures = []
 
@@ -73,6 +77,10 @@ def shoot(path, stats, size, color, frames=3):
 
 
 def compare(*args):
+    if len(args) >= 2 and Path(args[1]).name in UPDATE and Path(args[1]).parent == GOLDEN_DIR and Path(args[0]).exists():
+        UPDATE.discard(Path(args[1]).name)  # the first comparison is the shot of the golden; later ones check variants against it
+        shutil.copyfile(args[0], args[1])
+        print(f"updated {args[1]}")
     return subprocess.run([COMPARE, *map(str, args)], capture_output=True, text=True, timeout=60)
 
 
@@ -142,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tri = tmp / "tri"
     tri.mkdir()
     # cold: the double-sided mesh pipeline differs from the mesh one only in the cull mode, so its shaders are already in the cache
-    for run, expect_hit in (("cold", 7), ("warm", 19)):
+    for run, expect_hit in (("cold", 8), ("warm", 21)):
         shot_tri, stats_tri = tri / f"{run}.png", tri / f"{run}.json"
         r = subprocess.run(
             [PLAYER, "--headless", "--user-dir", str(tri / "user"), "--frames", "3", "--screenshot", str(shot_tri),
@@ -156,8 +164,8 @@ with tempfile.TemporaryDirectory() as tmp:
         c = c.get("counters", c)
         check(f"triangle ({run} pipeline cache): zero validation errors and warnings, nothing leaked",
               c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-        check(f"triangle ({run} pipeline cache): 33 pipelines (Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
-              c.get("gpu.pipelines") == 33 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
+        check(f"triangle ({run} pipeline cache): 39 pipelines (velocity compute x2 and draw x2, TAA resolve and view, Hi-Z copy and downsample, occlusion culling, skinning compute, GPU culling compute, debug lines x2, wireframe, post chain: 4 compute + tonemap, triangle, mesh x2, lit x4, lit EQUAL x2, depth pre-pass x2, shadow, atlas inset, textured, sky, 5 IBL compute), {expect_hit} cache hit(s), 3 draw calls",
+              c.get("gpu.pipelines") == 39 and c.get("gpu.pipelines.cacheHits") == expect_hit and c.get("render.drawCalls") == 3,
               {k: v for k, v in c.items() if "pipeline" in k or k == "render.drawCalls"})
     check("the pipeline cache file was written to cache://", (tri / "user" / "cache" / "pipeline_cache.bin").exists())
 

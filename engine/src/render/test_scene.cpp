@@ -166,7 +166,7 @@ void drawUiTestWindow() {
 }
 
 const std::vector<std::string> &testSceneNames() {
-    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field"};
+    static const std::vector<std::string> NAMES = {"overlap_a", "overlap_b", "convention", "textured_mips", "bindless_8", "spheres", "transparent", "shadows", "local_shadows", "viewmodel", "hidden_owner", "skinned", "stress_draws", "occluder_city", "lod_field", "motion", "taa"};
     return NAMES;
 }
 
@@ -484,6 +484,76 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         scene.camera.position = {0.0f, 0.0f, 8.0f};
         scene.camera.target = {0.0f, 0.0f, 0.0f};
         scene.ownLighting = true; // no lights, no ambient: the emissive colours are the whole picture
+    } else if (name == "motion") {
+        // Task 11.1: a still box and one that moved 0.1 m to the right since the last frame, on a ground; the camera turned a little to the left
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "motion_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.5f;
+        const MaterialHandle ground = renderer.createMaterial(groundDesc, "motion_ground", error);
+        if (ground.isNull()) {
+            return false;
+        }
+        auto add = [&](const glm::vec3 &position, const glm::vec3 &size, const glm::vec3 &previousPosition, MaterialHandle material) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            const glm::mat4 previous = glm::scale(glm::translate(glm::mat4(1.0f), previousPosition), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            std::memcpy(draw.previousModel, &previous[0][0], sizeof(draw.previousModel));
+            draw.flags |= DRAW_CASTS_SHADOW;
+            scene.draws.push_back(draw);
+        };
+        add({0.0f, -0.1f, 0.0f}, {20.0f, 0.2f, 20.0f}, {0.0f, -0.1f, 0.0f}, ground);
+        add({-1.2f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, {-1.2f, 0.5f, 0.0f}, {});
+        add({1.2f, 0.5f, 0.0f}, {1.0f, 1.0f, 1.0f}, {1.1f, 0.5f, 0.0f}, {});
+        scene.draws[1].axisColors = scene.draws[2].axisColors = true;
+        scene.camera.position = {0.0f, 2.5f, 5.0f};
+        scene.camera.target = {0.0f, 0.5f, 0.0f};
+        Camera previous = scene.camera;
+        previous.target = {0.04f, 0.5f, 0.0f}; // it looked a little further right a frame ago
+        scene.previousCamera = previous;
+    } else if (name == "taa") {
+        // Task 11.2: what aliases: thin poles leaning at different angles, a fence of thin slats and fine stripes on a wall, under the sun
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "taa_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc lightDesc;
+        lightDesc.baseColor[0] = lightDesc.baseColor[1] = lightDesc.baseColor[2] = 0.8f;
+        MaterialDesc darkDesc;
+        darkDesc.baseColor[0] = 0.1f;
+        darkDesc.baseColor[1] = 0.15f;
+        darkDesc.baseColor[2] = 0.3f;
+        const MaterialHandle light = renderer.createMaterial(lightDesc, "taa_light", error);
+        const MaterialHandle dark = light.isNull() ? MaterialHandle{} : renderer.createMaterial(darkDesc, "taa_dark", error);
+        if (light.isNull() || dark.isNull()) {
+            return false;
+        }
+        auto add = [&](MaterialHandle material, const glm::vec3 &position, const glm::vec3 &size, float rollDegrees) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::rotate(glm::translate(glm::mat4(1.0f), position), glm::radians(rollDegrees), glm::vec3(0.0f, 0.0f, 1.0f)), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            scene.draws.push_back(draw);
+        };
+        add(light, {0.0f, -0.1f, -5.0f}, {30.0f, 0.2f, 30.0f}, 0.0f);     // ground
+        for (int i = 0; i < 24; ++i) {                                      // the striped wall behind
+            add(i % 2 == 0 ? dark : light, {-3.0f + 0.25f * static_cast<float>(i), 1.5f, -6.0f}, {0.25f, 3.0f, 0.1f}, 0.0f);
+        }
+        for (int i = 0; i < 9; ++i) {                                       // leaning poles
+            add(dark, {-2.4f + 0.6f * static_cast<float>(i), 1.0f, -2.0f}, {0.03f, 2.2f, 0.03f}, -24.0f + 6.0f * static_cast<float>(i));
+        }
+        for (int i = 0; i < 30; ++i) {                                      // a fence of thin slats
+            add(light, {-3.0f + 0.2f * static_cast<float>(i), 0.4f, 0.0f}, {0.04f, 0.8f, 0.04f}, 0.0f);
+        }
+        add(light, {0.0f, 0.75f, 0.0f}, {6.2f, 0.04f, 0.04f}, 0.0f);       // its rail
+        scene.camera.position = {0.3f, 1.4f, 4.0f};
+        scene.camera.target = {0.0f, 0.9f, -3.0f};
     } else if (name == "shadows") {
         // a long ground with boxes, a pole and a sphere at growing distances, so every cascade has casters; the sun casts shadows
         const MeshHandle box = renderer.createMesh(makeColorCube(), "shadows_box", error);

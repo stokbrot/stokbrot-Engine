@@ -4,6 +4,7 @@
 #include "stok/render/camera.hpp"
 #include "stok/render/renderer.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,9 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   hidden_owner (Task 5.9) the owner's own body (hidden from the owner) in front of the camera: not drawn, but its shadow is on the ground.
 //   skinned      (Task 7.8c) one 3-joint column drawn twice from the same mesh, straight (identity palette) and bent (two 30 degree turns),
 //                lit and shadowed: the GPU skinning pass deforms both and the shadow pass casts the bent one.
+//   motion       (Task 11.1) a ground, a still box and a box that moved 0.1 m to the right since the last frame (previousModel), seen by a camera
+//                that turned a little to the left: the motion vectors are the camera motion everywhere except on the moving box.
+//   taa          (Task 11.2) thin leaning poles, a fence of thin slats and fine stripes on a wall: what aliases without anti-aliasing.
 //   transparent  (Task 5.2) an opaque wall behind three overlapping blend panes (emissive red, green, blue, alpha 0.5, no lights), submitted
 //                nearest first: only the renderer's back-to-front sort composites them in the right order.
 // A fixed ImGui window for the overlay's golden image (Task 2.12b; RenderView::ui): a title, text, a button, a checkbox, a slider,
@@ -63,6 +67,8 @@ struct TestScene {
     // view-model pass (0 = the camera's own)
     uint32_t owner = 0;
     float viewModelFovY = 0.0f;
+    // Task 11.1: where the camera was in the previous frame (RenderCamera::previousViewProjection), for scenes that show motion; empty = it did not move
+    std::optional<Camera> previousCamera;
 };
 STOK_API const std::vector<std::string> &testSceneNames();
 // false and a message in `error` for an unknown name or a mesh that cannot be created

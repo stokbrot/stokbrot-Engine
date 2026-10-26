@@ -148,7 +148,7 @@ bool Post::create(GpuDevice &device, Vfs &vfs, std::string *error) {
         return failWith(error, "cannot create the post pipeline layout");
     }
 
-    constexpr uint32_t SET_COUNT = 2 + 2 * MAX_BLOOM_LEVELS + 1;
+    constexpr uint32_t SET_COUNT = 1 + 2 * MAX_BLOOM_LEVELS + 3 * MAX_INPUTS;
     const VkDescriptorPoolSize poolSizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * SET_COUNT}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 3 * SET_COUNT},
                                               {VK_DESCRIPTOR_TYPE_SAMPLER, SET_COUNT}};
     VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -170,9 +170,12 @@ bool Post::create(GpuDevice &device, Vfs &vfs, std::string *error) {
         }
         gpu.setObjectName(VK_OBJECT_TYPE_DESCRIPTOR_SET, reinterpret_cast<uint64_t>(*out), name);
     };
-    newSet("post.histogramSet", &histogramSet_);
     newSet("post.exposureSet", &exposureSet_);
-    newSet("post.tonemapSet", &tonemapSet_);
+    for (uint32_t i = 0; i < MAX_INPUTS; ++i) {
+        newSet("post.histogramSet", &histogramSets_[i]);
+        newSet("post.tonemapSet", &tonemapSets_[i]);
+        newSet("post.bloomInputSet", &inputDownSets_[i]);
+    }
     for (uint32_t i = 0; i < MAX_BLOOM_LEVELS; ++i) {
         newSet("post.bloomDownSet", &downSets_[i]);
         newSet("post.bloomUpSet", &upSets_[i]);
@@ -328,32 +331,46 @@ bool Post::resize(uint32_t width, uint32_t height, VkImageView hdrView, std::str
     }
 
     constexpr VkImageLayout GENERAL = VK_IMAGE_LAYOUT_GENERAL;
-    constexpr VkImageLayout READ_ONLY = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     constexpr VkDescriptorType STORAGE = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     constexpr VkDescriptorType SAMPLED = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    writeImage(histogramSet_, 0, SAMPLED, hdrView, READ_ONLY);
-    writeImage(histogramSet_, 4, STORAGE, histogramView_, GENERAL);
     writeImage(exposureSet_, 4, STORAGE, histogramView_, GENERAL);
     writeImage(exposureSet_, 5, STORAGE, exposureView_, GENERAL);
-    for (uint32_t i = 0; i < levels_; ++i) {
-        writeImage(downSets_[i], 1, SAMPLED, i == 0 ? hdrView : bloomViews_[i - 1], i == 0 ? READ_ONLY : GENERAL);
+    for (uint32_t i = 1; i < levels_; ++i) {
+        writeImage(downSets_[i], 1, SAMPLED, bloomViews_[i - 1], GENERAL);
         writeImage(downSets_[i], 2, STORAGE, bloomViews_[i], GENERAL);
         writeSampler(downSets_[i]);
+    }
+    for (uint32_t i = 0; i < levels_; ++i) {
         if (i + 1 < levels_) {
             writeImage(upSets_[i], 1, SAMPLED, bloomViews_[i + 1], GENERAL);
             writeImage(upSets_[i], 2, STORAGE, bloomViews_[i], GENERAL);
             writeSampler(upSets_[i]);
         }
     }
-    writeImage(tonemapSet_, 0, SAMPLED, hdrView, READ_ONLY);
-    writeImage(tonemapSet_, 1, SAMPLED, bloomViews_[0], READ_ONLY);
-    writeSampler(tonemapSet_);
-    writeImage(tonemapSet_, 6, SAMPLED, exposureView_, READ_ONLY);
+    for (uint32_t input = 0; input < MAX_INPUTS; ++input) {
+        setInput(input, hdrView); // until the renderer points the others at the TAA histories
+    }
     STOK_LOG_INFO(Render, "post chain: bloom {}x{} ({} levels), {:.2f} MiB", bloomWidth_, bloomHeight_, levels_, static_cast<double>(bytes_) / (1024.0 * 1024.0));
     return true;
 }
 
-void Post::recordCompute(VkCommandBuffer commands, const Params &params) {
+void Post::setInput(uint32_t input, VkImageView view) {
+    constexpr VkImageLayout GENERAL = VK_IMAGE_LAYOUT_GENERAL;
+    constexpr VkImageLayout READ_ONLY = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    constexpr VkDescriptorType STORAGE = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    constexpr VkDescriptorType SAMPLED = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writeImage(histogramSets_[input], 0, SAMPLED, view, READ_ONLY);
+    writeImage(histogramSets_[input], 4, STORAGE, histogramView_, GENERAL);
+    writeImage(inputDownSets_[input], 1, SAMPLED, view, READ_ONLY);
+    writeImage(inputDownSets_[input], 2, STORAGE, bloomViews_[0], GENERAL);
+    writeSampler(inputDownSets_[input]);
+    writeImage(tonemapSets_[input], 0, SAMPLED, view, READ_ONLY);
+    writeImage(tonemapSets_[input], 1, SAMPLED, bloomViews_[0], READ_ONLY);
+    writeSampler(tonemapSets_[input]);
+    writeImage(tonemapSets_[input], 6, SAMPLED, exposureView_, READ_ONLY);
+}
+
+void Post::recordCompute(VkCommandBuffer commands, const Params &params, uint32_t input) {
     STOK_PROFILE_ZONE("post compute");
     PostPush push{};
     push.params[0] = params.exposure;
@@ -383,7 +400,7 @@ void Post::recordCompute(VkCommandBuffer commands, const Params &params) {
             computeBarrier(commands);
             histogramCleared_ = true;
         }
-        dispatch(histogramPipeline_, histogramSet_, width_, height_, ceilDiv(width_, 16), ceilDiv(height_, 16));
+        dispatch(histogramPipeline_, histogramSets_[input], width_, height_, ceilDiv(width_, 16), ceilDiv(height_, 16));
         computeBarrier(commands);
         dispatch(exposurePipeline_, exposureSet_, 1, 1, 1, 1);
         exposureWritten_ = true;
@@ -394,7 +411,7 @@ void Post::recordCompute(VkCommandBuffer commands, const Params &params) {
         for (uint32_t i = 0; i < levels_; ++i) {
             const uint32_t w = std::max(bloomWidth_ >> i, 1u);
             const uint32_t h = std::max(bloomHeight_ >> i, 1u);
-            dispatch(downPipeline_, downSets_[i], w, h, ceilDiv(w, 8), ceilDiv(h, 8));
+            dispatch(downPipeline_, i == 0 ? inputDownSets_[input] : downSets_[i], w, h, ceilDiv(w, 8), ceilDiv(h, 8));
             computeBarrier(commands);
         }
         for (uint32_t i = levels_ - 1; i-- > 0;) {
@@ -406,7 +423,7 @@ void Post::recordCompute(VkCommandBuffer commands, const Params &params) {
     }
 }
 
-void Post::recordTonemap(VkCommandBuffer commands, VkImageView targetView, const Params &params) {
+void Post::recordTonemap(VkCommandBuffer commands, VkImageView targetView, const Params &params, uint32_t input) {
     STOK_PROFILE_ZONE("tonemap");
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = targetView;
@@ -431,7 +448,7 @@ void Post::recordTonemap(VkCommandBuffer commands, VkImageView targetView, const
     push.ints[2] = width_;
     push.ints[3] = height_;
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline_);
-    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &tonemapSet_, 0, nullptr);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &tonemapSets_[input], 0, nullptr);
     vkCmdPushConstants(commands, layout_, PUSH_STAGES, 0, sizeof(push), &push);
     vkCmdDraw(commands, 3, 1, 0, 0);
     vkCmdEndRendering(commands);

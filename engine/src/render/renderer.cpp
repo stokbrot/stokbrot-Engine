@@ -9,6 +9,8 @@
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
 #include "render/hiz.hpp"
+#include "render/motion_vectors.hpp"
+#include "render/taa.hpp"
 #include "render/meshlets.hpp"
 #include "render/skinning.hpp"
 #include "stok/core/assert.hpp"
@@ -158,8 +160,14 @@ struct SceneGpu {
     float atlasViewProjection[MAX_ATLAS_TILES][16];
     float viewProjection[16];          // Task 10.2: the camera's, for the vertex stage of every mesh pass
     float viewModelViewProjection[16]; // the view-model's own (draws with DRAW_GPU_FLAG_VIEW_MODEL)
+    // Task 11.1: the two above carry the sub-pixel jitter when it is on; the same without it and the previous frame's (motion vectors)
+    float viewProjectionNoJitter[16];
+    float previousViewProjection[16];
+    float viewModelNoJitter[16];
+    float viewModelPrevious[16];
+    float jitter[4]; // xy: this frame's jitter in NDC
 };
-static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64);
+static_assert(sizeof(SceneGpu) == 3 * 16 + 5 * 16 + 4 * 64 + 16 + 16 + 32 * 64 + 2 * 64 + 4 * 64 + 16);
 static_assert(MAX_ATLAS_TILES == 32);
 
 struct MaterialEntry {
@@ -180,6 +188,9 @@ struct PreparedDraw {
     int64_t skinFirstVertex = -1; // skinned draw: where its deformed copy starts in the skinned vertex buffer (vertexAddress follows in prepareDraws)
     VkPipeline pipeline = VK_NULL_HANDLE; // chosen from the view (lit or unlit), the material (blend, double sided), the pre-pass
     VkPipeline depthPipeline = VK_NULL_HANDLE; // the pre-pass pipeline of an opaque or masked draw (null when there is no pre-pass or for blend)
+    bool doubleSided = false; // Task 11.1: for the velocity pipeline
+    bool moving = false;      // Task 11.1: an opaque or masked draw with motion of its own (model changed, skinned, view-model)
+    bool viewModel = false;
 };
 
 // What shaders/ui.slang reads from the push constants (32 bytes).
@@ -404,7 +415,7 @@ struct Renderer::Impl {
     int64_t atlasDropped = 0;                      // lights that asked and did not fit
     int64_t atlasDrawCalls = 0;                    // casters x tiles recorded into the last atlas pass
     bool createShadowResources(std::string *error);
-    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 33)
+    bool createMeshletPipelines(std::string *error); // Task 10.6: the first time render.meshlets is on (the eager pipelines stay 39)
     // Task 5.7, the environment lighting (decision 036): the precomputed maps and their compute bake (engine/src/render/environment.hpp), baked by the
     // graph's `ibl` pass when the settings changed, read by the lit shader (set 2, bindings 3 to 6) and by the sky background (binding 7).
     Environment environment;
@@ -415,6 +426,29 @@ struct Renderer::Impl {
     // Task 10.3b: GPU culling. A bucket is one indirect list: the draws of the meshes of one arena chunk (one index buffer) and one cull side.
     GpuCulling culling;
     Hiz hiz; // Task 10.4: the depth pyramid of the occlusion culling
+    // Task 11.1 (decision 092): motion vectors and the sub-pixel jitter. `motion` owns the velocity image and the camera pass; the draws that
+    // move are drawn over it with velocityPipelines ([double sided]) in the pass velocity_objects.
+    MotionVectors motion;
+    RgState velocityState;
+    VkPipeline velocityPipelines[2] = {};
+    std::vector<PreparedDraw> movingDraws; // this frame's draws with motion of their own (opaque and masked, any path)
+    bool motionThisFrame = false;          // the last prepared frame writes motion vectors
+    bool jitterThisFrame = false;          // ... and jitters its projection
+    float jitterNdc[2] = {0.0f, 0.0f};
+    uint32_t jitterIndex = 0;              // position in the Halton(2, 3) sequence of the last jittered frame (1..JITTER_PHASES)
+    float velocityReproject[16] = {};      // this frame's jittered clip -> the previous frame's clip (the camera pass)
+    int64_t motionFrames = 0;              // frames with motion vectors so far
+    int64_t motionObjects = 0;             // the last frame's draws in velocity_objects
+    // Task 11.2 (decision 093): temporal anti-aliasing into two ping-pong histories; the post chain reads the one written this frame (input 1 + parity)
+    Taa taa;
+    RgState historyStates[2];
+    uint32_t taaParity = 0;        // the history the last TAA frame wrote
+    bool taaThisFrame = false;     // the last prepared frame resolves with TAA
+    bool taaHistoryValid = false;  // the history holds a frame of this size and view (false after a resize, a cut or a frame without TAA)
+    bool taaResetThisFrame = false;
+    int64_t taaFrames = 0;
+    int64_t taaResets = 0;
+    bool createTaaTargets(std::string *error);
     struct IndirectBucket {
         VkBuffer indexBuffer = VK_NULL_HANDLE;
         bool doubleSided = false;
@@ -462,6 +496,27 @@ struct Renderer::Impl {
 };
 
 namespace {
+
+// Task 11.1: MeshDraw::previousModel left as the identity means "did not move" (the documented contract): the draw's own model then
+const float *previousModelOf(const MeshDraw &draw) {
+    static constexpr float IDENTITY[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    return std::memcmp(draw.previousModel, IDENTITY, sizeof(IDENTITY)) == 0 ? draw.model : draw.previousModel;
+}
+
+// Task 11.1: the jitter repeats after this many frames
+constexpr uint32_t JITTER_PHASES = 16;
+
+// Task 11.1: the radical inverse of `index` in `base` (the Halton sequence), in [0, 1)
+float halton(uint32_t index, uint32_t base) {
+    float result = 0.0f;
+    float fraction = 1.0f / static_cast<float>(base);
+    while (index > 0) {
+        result += fraction * static_cast<float>(index % base);
+        index /= base;
+        fraction /= static_cast<float>(base);
+    }
+    return result;
+}
 
 // The size of the push constant range shared by the mesh, quad and UI pipelines: the 128 bytes every Vulkan 1.3 device guarantees.
 constexpr uint32_t PUSH_CONSTANT_BYTES = 128;
@@ -768,7 +823,8 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
     hdrDesc.width = newWidth;
     hdrDesc.height = newHeight;
     hdrDesc.format = GpuFormat::Rgba16Float;
-    hdrDesc.usage = GpuImageUsage::ColorTarget | GpuImageUsage::TransferSrc | GpuImageUsage::Sampled; // the post chain reads it
+    hdrDesc.usage = GpuImageUsage::ColorTarget | GpuImageUsage::TransferSrc | GpuImageUsage::Sampled | // the post chain reads it,
+                    GpuImageUsage::Storage;                                                            // compute debug views write it (Task 11.1)
     hdrDesc.tag = GpuMemoryTag::RenderTarget;
     hdrDesc.name = "renderer.hdr";
     GpuImageHandle newHdr = device->createImage(hdrDesc, error);
@@ -867,6 +923,24 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         }
         culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
     }
+    if (motion.created()) { // Task 11.1: the velocity image follows the target
+        velocityState = {};
+        if (!motion.resize(newWidth, newHeight, newDepthView, newHdrView, error)) {
+            return false;
+        }
+    }
+    return !taa.created() || createTaaTargets(error); // Task 11.2: the histories follow the target
+}
+
+// Task 11.2: the TAA histories at the target size, read by the post chain as its inputs 1 and 2. A new history starts empty.
+bool Renderer::Impl::createTaaTargets(std::string *error) {
+    if (!taa.resize(width, height, width, height, hdrView, motion.view(), depthView, post.exposureView(), hdrView, error)) {
+        return false;
+    }
+    post.setInput(1, taa.historyView(0));
+    post.setInput(2, taa.historyView(1));
+    historyStates[0] = historyStates[1] = {};
+    taaHistoryValid = false;
     return true;
 }
 
@@ -1024,6 +1098,39 @@ bool Renderer::Impl::createPipelines(std::string *error) {
     vkDestroyShaderModule(gpu.device.device, module, nullptr);
     if (!litOk) {
         return fail(error, message);
+    }
+    // Task 11.1: the motion of the draws that move, over the camera motion (RG16F, the lit vertex position, GREATER_OR_EQUAL without depth write)
+    {
+        const std::string velocityPath = "engine://shaders/velocity.spv";
+        const std::optional<std::vector<uint8_t>> velocitySpirv = vfs->readFile(velocityPath, &readError);
+        if (!velocitySpirv) {
+            return fail(error, std::format("cannot load shader {}: {}", velocityPath, readError));
+        }
+        const VkShaderModule velocityModule = gpu.createShaderModule(velocitySpirv->data(), velocitySpirv->size(), "velocity.spv", message);
+        if (velocityModule == VK_NULL_HANDLE) {
+            return fail(error, message);
+        }
+        GpuGraphicsPipelineDesc velocityDesc = meshDesc;
+        velocityDesc.vertex = velocityModule;
+        velocityDesc.fragment = velocityModule;
+        velocityDesc.vertexEntry = "vsVelocity";
+        velocityDesc.fragmentEntry = "fsVelocity";
+        velocityDesc.colorFormats = {MotionVectors::FORMAT};
+        velocityDesc.blend = false;
+        velocityDesc.depthTest = true;
+        velocityDesc.depthWrite = false;
+        velocityDesc.depthCompare = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        bool velocityOk = true;
+        for (int doubleSided = 0; doubleSided < 2 && velocityOk; ++doubleSided) {
+            velocityDesc.name = std::format("pipeline.velocity{}", doubleSided ? "_double_sided" : "");
+            velocityDesc.cullMode = doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT;
+            velocityPipelines[doubleSided] = gpu.createGraphicsPipeline(velocityDesc, message);
+            velocityOk = velocityPipelines[doubleSided] != VK_NULL_HANDLE;
+        }
+        vkDestroyShaderModule(gpu.device.device, velocityModule, nullptr);
+        if (!velocityOk) {
+            return fail(error, message);
+        }
     }
     // Task 5.5: the shadow pass, casters depth-only into the cascade array (non-reversed depth: cleared to 1, LESS; no culling, the bias lives in
     // the lit shader)
@@ -1517,6 +1624,12 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         return false;
     }
     culling.setPyramid(hiz.sampledView(), hiz.width(), hiz.height(), hiz.levels());
+    if (!motion.create(*device, *vfs, error) || !motion.resize(width, height, depthView, hdrView, error)) {
+        return false;
+    }
+    if (!taa.create(*device, *vfs, error) || !createTaaTargets(error)) {
+        return false;
+    }
     const VkDescriptorSetLayoutBinding bindings[8] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -1612,6 +1725,8 @@ void Renderer::Impl::destroyPipelines() {
     skinning.destroy();
     meshlets.destroy();
     hiz.destroy();
+    taa.destroy();
+    motion.destroy();
     culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
         vkDestroyImageView(gpu.device.device, atlasView, nullptr);
@@ -1648,6 +1763,12 @@ void Renderer::Impl::destroyPipelines() {
     if (uiPipeline != VK_NULL_HANDLE) {
         vkDestroyPipeline(gpu.device.device, uiPipeline, nullptr);
         uiPipeline = VK_NULL_HANDLE;
+    }
+    for (VkPipeline &pipeline : velocityPipelines) {
+        if (pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(gpu.device.device, pipeline, nullptr);
+            pipeline = VK_NULL_HANDLE;
+        }
     }
     for (VkPipeline &pipeline : debugLinePipelines) {
         if (pipeline != VK_NULL_HANDLE) {
@@ -2315,6 +2436,59 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(scenePass, specularRes, RgAccess::SampledRead);
         graph.use(scenePass, brdfRes, RgAccess::SampledRead);
     }
+    // Task 11.1: the motion vectors (camera motion from the depth, then the draws that move over it) and their debug view
+    const bool motionRuns = impl_->motionThisFrame;
+    const bool motionObjects = motionRuns && !impl_->movingDraws.empty();
+    const bool velocityView = motionRuns && view.debugView == DebugView::Velocity;
+    RgResource velocityRes = RG_NO_RESOURCE;
+    if (motionRuns) {
+        velocityRes = graph.importImage("velocity", impl_->velocityState);
+        resources.set(velocityRes, impl_->motion.image(), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    const RgPass velocityPass = motionRuns ? graph.addPass("velocity", true) : 0;
+    const RgPass velocityObjectsPass = motionObjects ? graph.addPass("velocity_objects", true) : 0;
+    const RgPass velocityViewPass = velocityView ? graph.addPass("velocity_view", true) : 0;
+    if (motionRuns) {
+        graph.use(velocityPass, depthRes, RgAccess::SampledRead);
+        graph.use(velocityPass, velocityRes, RgAccess::StorageWrite, true); // every pixel is written
+    }
+    if (motionObjects) {
+        graph.use(velocityObjectsPass, velocityRes, RgAccess::ColorTarget);
+        graph.use(velocityObjectsPass, depthRes, RgAccess::DepthTarget); // tested, not written
+    }
+    if (velocityView) {
+        graph.use(velocityViewPass, velocityRes, RgAccess::StorageWrite);
+        graph.use(velocityViewPass, hdrRes, RgAccess::StorageWrite);
+    }
+    // Task 11.2: TAA writes history[parity] from the scene target and history[1 - parity]; the post chain and the HDR capture read what it wrote
+    const bool taaRuns = impl_->taaThisFrame && motionRuns && hasPost;
+    const uint32_t parity = taaRuns ? 1u - impl_->taaParity : 0u;
+    const bool taaView = taaRuns && view.debugView == DebugView::TaaRejection;
+    RgResource historyRes[2] = {RG_NO_RESOURCE, RG_NO_RESOURCE};
+    if (taaRuns) {
+        for (uint32_t i = 0; i < 2; ++i) {
+            historyRes[i] = graph.importImage(i == 0 ? "taa_history0" : "taa_history1", impl_->historyStates[i]);
+            resources.set(historyRes[i], impl_->taa.history(i), VK_NULL_HANDLE, VK_IMAGE_ASPECT_COLOR_BIT);
+        }
+    }
+    const RgPass taaPass = taaRuns ? graph.addPass("taa", true) : 0;
+    const RgPass taaViewPass = taaView ? graph.addPass("taa_view", true) : 0;
+    if (taaRuns) {
+        graph.use(taaPass, hdrRes, RgAccess::SampledRead);
+        graph.use(taaPass, velocityRes, RgAccess::SampledRead);
+        graph.use(taaPass, depthRes, RgAccess::SampledRead);
+        graph.use(taaPass, exposureRes, RgAccess::SampledRead);
+        graph.use(taaPass, historyRes[1 - parity], RgAccess::SampledRead);
+        graph.use(taaPass, historyRes[parity], RgAccess::StorageWrite, true); // every pixel is written
+    }
+    if (taaView) {
+        graph.use(taaViewPass, historyRes[parity], RgAccess::StorageWrite);
+        graph.use(taaViewPass, velocityRes, RgAccess::SampledRead);
+        graph.use(taaViewPass, hdrRes, RgAccess::StorageWrite);
+    }
+    // what the post chain, the tonemapper and the HDR capture read: the resolved history with TAA (its debug view shows the scene target)
+    const RgResource resolvedRes = (taaRuns && !taaView) ? historyRes[parity] : hdrRes;
+    const uint32_t postInput = (taaRuns && !taaView) ? 1 + parity : 0;
     // Without the post chain (no vfs, so no shaders) the scene target is blitted; with it, `post` (compute) and `tonemap` (a full-screen draw) replace the blit
     const RgPass blitPass = hasPost ? 0 : graph.addPass("blit", true);
     const RgPass hdrCapturePass = (hasPost && capturing) ? graph.addPass("hdr_capture", true) : 0;
@@ -2328,11 +2502,11 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(blitPass, targetRes, RgAccess::TransferDst, true);
     } else {
         if (capturing) {
-            graph.use(hdrCapturePass, hdrRes, RgAccess::TransferSrc);
+            graph.use(hdrCapturePass, resolvedRes, RgAccess::TransferSrc);
             graph.use(hdrCapturePass, hdrReadbackRes, RgAccess::TransferDst, true);
         }
         if (postCompute) {
-            graph.use(postPass, hdrRes, RgAccess::SampledRead);
+            graph.use(postPass, resolvedRes, RgAccess::SampledRead);
             if (postParams.bloom) {
                 graph.use(postPass, bloomRes, RgAccess::StorageWrite);
             }
@@ -2341,7 +2515,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
                 graph.use(postPass, exposureRes, RgAccess::StorageWrite);
             }
         }
-        graph.use(tonemapPass, hdrRes, RgAccess::SampledRead);
+        graph.use(tonemapPass, resolvedRes, RgAccess::SampledRead);
         graph.use(tonemapPass, bloomRes, RgAccess::SampledRead);    // bound, but only sampled when the chain made it (a never-written
         graph.use(tonemapPass, exposureRes, RgAccess::SampledRead); // image is just moved to the read layout)
         graph.use(tonemapPass, targetRes, RgAccess::ColorTarget, true);
@@ -2654,7 +2828,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             depthAttachment.imageView = impl_->depthView;
             depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
             depthAttachment.loadOp = prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR; // the pre-pass filled it
-            depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE; // nothing reads it after the pass yet
+            depthAttachment.storeOp = motionRuns ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE; // the motion vectors read it
             depthAttachment.clearValue.depthStencil = {DEPTH_CLEAR, 0};
             rendering.pDepthAttachment = &depthAttachment;
             vkCmdBeginRendering(commands, &rendering);
@@ -2821,6 +2995,109 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.endPass();
     };
 
+    const auto recordVelocity = [&] {
+        device.beginPass("velocity");
+        STOK_PROFILE_ZONE("velocity pass");
+        emit();
+        MotionVectors::Push push{};
+        std::memcpy(push.reproject, impl_->velocityReproject, sizeof(push.reproject));
+        push.jitter[0] = impl_->jitterNdc[0];
+        push.jitter[1] = impl_->jitterNdc[1];
+        impl_->motion.recordCamera(commands, push);
+        device.endPass();
+        ++impl_->motionFrames;
+    };
+
+    const auto recordVelocityObjects = [&] {
+        device.beginPass("velocity_objects");
+        STOK_PROFILE_ZONE("velocity objects pass");
+        emit();
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = impl_->motion.view();
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; // over the camera motion
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depthAttachment.imageView = impl_->depthView;
+        depthAttachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depthAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = {{0, 0}, {impl_->width, impl_->height}};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &color;
+        rendering.pDepthAttachment = &depthAttachment;
+        vkCmdBeginRendering(commands, &rendering);
+        const VkViewport viewport{0.0f, 0.0f, static_cast<float>(impl_->width), static_cast<float>(impl_->height), 0.0f, 1.0f};
+        VkViewport viewModelViewport = viewport;
+        viewModelViewport.minDepth = 1.0f - impl_->viewModelDepthRange;
+        const VkRect2D scissor{{0, 0}, {impl_->width, impl_->height}};
+        const VkDescriptorSet sets[] = {impl_->textureSet, impl_->samplerSets[static_cast<int>(SamplerKind::Trilinear)]};
+        vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->quadLayout, 0, 2, sets, 0, nullptr);
+        VkBuffer boundIndex = VK_NULL_HANDLE;
+        for (const PreparedDraw &draw : impl_->movingDraws) {
+            vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, impl_->velocityPipelines[draw.doubleSided ? 1 : 0]);
+            vkCmdSetViewport(commands, 0, 1, draw.viewModel ? &viewModelViewport : &viewport);
+            vkCmdSetScissor(commands, 0, 1, &scissor);
+            MeshPushConstants constants{};
+            constants.drawAddress = meshFrame.drawAddress;
+            constants.materialAddress = meshFrame.materialAddress;
+            constants.vertexAddress = draw.vertexAddress;
+            constants.sceneAddress = meshFrame.sceneAddress;
+            constants.drawIndex = draw.recordIndex;
+            vkCmdPushConstants(commands, impl_->quadLayout, impl_->pushStages, 0, sizeof(constants), &constants);
+            if (draw.indexBuffer != boundIndex) {
+                vkCmdBindIndexBuffer(commands, draw.indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+                boundIndex = draw.indexBuffer;
+            }
+            vkCmdDrawIndexed(commands, draw.indexCount, 1, draw.firstIndex, draw.vertexOffset, 0);
+            ++impl_->drawCalls;
+            ++impl_->motionObjects;
+        }
+        vkCmdEndRendering(commands);
+        device.endPass();
+    };
+
+    const auto recordVelocityView = [&] {
+        device.beginPass("velocity_view");
+        STOK_PROFILE_ZONE("velocity view pass");
+        emit();
+        impl_->motion.recordShow(commands);
+        device.endPass();
+    };
+
+    const auto recordTaa = [&] {
+        device.beginPass("taa");
+        STOK_PROFILE_ZONE("taa pass");
+        emit();
+        Taa::Push push{};
+        push.outputSize[0] = static_cast<float>(impl_->taa.outputWidth());
+        push.outputSize[1] = static_cast<float>(impl_->taa.outputHeight());
+        push.inputSize[0] = static_cast<float>(impl_->width);
+        push.inputSize[1] = static_cast<float>(impl_->height);
+        push.jitter[0] = impl_->jitterNdc[0] * 0.5f * static_cast<float>(impl_->width);
+        push.jitter[1] = impl_->jitterNdc[1] * 0.5f * static_cast<float>(impl_->height);
+        push.currentWeight = std::clamp(view.taaCurrentWeight, 0.01f, 1.0f);
+        push.exposure = impl_->postThisFrame ? postParams.exposure : 1.0f;
+        push.autoExposure = impl_->postThisFrame && postParams.autoExposure && impl_->post.exposureWritten() ? 1u : 0u;
+        push.reset = impl_->taaResetThisFrame ? 1u : 0u;
+        impl_->taa.record(commands, parity, push);
+        device.endPass();
+        impl_->taaParity = parity;
+        impl_->taaHistoryValid = true;
+        ++impl_->taaFrames;
+        impl_->taaResets += impl_->taaResetThisFrame ? 1 : 0;
+    };
+
+    const auto recordTaaView = [&] {
+        device.beginPass("taa_view");
+        STOK_PROFILE_ZONE("taa view pass");
+        emit();
+        impl_->taa.recordShow(commands, parity);
+        device.endPass();
+    };
+
     const auto recordBlit = [&] {
         device.beginPass("blit");
         // The scene target is finished: read it for the optional HDR capture and for the blit into the 8-bit target (clamped to 0..1
@@ -2857,7 +3134,8 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         VkBufferImageCopy hdrRegion{};
         hdrRegion.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         hdrRegion.imageExtent = {impl_->width, impl_->height, 1};
-        vkCmdCopyImageToBuffer(commands, impl_->hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, impl_->hdrReadbackBuffer, 1, &hdrRegion);
+        vkCmdCopyImageToBuffer(commands, (taaRuns && !taaView) ? impl_->taa.history(parity) : impl_->hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               impl_->hdrReadbackBuffer, 1, &hdrRegion);
         device.endPass();
     };
 
@@ -2866,7 +3144,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.beginPass("post");
         STOK_PROFILE_ZONE("post pass");
         emit();
-        impl_->post.recordCompute(commands, postParams);
+        impl_->post.recordCompute(commands, postParams, postInput);
         device.endPass();
     };
 
@@ -2874,7 +3152,7 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         device.beginPass("tonemap");
         STOK_PROFILE_ZONE("tonemap pass");
         emit();
-        impl_->post.recordTonemap(commands, impl_->targetView, postParams);
+        impl_->post.recordTonemap(commands, impl_->targetView, postParams, postInput);
         device.endPass();
         ++impl_->postFrames;
     };
@@ -2964,6 +3242,16 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordPrepass(true);
         } else if (id == scenePass) {
             recordScene();
+        } else if (motionRuns && id == velocityPass) {
+            recordVelocity();
+        } else if (motionObjects && id == velocityObjectsPass) {
+            recordVelocityObjects();
+        } else if (velocityView && id == velocityViewPass) {
+            recordVelocityView();
+        } else if (taaRuns && id == taaPass) {
+            recordTaa();
+        } else if (taaView && id == taaViewPass) {
+            recordTaaView();
         } else if (!hasPost && id == blitPass) {
             recordBlit();
         } else if (hasPost && capturing && id == hdrCapturePass) {
@@ -2995,6 +3283,15 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
     }
     impl_->hdrState = plan.finalStates[hdrRes];
     impl_->targetState = plan.finalStates[targetRes];
+    if (motionRuns) {
+        impl_->velocityState = plan.finalStates[velocityRes];
+    }
+    if (taaRuns) {
+        impl_->historyStates[0] = plan.finalStates[historyRes[0]];
+        impl_->historyStates[1] = plan.finalStates[historyRes[1]];
+    } else {
+        impl_->taaThisFrame = false; // the next TAA frame starts a new history
+    }
     if (capturing) {
         impl_->readbackState = plan.finalStates[readbackRes];
         impl_->hdrReadbackState = plan.finalStates[hdrReadbackRes];
@@ -3259,6 +3556,34 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     prepassThisFrame = false;
     countingThisFrame = false;
     litThisFrame = shadowsThisFrame = atlasThisFrame = iblThisFrame = false;
+    movingDraws.clear();
+    motionObjects = 0;
+    // Task 11.2: TAA resolves the normal picture (and shows its own debug view); it needs the post chain, the motion vectors and the jitter
+    const bool taaWanted = taa.created() && post.created() && view.taa &&
+                           (view.debugView == DebugView::None || view.debugView == DebugView::ShadowAtlas || view.debugView == DebugView::TaaRejection);
+    taaResetThisFrame = taaWanted && (!taaHistoryValid || !taaThisFrame || view.resetHistory);
+    taaThisFrame = taaWanted;
+    if (!taaWanted) {
+        taaHistoryValid = false;
+    }
+    // Task 11.1: lit views write motion vectors when asked (or to show them) and jitter their projection by the Halton(2, 3) sequence
+    motionThisFrame = motion.created() && !unlitDebugView(view.debugView) && (view.motionVectors || view.debugView == DebugView::Velocity || taaWanted);
+    jitterThisFrame = (view.jitter || taaWanted) && !unlitDebugView(view.debugView);
+    jitterNdc[0] = jitterNdc[1] = 0.0f;
+    if (jitterThisFrame) {
+        jitterIndex = static_cast<uint32_t>(frames % JITTER_PHASES) + 1;
+        jitterNdc[0] = (halton(jitterIndex, 2) - 0.5f) * 2.0f / static_cast<float>(width);
+        jitterNdc[1] = (halton(jitterIndex, 3) - 0.5f) * 2.0f / static_cast<float>(height);
+    }
+    {
+        glm::mat4 jittered = glm::make_mat4(view.list.camera.viewProjection);
+        glm::mat4 shift(1.0f);
+        shift[3][0] = jitterNdc[0];
+        shift[3][1] = jitterNdc[1];
+        jittered = shift * jittered;
+        const glm::mat4 reproject = glm::make_mat4(view.list.camera.previousViewProjection) * glm::inverse(jittered);
+        std::memcpy(velocityReproject, glm::value_ptr(reproject), sizeof(velocityReproject));
+    }
     shadowCasters.clear();
     shadowCasterCount = shadowCascadeCount = shadowDrawCalls = 0;
     atlasLightCount = atlasDropped = atlasDrawCalls = 0;
@@ -3471,7 +3796,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     const auto makeRecord = [](const MeshDraw &draw, uint32_t material, bool viewModel) {
         DrawGpu record{};
         std::memcpy(record.model, draw.model, sizeof(record.model));
-        std::memcpy(record.previousModel, draw.previousModel, sizeof(record.previousModel));
+        std::memcpy(record.previousModel, previousModelOf(draw), sizeof(record.previousModel));
         const glm::mat3 normalMatrix = glm::inverseTranspose(glm::mat3(glm::make_mat4(draw.model)));
         for (int column = 0; column < 3; ++column) {
             std::memcpy(record.normalMatrix + column * 4, &normalMatrix[column][0], 3 * sizeof(float));
@@ -3523,7 +3848,7 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
             DrawGpu &mirror = frame.instanceMirror[i];
             if (frame.instanceValid[i] != 0 && mirror.material == materialIndex && mirror.flags == flags && mirror.pickId == draw.pickId &&
                 std::memcmp(mirror.model, draw.model, sizeof(mirror.model)) == 0 &&
-                std::memcmp(mirror.previousModel, draw.previousModel, sizeof(mirror.previousModel)) == 0) {
+                std::memcmp(mirror.previousModel, previousModelOf(draw), sizeof(mirror.previousModel)) == 0) {
                 endRun(i);
                 continue;
             }
@@ -3717,6 +4042,19 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
                     }
                 }
                 culling.set(static_cast<uint32_t>(&draw - view.list.draws.data()), source);
+                if (motionThisFrame && std::memcmp(draw.model, previousModelOf(draw), sizeof(draw.model)) != 0) {
+                    PreparedDraw moving; // Task 11.1: drawn into the motion vectors from the CPU (no culling: few draws move)
+                    moving.mesh = mesh;
+                    moving.indexCount = useCount;
+                    moving.firstIndex = useFirst + mesh->indexBase;
+                    moving.vertexOffset = draw.vertexOffset;
+                    moving.vertexAddress = mesh->vertexAddress;
+                    moving.indexBuffer = indexBuffer;
+                    moving.recordIndex = static_cast<uint32_t>(&draw - view.list.draws.data());
+                    moving.doubleSided = doubleSided;
+                    moving.moving = true;
+                    movingDraws.push_back(moving);
+                }
                 ++buckets[bucket].capacity;
                 ++gpuCullInstances;
                 continue;
@@ -3738,6 +4076,10 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         entry.skinFirstVertex = skinFor(draw, mesh);
         entry.indexBuffer = arena.buffer(mesh->geometry);
         const uint32_t materialFlags = materialRecords[materialIndex].info[0];
+        entry.doubleSided = (materialFlags & MATERIAL_FLAG_DOUBLE_SIDED) != 0;
+        entry.viewModel = viewModelDraw;
+        entry.moving = motionThisFrame && (materialFlags & MATERIAL_FLAG_BLEND) == 0 &&
+                       (viewModelDraw || draw.skinMatrices != nullptr || std::memcmp(draw.model, previousModelOf(draw), sizeof(draw.model)) != 0);
         drawsVisible += viewModelDraw ? 0 : 1;
         const float offset[3] = {draw.model[12] - view.list.camera.position[0], draw.model[13] - view.list.camera.position[1],
                                  draw.model[14] - view.list.camera.position[2]};
@@ -3843,10 +4185,30 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
         }
     }
 
-    // Task 10.2: the vertex stage multiplies the model with the camera's viewProjection, so every view (lit or not) has a scene record
+    for (const PreparedDraw &entry : prepared) { // Task 11.1 (after the skinned vertex addresses are known)
+        if (entry.moving) {
+            movingDraws.push_back(entry);
+        }
+    }
+
+    // Task 10.2: the vertex stage multiplies the model with the camera's viewProjection, so every view (lit or not) has a scene record.
+    // Task 11.1: with the jitter, the projection moves by a sub-pixel offset in NDC: x' = x + jitter.x * w (the same for both cameras).
     const auto writeViewMatrices = [&](SceneGpu *scene) {
-        std::copy(view.list.camera.viewProjection, view.list.camera.viewProjection + 16, scene->viewProjection);
-        std::copy(view.list.viewModel.viewProjection, view.list.viewModel.viewProjection + 16, scene->viewModelViewProjection);
+        const auto jittered = [&](const float *source, float *out) {
+            std::copy(source, source + 16, out);
+            for (int column = 0; column < 4; ++column) {
+                out[column * 4 + 0] += jitterNdc[0] * source[column * 4 + 3];
+                out[column * 4 + 1] += jitterNdc[1] * source[column * 4 + 3];
+            }
+        };
+        jittered(view.list.camera.viewProjection, scene->viewProjection);
+        jittered(view.list.viewModel.viewProjection, scene->viewModelViewProjection);
+        std::copy(view.list.camera.viewProjection, view.list.camera.viewProjection + 16, scene->viewProjectionNoJitter);
+        std::copy(view.list.camera.previousViewProjection, view.list.camera.previousViewProjection + 16, scene->previousViewProjection);
+        std::copy(view.list.viewModel.viewProjection, view.list.viewModel.viewProjection + 16, scene->viewModelNoJitter);
+        std::copy(view.list.viewModel.previousViewProjection, view.list.viewModel.previousViewProjection + 16, scene->viewModelPrevious);
+        scene->jitter[0] = jitterNdc[0];
+        scene->jitter[1] = jitterNdc[1];
     };
     if (!lit) {
         ensure(frame.sceneBuffer, frame.sceneCapacity, sizeof(SceneGpu), sizeof(SceneGpu) + 16 * sizeof(LightGpu), &frame.sceneAddress, "scene");
@@ -4308,6 +4670,16 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.occlusion", impl_->occlusionThisFrame ? 1 : 0);
     stats.setCounter("render.occlusion.occluded", impl_->culling.created() ? impl_->culling.lastOccluded() : 0); // hidden by the pyramid in the last finished frame of this slot
     stats.setCounter("render.occlusion.pyramidBytes", static_cast<int64_t>(impl_->hiz.bytes()));
+    stats.setCounter("render.motion.active", impl_->motionThisFrame ? 1 : 0); // Task 11.1
+    stats.setCounter("render.motion.frames", impl_->motionFrames);
+    stats.setCounter("render.motion.objects", impl_->motionObjects);
+    stats.setCounter("render.motion.bytes", static_cast<int64_t>(impl_->motion.bytes()));
+    stats.setCounter("render.jitter.active", impl_->jitterThisFrame ? 1 : 0);
+    stats.setCounter("render.taa.active", impl_->taaThisFrame ? 1 : 0); // Task 11.2
+    stats.setCounter("render.taa.frames", impl_->taaFrames);
+    stats.setCounter("render.taa.resets", impl_->taaResets);
+    stats.setCounter("render.taa.bytes", static_cast<int64_t>(impl_->taa.bytes()));
+    stats.setCounter("render.jitter.index", impl_->jitterThisFrame ? static_cast<int64_t>(impl_->jitterIndex) : 0);
     stats.setCounter("render.culled", impl_->drawsCulled);
     stats.setCounter("render.instances.total", impl_->instancesTotal);
     stats.setCounter("render.instances.updated", impl_->instancesUpdated);
@@ -4351,7 +4723,8 @@ void Renderer::reportStats(FrameStats &stats) const {
 
 const char *debugViewName(DebugView view) {
     static const char *const NAMES[] = {"none",     "normals",      "base_color",  "roughness", "metallic", "ao",    "emissive", "cascades",
-                                        "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id"};
+                                        "shadow_atlas", "overdraw", "light_count", "wireframe", "lighting_only", "ibl_only", "depth", "entity_id",
+                                        "velocity", "taa_rejection"};
     static_assert(std::size(NAMES) == static_cast<size_t>(DebugView::Count_));
     const size_t index = static_cast<size_t>(view);
     return index < std::size(NAMES) ? NAMES[index] : "?";
@@ -4598,6 +4971,14 @@ void registerRenderCVars(CVarRegistry &registry) {
     registry.add<double>("render.lod_bias", 0.0, "Level of detail bias: a draw may use a coarser level while its screen-space error stays within one pixel times 2^bias (+1 = twice the error; Task 10.5; read when the player starts)");
     registry.add<int64_t>("render.lod_force", -1, "Level of detail: -1 = chosen by screen-space error, N = every draw with levels uses level N (0 = never coarser; Task 10.5; read when the player starts)");
     registry.add<bool>("render.cull", true, "Skip colour-pass draws outside the camera frustum (Task 10.3; off: record every draw, the image is identical; read when the player starts)");
+    registry.add<bool>("render.motion_vectors", false, "Write per-pixel motion vectors after the lit pass (Task 11.1; TAA needs them; read when the player starts)");
+    registry.add<bool>("render.taa", true, "Temporal anti-aliasing: blend each jittered frame into a motion-compensated history (Task 11.2; turns on the motion vectors and the jitter; read when the player starts)");
+    registry.add<double>("render.taa.weight", 0.1, "The new frame's share of a TAA pixel, 0.01..1: smaller = smoother and slower to react (Task 11.2; read when the player starts)", CVAR_NONE,
+                         [](const CVarValue &value) -> std::string {
+                             const double v = std::get<double>(value);
+                             return (v >= 0.01 && v <= 1.0) ? std::string() : "must be between 0.01 and 1";
+                         });
+    registry.add<bool>("render.jitter", false, "Move the projection by a sub-pixel Halton(2, 3) offset every frame (Task 11.1; for TAA; read when the player starts)");
     registry.add<bool>("render.gpu_scene", true, "Keep the instances in a persistent GPU table and upload only the records that changed (Task 10.2; off: rebuild it every frame, the image is identical; read when the player starts)");
     // Task 5.5, cascaded shadow maps (decision 034)
     auto ranged = [&](const char *name, double defaultValue, double low, double high, const char *description) {

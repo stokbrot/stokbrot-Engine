@@ -163,7 +163,8 @@ struct MeshDraw {
     // -Z yellow, from the object-space normal), so the flat-coloured test cube needs no vertex colours.
     bool axisColors = false;
     // Task 4.3a: the object -> world matrix at the start of the current fixed tick (the extraction fills it from the transform's
-    // `previous`); the renderer uploads it with the draw for the motion vectors of Phase 11. Leave it as the identity when nothing moves.
+    // `previous`); the renderer uploads it with the draw for the motion vectors of Phase 11. Leave it as the identity when nothing moves (Task 11.1:
+    // the renderer then uses `model`, so a draw that really moved from the identity transform counts as still).
     float previousModel[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     uint32_t flags = DRAW_CASTS_SHADOW; // DrawFlags
     uint32_t owner = 0;                 // Task 5.9: who the OwnerOnly / HiddenFromOwner flags refer to
@@ -202,13 +203,15 @@ struct QuadDraw {
 // (no depth pre-pass, no depth write) additively: the brighter, the more layers; LightCount is a heat map (blue 1 to red 8 lights reaching
 // the pixel, dark grey none); Wireframe draws the triangle edges; LightingOnly shades a white, non-metal, unoccluded material without
 // emission (the light and the shadows alone); IblOnly is the light from the environment alone; Depth is a grey ramp of the distance in
-// front of the camera (white near). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
+// front of the camera (white near). Velocity (Task 11.1) shows the motion vectors: grey where nothing moves, red and green grow by 1/16 per pixel of
+// motion in x and y (the raw value in the scene target: (0.5 + pixels / 16, 0.5 + pixels / 16, 0.5)). TaaRejection (Task 11.2) shows what TAA did to
+// each pixel: red = how much the history was clipped, blue = history rejected (off screen or reset), green = motion (1 = 8 pixels). All but None, Normals, BaseColor and Wireframe use the lit shader and the shadow passes, show the raw
 // value (no exposure, no post chain, no sky) and keep every other lit view setting.
 enum class DebugView {
-    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Count_
+    None, Normals, BaseColor, Roughness, Metallic, Ao, Emissive, Cascades, ShadowAtlas, Overdraw, LightCount, Wireframe, LightingOnly, IblOnly, Depth, EntityId, Velocity, TaaRejection, Count_
 };
 // The render.debug_view names, in enum order: none, normals, base_color, roughness, metallic, ao, emissive, cascades, shadow_atlas,
-// overdraw, light_count, wireframe, lighting_only, ibl_only, depth
+// overdraw, light_count, wireframe, lighting_only, ibl_only, depth, entity_id, velocity, taa_rejection
 STOK_API const char *debugViewName(DebugView view);
 // The overlay's debug view dropdown (Task 5.10): a small ImGui window with a combo box; call it from RenderView::ui. Returns true when the
 // selection changed.
@@ -359,6 +362,21 @@ struct RenderView {
     // test every meshlet of a visible instance (frustum and normal cone) before it is drawn. Off, or without the extension (GpuDeviceInfo::meshShaders),
     // or without the depth pre-pass: the indexed indirect draws. The image is identical.
     bool meshlets = false; // off: measured slower than the indexed draws on the benchmark scenes (decision 086)
+    // Task 11.1 (render.motion_vectors, decision 092): after the lit pass, write the motion of every pixel since the last frame (RG16F, UV units) from the
+    // depth and RenderCamera::previousViewProjection, and draw the opaque and masked draws that move (MeshDraw::previousModel differs, skinned, view-model)
+    // over it (passes velocity, velocity_objects; stats render.motion.*). Lit views only; the picture is unchanged. DebugView::Velocity turns it on too.
+    bool motionVectors = false;
+    // Task 11.1 (render.jitter): move the projection of the camera and the view-model by a sub-pixel offset (Halton(2, 3), 16 phases) every frame, for
+    // the temporal anti-aliasing. The motion vectors leave the jitter out. Lit views only.
+    bool jitter = false;
+    // Task 11.2 (render.taa, decision 093): temporal anti-aliasing of lit views (pass `taa`, stats render.taa.*): the motion vectors and the jitter are on
+    // with it, and every frame is blended into a history that follows them (3x3 nearest motion, Catmull-Rom history, variance clipping in YCoCg). The
+    // post chain reads the result; readLastHdrCapture returns it too. Needs the post chain (RendererConfig::vfs). Debug views other than ShadowAtlas and
+    // TaaRejection turn it off. taaCurrentWeight is the new frame's share of a converged pixel (render.taa.weight); resetHistory starts a new history
+    // this frame (a camera cut or teleport: otherwise the old picture smears into the new one for a few frames).
+    bool taa = false;
+    float taaCurrentWeight = 0.1f;
+    bool resetHistory = false;
     // Task 10.5 (render.lod_bias, render.lod_force): level of detail of the colour pass. A draw uses the coarsest of its levels whose error stays within
     // one pixel on screen times 2^lodBias (+1 = twice the error allowed). lodForce >= 0 uses that level (clamped to what the draw has; 0 = never coarser).
     float lodBias = 0.0f;

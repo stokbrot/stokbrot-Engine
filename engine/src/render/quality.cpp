@@ -13,7 +13,8 @@ namespace stok {
 
 namespace {
 
-// low, medium, high, ultra. `high` must equal the code default of the cvar until a task deliberately turns a feature on in it.
+// low, medium, high, ultra. `high` equals the code default of every cvar (the engine default is high, decision 091): a feature that is on in
+// `high` has its cvar default on.
 constexpr std::array QUALITY_TABLE = {
     QualityPresetRow{"render.shadow.size", {"1024", "2048", "2048", "4096"}},
     QualityPresetRow{"render.shadow.pcf", {"0", "1", "1", "2"}},
@@ -21,6 +22,7 @@ constexpr std::array QUALITY_TABLE = {
     QualityPresetRow{"render.shadow.atlas_budget", {"4", "8", "16", "32"}},
     QualityPresetRow{"render.max_anisotropy", {"4", "8", "16", "16"}},
     QualityPresetRow{"render.bloom.strength", {"0", "0.04", "0.04", "0.04"}},
+    QualityPresetRow{"render.taa", {"false", "true", "true", "true"}}, // Task 11.2: +0.28 ms on `level` at 1080p (with the motion vectors)
 };
 
 constexpr const char *LEVEL_NAMES[] = {"low", "medium", "high", "ultra"};

@@ -218,6 +218,8 @@ int main(int argc, char **argv) {
     stok::World world; // entities and the stage schedule (Task 4.1); its systems come with Tasks 4.2 and 4.3b
     std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
     std::optional<stok::TestScene> testScene; // a named test scene (render.test_scene)
+    glm::mat4 testScenePrevious(1.0f);        // Task 11.1: its camera's view-projection of the last frame
+    int64_t testSceneFrames = 0;
     std::optional<stok::UploadedModel> debugModel; // a cooked model loaded by GUID (render.debug_model, Task 3.3b)
     stok::Camera debugCamera;                      // render.camera_position / render.camera_target
     std::optional<FlyCamera> flyCamera;            // Task 3.9: moves debugCamera or the test scene's camera with the input
@@ -923,6 +925,10 @@ int main(int argc, char **argv) {
         renderView.gpuCull = std::get<bool>(cvars.info("render.gpu_cull")->value);
         renderView.occlusion = std::get<bool>(cvars.info("render.occlusion")->value);
         renderView.meshlets = std::get<bool>(cvars.info("render.meshlets")->value);
+        renderView.motionVectors = std::get<bool>(cvars.info("render.motion_vectors")->value);
+        renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
+        renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
+        renderView.taaCurrentWeight = static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
         renderView.lodBias = static_cast<float>(std::get<double>(cvars.info("render.lod_bias")->value));
         renderView.lodForce = static_cast<int>(std::get<int64_t>(cvars.info("render.lod_force")->value));
         renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),
@@ -1329,9 +1335,15 @@ int main(int argc, char **argv) {
                     renderView.quads = std::span<const stok::QuadDraw>(&debugQuad, 1);
                 }
                 if (renderer && testScene) {
-                    const glm::mat4 viewProjection = stok::cameraViewProjection(
-                        testScene->camera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+                    const float aspect = static_cast<float>(renderer->width()) / static_cast<float>(renderer->height());
+                    const glm::mat4 viewProjection = stok::cameraViewProjection(testScene->camera, aspect);
                     std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
+                    // Task 11.1: the motion vectors need last frame's camera; a scene may fix it (`motion`), otherwise the fly camera's last frame counts
+                    const glm::mat4 previousViewProjection = testScene->previousCamera ? stok::cameraViewProjection(*testScene->previousCamera, aspect)
+                                                                                       : (testSceneFrames > 0 ? testScenePrevious : viewProjection);
+                    std::memcpy(renderView.list.camera.previousViewProjection, &previousViewProjection[0][0], sizeof(renderView.list.camera.previousViewProjection));
+                    testScenePrevious = viewProjection;
+                    ++testSceneFrames;
                     std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
                     renderView.list.owner = testScene->owner;

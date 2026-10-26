@@ -88,6 +88,8 @@ add_executable(stok_tests
     render/skinning_tests.cpp
     render/gpu_scene_tests.cpp
     render/prepass_tests.cpp
+    render/motion_tests.cpp
+    render/taa_tests.cpp
     render/pipeline_tests.cpp
     runtime/runtime_tests.cpp
     runtime/animation_runtime_tests.cpp
@@ -341,6 +343,12 @@ add_test(NAME golden_hud
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare>
             ${CMAKE_SOURCE_DIR}/projects/fps_game ${CMAKE_CURRENT_SOURCE_DIR}/golden ${CMAKE_BINARY_DIR}/hud_work)
 set_tests_properties(golden_hud PROPERTIES LABELS fast TIMEOUT 120)
+
+# Phase 11 (decision 091): one golden image per visual feature (motion vectors, TAA, ...); --update rewrites them
+add_test(NAME golden_visuals
+    COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/golden/visuals_golden.py
+            $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_golden_compare> ${CMAKE_CURRENT_SOURCE_DIR}/golden)
+set_tests_properties(golden_visuals PROPERTIES LABELS fast TIMEOUT 600)
 
 # Task 10.0: the performance overlay with frozen numbers at 320x180
 add_test(NAME golden_perf_overlay

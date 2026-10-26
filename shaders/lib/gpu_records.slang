@@ -53,6 +53,13 @@ struct SceneGpu {
     column_major float4x4 atlasViewProj[32]; // per tile: world -> shadow clip; tile i sits at cell (i % tilesPerRow, i / tilesPerRow)
     column_major float4x4 viewProj;          // Task 10.2: the camera's viewProjection (world -> clip), written for every view
     column_major float4x4 viewModelViewProj; // the view-model's own (draws with flag bit 1)
+    // Task 11.1, motion vectors: viewProj and viewModelViewProj carry the sub-pixel jitter (when it is on); these are the same without it, and
+    // the previous frame's (unjittered), so a vertex's motion is mul(viewProjNoJitter, world) - mul(previousViewProj, previousWorld)
+    column_major float4x4 viewProjNoJitter;
+    column_major float4x4 previousViewProj;
+    column_major float4x4 viewModelNoJitter;
+    column_major float4x4 viewModelPrevious;
+    float4 jitter;             // xy: this frame's jitter in NDC (0 without it), zw: unused
 };
 
 // Task 10.3b: what the culling pass knows about one instance slot (64 bytes, written by the CPU when the instance changes)
