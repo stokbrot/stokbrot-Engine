@@ -2,6 +2,8 @@ add_executable(stok_editor
     src/auto_cooker.cpp
     src/command_line.cpp
     src/editor_camera.cpp
+    src/code_menu.cpp
+    src/code_tools.cpp
     src/file_ops.cpp
     src/input_config.cpp
     src/editor_scene.cpp

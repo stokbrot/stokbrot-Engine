@@ -1,4 +1,5 @@
 #include "auto_cooker.hpp"
+#include "code_menu.hpp"
 #include "command_line.hpp"
 #include "console_panel.hpp"
 #include "editor_camera.hpp"
@@ -211,8 +212,11 @@ int main(int argc, char **argv) {
     std::unique_ptr<stok::Renderer> renderer; // destroyed before the device
     std::unique_ptr<EditorScene>
         scene; // the open project's start scene; destroyed before the renderer
-    std::unique_ptr<stok::GameModule> gameModule; // Task 8.2: the open project's module; one per
-                                                  // process, a library is never unloaded
+    std::unique_ptr<stok::GameModuleHost> moduleHost; // Task 8.2 / U7: the open project's module, loaded from a shadow copy so a build can
+                                                      // overwrite the original, and reloaded after Code > Build Code
+    int moduleHostSerial = 0;
+    bool moduleReloadPending = false; // a build finished while Play ran: reload after Stop
+    CodeMenu codeMenu;                // U7
     EditorCamera editorCamera;
     stok::RenderLight defaultSun = {.type = stok::LightType::Directional,
                                     .direction = {0.35f, -0.55f, -0.75f},
@@ -283,9 +287,13 @@ int main(int argc, char **argv) {
         exportProcess.publishStats(stats);
         stats.setCounter("editor.export.starts", exportStarts);
         stats.setCounter("editor.export.failures", exportFailures);
-        if (gameModule) {
-            gameModule->publishStats(stats);
+        if (moduleHost) {
+            moduleHost->publishStats(stats);
+            if (moduleHost->module()) {
+                moduleHost->module()->publishStats(stats);
+            }
         }
+        codeMenu.publishStats(stats);
         stok::publishGameModuleStats(stats);
         if (scene) {
             scene->publishStats(stats);
@@ -348,6 +356,12 @@ int main(int argc, char **argv) {
         }
     });
     shell.setPanelContent("Console", [&] { console.draw(); });
+    console.setOpenHandler([](const std::string &file, int line) { CodeMenu::openSource(file, line); });
+    codeMenu.setNotify([&](std::string text, bool isError) {
+        saveNotice = std::move(text);
+        saveNoticeIsError = isError;
+        saveNoticeTime = std::chrono::steady_clock::now();
+    });
     shell.setPanelContent("Performance",
                           [&] { perfPanel.draw(project ? project->rootDirectory() : fs::path()); });
     if (options.perfPanel) {
@@ -355,6 +369,7 @@ int main(int argc, char **argv) {
     }
     shell.setOverlay([&] {
         projectSettings.draw(project ? &*project : nullptr);
+        codeMenu.drawWindows();
         if (project) {
             sceneFiles.draw();
         }
@@ -502,6 +517,7 @@ int main(int argc, char **argv) {
     // camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
+        shell.setCodeMenu(nullptr);
         shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
@@ -521,14 +537,25 @@ int main(int argc, char **argv) {
         // module that is missing or does not match is a logged error; the project opens without it.
         const fs::path moduleFile =
             stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+        moduleHost.reset(); // the scene is new: the module registers into it again (the old library stays loaded, see GameModule)
         if (!moduleFile.empty()) {
-            if (!gameModule || gameModule->path() != moduleFile) {
-                gameModule = stok::GameModule::open(moduleFile, &error);
+            if (moduleHostSerial == 0) {
+                std::error_code cleanup;
+                fs::remove_all(userDir / "module_shadow", cleanup); // copies of earlier editor runs
             }
-            if (gameModule && !scene->useGameModule(*gameModule, &error)) {
+            moduleHost = std::make_unique<stok::GameModuleHost>(
+                moduleFile, userDir / "module_shadow" / std::to_string(++moduleHostSerial));
+            if (!moduleHost->load(scene->types(), scene->world(), &error)) {
                 STOK_LOG_ERROR(Editor, "game module: {}", error);
+                moduleHost.reset();
             }
         }
+        {
+            const auto moduleSetting = project->setting("gameModule");
+            const std::string *moduleName = moduleSetting ? std::get_if<std::string>(&*moduleSetting) : nullptr;
+            codeMenu.setProject(project->rootDirectory(), moduleName ? *moduleName : std::string(), executableDirectory(argv[0]));
+        }
+        shell.setCodeMenu([&] { codeMenu.drawMenu(); });
         const fs::path file = project->rootDirectory() / project->startScene();
         if (!scene->load(file, &error)) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
@@ -683,6 +710,7 @@ int main(int argc, char **argv) {
         }
         projectSettings.close();
         shell.setEditMenu(nullptr);
+        shell.setCodeMenu(nullptr);
         shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
@@ -1183,6 +1211,33 @@ int main(int argc, char **argv) {
         }
         playerProcess.poll();
         exportProcess.poll();
+        codeMenu.poll();
+        if (codeMenu.takeBuildSucceeded()) {
+            moduleReloadPending = true;
+        }
+        if (moduleReloadPending && scene && project && scene->playState() == EditorScene::PlayState::Stopped) {
+            STOK_PROFILE_ZONE("editor module reload");
+            moduleReloadPending = false;
+            std::string reloadError;
+            bool reloaded = false;
+            if (moduleHost) {
+                reloaded = moduleHost->reload(scene->types(), scene->world(), &reloadError);
+            } else {
+                const fs::path file = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+                if (!file.empty() && fs::exists(file)) {
+                    moduleHost = std::make_unique<stok::GameModuleHost>(file, userDir / "module_shadow" / std::to_string(++moduleHostSerial));
+                    reloaded = moduleHost->load(scene->types(), scene->world(), &reloadError);
+                    if (!reloaded) {
+                        moduleHost.reset();
+                    }
+                } else {
+                    reloadError = "the build did not produce the module named in settings.gameModule";
+                }
+            }
+            saveNotice = reloaded ? "Build finished, module reloaded." : "Build finished, but the module did not load: " + reloadError;
+            saveNoticeIsError = !reloaded;
+            saveNoticeTime = std::chrono::steady_clock::now();
+        }
         if (exportWasRunning && !exportProcess.running()) {
             exportWasRunning = false;
             const bool ok = exportProcess.lastExitCode() == 0;

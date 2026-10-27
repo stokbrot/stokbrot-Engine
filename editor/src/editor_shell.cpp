@@ -164,6 +164,9 @@ void EditorShell::drawMenuBar() {
     if (editMenu_) {
         editMenu_();
     }
+    if (codeMenu_) {
+        codeMenu_();
+    }
     if (ImGui::BeginMenu("View")) {
         for (Panel &panel : panels_) {
             ImGui::MenuItem(panel.title, nullptr, &panel.open);

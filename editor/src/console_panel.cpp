@@ -1,5 +1,6 @@
 #include "console_panel.hpp"
 
+#include "code_tools.hpp"
 #include "console_filter.hpp"
 
 #include "stok/core/frame_stats.hpp"
@@ -118,6 +119,11 @@ void ConsolePanel::drawLog() {
                 ImGui::PushStyleColor(ImGuiCol_Text, levelColor(entry.level));
                 ImGui::Text("[%s] [%s] %s", logLevelName(entry.level), entry.category.c_str(), entry.message.c_str());
                 ImGui::PopStyleColor();
+                if (openHandler_ && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                    if (const std::optional<Diagnostic> where = parseDiagnostic(entry.message)) {
+                        openHandler_(where->file, where->line);
+                    }
+                }
                 ImGui::SetItemTooltip("%.3f s after the first log line", entry.seconds); // the time is not in the line: it differs from run to run
             }
         }

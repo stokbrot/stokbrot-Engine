@@ -1,34 +1,6 @@
-#include "stok/game/game_module.hpp"
-#include "stok/scene/reflection.hpp"
-#include "stok/scene/world.hpp"
+#include "stok/game/module_parts.hpp"
 
-// The game module of {{name}} (public engine headers only). One component and one system to start from.
+// The game module of {{name}}. Nothing to edit here: every file in code/src/ registers its own components and systems through a
+// stok::ModulePart (see spin.cpp), and Code > New Component... in the editor writes such a file for you.
 
-namespace {
-
-struct Spin {
-    float degreesPerSecond = 90.0f;
-    float angle = 0.0f; // degrees turned so far
-};
-
-void registerTypes(stok::TypeRegistry &types) {
-    types.registerComponent<Spin>("{{ident}}.Spin")
-        .field("degreesPerSecond", &Spin::degreesPerSecond)
-        .range(-720.0, 720.0)
-        .tooltip("Turn speed")
-        .field("angle", &Spin::angle)
-        .tooltip("Degrees turned so far");
-}
-
-void registerSystems(stok::SystemRegistrar &systems) {
-    systems.add(stok::Stage::PostSimulation, "spin", [](stok::World &world, const stok::StageContext &context) {
-        for (const stok::Entity entity : world.registry().view<Spin>()) {
-            Spin &spin = world.registry().get<Spin>(entity);
-            spin.angle += spin.degreesPerSecond * static_cast<float>(context.dt);
-        }
-    });
-}
-
-} // namespace
-
-STOK_DEFINE_GAME_MODULE("{{ident}}", registerTypes, registerSystems, nullptr)
+STOK_DEFINE_GAME_MODULE("{{ident}}", stok::ModulePart::registerAllTypes, stok::ModulePart::registerAllSystems, nullptr)

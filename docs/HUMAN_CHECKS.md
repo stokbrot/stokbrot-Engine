@@ -208,6 +208,18 @@ Note what needs tuning (cvar and the value you prefer); the defaults and the pre
 - **Editor File > Export Game (12.2):** export from the editor to a new folder; the Console shows the cooker output and the folder runs.
 - **Still open:** the Play-in-player crash from before Phase 12: rerun it, then send the newest `.log` from `%APPDATA%\Stokbrot\crashes`.
 
+## 13. Editor usability round (U1 to U7)
+
+Windowed checks, on the real PC after rebuilding and re-installing the SDK (`cmake --preset release --fresh`, build, `cmake --install build/release --prefix C:\stokbrot-sdk`):
+
+- **U1 Play Standalone:** add a cube and a plane to a new project, press Play Standalone. Expect: no grey "Not Responding" window, the player window appears once it draws; Stop ends it.
+- **U2 Rename on create:** Entity > Add > Empty/Cube/Plane and Create Child: the name box is active right away; Enter keeps, Esc keeps the default.
+- **U3 Hierarchy:** the tree reads like the VS Code explorer (arrows, guide lines, child count, search). Tell me what looks wrong.
+- **U4 Snapping:** magnet on: Move snaps to 0.5 m, Rotate to 15 degrees, Scale to 0.1; Ctrl flips it. Does it feel right?
+- **U5 Delete:** Delete Scene... and asset Delete go to the Recycle Bin and can be restored; the start scene is refused.
+- **U6 Input tab:** Project Settings > Input: add a binding with press-a-key, save, Play uses it.
+- **U7 Code workflow:** Code > New Component (Door, a few fields), Ctrl+B (first build takes about a minute), double-click a deliberate error in the Console, fix it, the status bar says the module reloaded and the component is in Add Component. Report every step that needed guessing.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

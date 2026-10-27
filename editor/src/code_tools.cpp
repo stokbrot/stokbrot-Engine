@@ -1,0 +1,325 @@
+#include "code_tools.hpp"
+
+#include "stok/core/profile.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#include <regex>
+#include <set>
+#include <sstream>
+
+namespace fs = std::filesystem;
+
+namespace stok::editor {
+
+namespace {
+
+bool isKeyword(const std::string &word) {
+    static const std::set<std::string> KEYWORDS = {
+        "alignas", "alignof", "and", "asm", "auto", "bool", "break", "case", "catch", "char", "class", "const", "constexpr", "continue",
+        "decltype", "default", "delete", "do", "double", "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend",
+        "goto", "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "nullptr", "operator", "or", "private",
+        "protected", "public", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "template", "this", "throw",
+        "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using", "virtual", "void", "volatile", "while", "xor"};
+    return KEYWORDS.count(word) != 0;
+}
+
+const char *cppType(FieldKind kind) {
+    switch (kind) {
+    case FieldKind::Bool: return "bool";
+    case FieldKind::Int: return "int";
+    case FieldKind::Float: return "float";
+    case FieldKind::Vec3: return "glm::vec3";
+    case FieldKind::String: return "std::string";
+    }
+    return "int";
+}
+
+const char *cppDefault(FieldKind kind) {
+    switch (kind) {
+    case FieldKind::Bool: return "false";
+    case FieldKind::Int: return "0";
+    case FieldKind::Float: return "0.0f";
+    case FieldKind::Vec3: return "{0.0f, 0.0f, 0.0f}";
+    case FieldKind::String: return "{}";
+    }
+    return "0";
+}
+
+bool writeText(const fs::path &path, const std::string &text, std::string *error) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+    out.close();
+    if (!out) {
+        if (error) {
+            *error = "cannot write " + path.string();
+        }
+        return false;
+    }
+    return true;
+}
+
+std::string snakeCase(const std::string &name) {
+    std::string out;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (std::isupper(c)) {
+            if (i > 0 && (std::islower(static_cast<unsigned char>(name[i - 1])) || std::isdigit(static_cast<unsigned char>(name[i - 1])))) {
+                out += '_';
+            }
+            out += static_cast<char>(std::tolower(c));
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
+std::string forwardSlashes(fs::path path) {
+    std::string text = path.string();
+    std::replace(text.begin(), text.end(), '\\', '/');
+    return text;
+}
+
+} // namespace
+
+const char *fieldKindName(FieldKind kind) {
+    switch (kind) {
+    case FieldKind::Bool: return "bool";
+    case FieldKind::Int: return "int";
+    case FieldKind::Float: return "float";
+    case FieldKind::Vec3: return "vec3";
+    case FieldKind::String: return "string";
+    }
+    return "?";
+}
+
+std::string validateCodeName(const std::string &name) {
+    if (name.empty()) {
+        return "the name is empty";
+    }
+    if (std::isdigit(static_cast<unsigned char>(name[0]))) {
+        return "'" + name + "' starts with a digit";
+    }
+    for (const char c : name) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+            return "'" + name + "' may only contain letters, digits and _";
+        }
+    }
+    if (isKeyword(name)) {
+        return "'" + name + "' is a C++ keyword";
+    }
+    return {};
+}
+
+std::string validateComponent(const std::string &name, const std::vector<ComponentField> &fields) {
+    std::string problem = validateCodeName(name);
+    if (!problem.empty()) {
+        return "component name: " + problem;
+    }
+    std::set<std::string> seen;
+    for (const ComponentField &field : fields) {
+        problem = validateCodeName(field.name);
+        if (!problem.empty()) {
+            return "field name: " + problem;
+        }
+        if (!seen.insert(field.name).second) {
+            return "field '" + field.name + "' appears twice";
+        }
+    }
+    return {};
+}
+
+std::string generateComponentSource(const std::string &ident, const std::string &name, const std::vector<ComponentField> &fields) {
+    bool vec3 = false;
+    bool text = false;
+    for (const ComponentField &field : fields) {
+        vec3 = vec3 || field.kind == FieldKind::Vec3;
+        text = text || field.kind == FieldKind::String;
+    }
+    std::ostringstream out;
+    out << "#include \"stok/game/module_parts.hpp\"\n";
+    out << "#include \"stok/scene/reflection.hpp\"\n";
+    out << "#include \"stok/scene/world.hpp\"\n";
+    if (vec3) {
+        out << "#include <glm/vec3.hpp>\n";
+    }
+    if (text) {
+        out << "#include <string>\n";
+    }
+    out << "\n// " << name << ": generated by Code > New Component. Edit it freely; Code > Build Code (Ctrl+B) rebuilds the game module.\n\n";
+    out << "namespace {\n\nstruct " << name << " {\n";
+    for (const ComponentField &field : fields) {
+        out << "    " << cppType(field.kind) << " " << field.name << " = " << cppDefault(field.kind) << ";\n";
+    }
+    if (fields.empty()) {
+        out << "    // fields go here; register each one in registerTypes below\n";
+    }
+    out << "};\n\n";
+    out << "void registerTypes(stok::TypeRegistry &types) {\n";
+    out << "    types.registerComponent<" << name << ">(\"" << ident << "." << name << "\")";
+    for (const ComponentField &field : fields) {
+        out << "\n        .field(\"" << field.name << "\", &" << name << "::" << field.name << ")";
+    }
+    out << ";\n}\n\n";
+    out << "void registerSystems(stok::SystemRegistrar &systems) {\n";
+    out << "    systems.add(stok::Stage::PostSimulation, \"" << snakeCase(name) << "\",\n";
+    out << "                [](stok::World &world, const stok::StageContext &context) {\n";
+    out << "                    for (const stok::Entity entity : world.registry().view<" << name << ">()) {\n";
+    out << "                        " << name << " &component = world.registry().get<" << name << ">(entity);\n";
+    out << "                        (void)component;\n";
+    out << "                        (void)context;\n";
+    out << "                        // your code here: runs every simulation tick for each entity that has a " << name << "\n";
+    out << "                    }\n";
+    out << "                });\n}\n\n";
+    out << "stok::ModulePart part{registerTypes, registerSystems};\n\n} // namespace\n";
+    return out.str();
+}
+
+bool writeComponentFile(const fs::path &codeDirectory, const std::string &ident, const std::string &name,
+                        const std::vector<ComponentField> &fields, fs::path *written, std::string *error) {
+    STOK_PROFILE_ZONE("write component file");
+    const std::string problem = validateComponent(name, fields);
+    if (!problem.empty()) {
+        if (error) {
+            *error = problem;
+        }
+        return false;
+    }
+    const fs::path file = codeDirectory / "src" / (snakeCase(name) + ".cpp");
+    std::error_code ec;
+    if (fs::exists(file, ec)) {
+        if (error) {
+            *error = file.filename().string() + " exists already";
+        }
+        return false;
+    }
+    fs::create_directories(file.parent_path(), ec);
+    if (!writeText(file, generateComponentSource(ident, name, fields), error)) {
+        return false;
+    }
+    if (written) {
+        *written = file;
+    }
+    return true;
+}
+
+std::optional<Diagnostic> parseDiagnostic(const std::string &text) {
+    static const std::regex MSVC(R"(^\s*(.+?)\((\d+)(?:,\d+)?\)\s*:\s*(?:fatal )?(error|warning)\b)");
+    static const std::regex GNU(R"(^\s*(.+?):(\d+)(?::\d+)?:\s*(?:fatal )?(error|warning)\b)");
+    std::smatch match;
+    if (std::regex_search(text, match, MSVC) || std::regex_search(text, match, GNU)) {
+        Diagnostic diagnostic;
+        diagnostic.file = match[1].str();
+        diagnostic.line = std::atoi(match[2].str().c_str());
+        diagnostic.error = match[3].str() == "error";
+        return diagnostic;
+    }
+    return std::nullopt;
+}
+
+bool isCompilerMessage(const std::string &text, bool *isError) {
+    if (const std::optional<Diagnostic> diagnostic = parseDiagnostic(text)) {
+        if (isError) {
+            *isError = diagnostic->error;
+        }
+        return true;
+    }
+    static const std::regex LINKER(R"((fatal error|error) (LNK|C|D)\d+)");
+    if (std::regex_search(text, LINKER)) { // "LINK : fatal error LNK1104", "cl : ... error D8021": no file and line
+        if (isError) {
+            *isError = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+fs::path codeDirectoryOf(const fs::path &projectRoot) {
+    return projectRoot / "code";
+}
+
+fs::path findSdkRoot(const fs::path &editorDirectory) {
+    const fs::path root = editorDirectory.parent_path();
+    std::error_code ec;
+    if (!root.empty() && fs::exists(root / "lib" / "cmake" / "Stokbrot" / "StokbrotConfig.cmake", ec)) {
+        return root;
+    }
+    return {};
+}
+
+fs::path findVcvars64() {
+#ifdef _WIN32
+    char *programFilesX86 = nullptr;
+    size_t programFilesLength = 0;
+    _dupenv_s(&programFilesX86, &programFilesLength, "ProgramFiles(x86)");
+    const std::unique_ptr<char, decltype(&std::free)> programFilesOwner(programFilesX86, &std::free);
+    std::error_code ec;
+    if (programFilesX86) {
+        const fs::path vswhere = fs::path(programFilesX86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe";
+        if (fs::exists(vswhere, ec)) {
+            const std::string command = "\"\"" + vswhere.string() +
+                                        "\" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property "
+                                        "installationPath\"";
+            if (FILE *pipe = _popen(command.c_str(), "r")) {
+                std::array<char, 1024> buffer{};
+                std::string line;
+                if (std::fgets(buffer.data(), static_cast<int>(buffer.size()), pipe)) {
+                    line = buffer.data();
+                }
+                _pclose(pipe);
+                while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) {
+                    line.pop_back();
+                }
+                if (!line.empty()) {
+                    const fs::path vcvars = fs::path(line) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat";
+                    if (fs::exists(vcvars, ec)) {
+                        return vcvars;
+                    }
+                }
+            }
+        }
+        for (const char *year : {"2022", "2019"}) {
+            for (const char *edition : {"Community", "Professional", "Enterprise", "BuildTools"}) {
+                const fs::path vcvars = fs::path(programFilesX86).parent_path() / "Program Files" / "Microsoft Visual Studio" / year /
+                                        edition / "VC" / "Auxiliary" / "Build" / "vcvars64.bat";
+                if (fs::exists(vcvars, ec)) {
+                    return vcvars;
+                }
+            }
+        }
+    }
+#endif
+    return {};
+}
+
+bool writeBuildScript(const fs::path &scriptPath, const fs::path &vcvars, const fs::path &codeDirectory, const fs::path &sdkRoot,
+                      std::string *error) {
+    std::error_code ec;
+    fs::create_directories(scriptPath.parent_path(), ec);
+    const std::string code = codeDirectory.string();
+    const std::string lines[] = {
+        "@echo off",
+        "call \"" + vcvars.string() + "\" >nul",
+        "if errorlevel 1 exit /b 1",
+        "cd /d \"" + code + "\"",
+        "if not exist build\\CMakeCache.txt (",
+        "  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \"-DCMAKE_PREFIX_PATH=" + forwardSlashes(sdkRoot) + "\"",
+        "  if errorlevel 1 exit /b 1",
+        ")",
+        "cmake --build build",
+        "exit /b %errorlevel%",
+    };
+    std::string text;
+    for (const std::string &line : lines) {
+        text += line + "\r\n";
+    }
+    return writeText(scriptPath, text, error);
+}
+
+} // namespace stok::editor

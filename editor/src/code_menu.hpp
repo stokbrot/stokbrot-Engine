@@ -1,0 +1,75 @@
+#pragma once
+
+#include "code_tools.hpp"
+#include "player_process.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace stok {
+class FrameStats;
+}
+
+namespace stok::editor {
+
+// U7: the Code menu: New Component..., Build Code (Ctrl+B), Open Code Folder, plus the New Component window. Build Code runs the generated
+// build script as a child process (PlayerProcess); its output reaches the Console, where an error line opens at its file and line on a
+// double click (openSource). The editor itself reloads the module after a good build (takeBuildSucceeded).
+//
+//   code.setProject(projectRoot, "mygame", editorDirectory);         // after a project opens; empty root = none
+//   shell.setCodeMenu([&] { code.drawMenu(); });
+//   shell.setOverlay([&] { code.drawWindows(); });
+//   every frame: code.poll(); if (code.takeBuildSucceeded()) { reload the module }
+class CodeMenu {
+  public:
+    CodeMenu() : build_("the code build", "editor.code_build") {}
+
+    void setProject(const std::filesystem::path &root, const std::string &moduleName, const std::filesystem::path &editorDirectory);
+    // A message for the status bar (text, isError): set by builds and by New Component.
+    void setNotify(std::function<void(std::string, bool)> notify) { notify_ = std::move(notify); }
+
+    void drawMenu();
+    void drawWindows(); // the New Component window; call from the overlay every frame
+    // Ctrl+B (when no text field has focus)
+    void handleShortcuts();
+
+    bool startBuild(std::string *error);
+    bool building() { return build_.running(); }
+    // Collects the build's output; at its end notifies and sets the flag takeBuildSucceeded() returns once.
+    void poll();
+    bool takeBuildSucceeded();
+
+    // Opens a source file at a line in VS Code when `code` is on the PATH, else in the default program. Also used by the Console.
+    static void openSource(const std::string &file, int line);
+    void openCodeFolder();
+
+    // editor.code.builds, .build_failures, .components_created (+ editor.code_build.* of the process)
+    void publishStats(FrameStats &stats) const;
+
+    // Tests: what the window's Create button does, with these arguments.
+    bool createComponent(const std::string &name, const std::vector<ComponentField> &fields, std::string *error);
+
+  private:
+    PlayerProcess build_;
+    std::function<void(std::string, bool)> notify_;
+    std::filesystem::path projectRoot_;
+    std::string moduleName_;
+    std::filesystem::path editorDirectory_;
+    bool buildWasRunning_ = false;
+    bool buildSucceeded_ = false;
+    bool wantComponentWindow_ = false;
+    char componentName_[64] = "";
+    struct FieldRow {
+        char name[48] = "";
+        int kind = 2; // float
+    };
+    std::vector<FieldRow> rows_;
+    std::string componentError_;
+    int64_t builds_ = 0;
+    int64_t buildFailures_ = 0;
+    int64_t componentsCreated_ = 0;
+};
+
+} // namespace stok::editor

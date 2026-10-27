@@ -29,6 +29,8 @@ class ConsolePanel {
     explicit ConsolePanel(CVarRegistry &cvars, LogLevel initialLevel = LogLevel::Info) : cvars_(cvars), minimumLevel_(static_cast<int>(initialLevel)) {}
 
     void setStatsSource(std::function<void(FrameStats &)> source) { statsSource_ = std::move(source); }
+    // U7: a double click on a log line that names a source position (a compiler error) calls this with the file and the line.
+    void setOpenHandler(std::function<void(const std::string &, int)> handler) { openHandler_ = std::move(handler); }
     void recordFrame(double milliseconds);
     // Reads the log lines written since the last call (every frame, also while the panel is hidden: the log module keeps a finite history).
     void poll();
@@ -49,6 +51,7 @@ class ConsolePanel {
 
     CVarRegistry &cvars_;
     std::function<void(FrameStats &)> statsSource_;
+    std::function<void(const std::string &, int)> openHandler_;
 
     // log
     std::vector<LogEntry> entries_;

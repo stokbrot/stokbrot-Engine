@@ -77,6 +77,8 @@ public:
     // Task 6.4: a menu the open project adds to the menu bar after File (it draws its own
     // BeginMenu); empty = none.
     void setEditMenu(std::function<void()> draw) { editMenu_ = std::move(draw); }
+    // U7: the Code menu (New Component, Build Code, Open Code Folder), drawn after Edit; it draws its own BeginMenu; empty = none.
+    void setCodeMenu(std::function<void()> draw) { codeMenu_ = std::move(draw); }
     // Editor round 1: File > Save Scene (Ctrl+S) calls this; empty = the item is disabled.
     // Task 13.2: extra items at the top of the File menu (New Scene, Open Scene, Save As, Play in
     // Player); empty = none.
@@ -126,6 +128,7 @@ private:
     bool closeRequested_ = false;
     bool closeProjectRequested_ = false;
     std::function<void()> editMenu_;
+    std::function<void()> codeMenu_;
     std::function<void()> fileMenu_;
     std::function<void()> saveHandler_;
     std::function<void()> overlay_;

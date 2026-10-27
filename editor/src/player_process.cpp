@@ -1,5 +1,7 @@
 #include "player_process.hpp"
 
+#include "code_tools.hpp"
+
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
@@ -155,10 +157,12 @@ void PlayerProcess::poll() {
         }
         if (!line.empty()) {
             ++lines_;
-            if (line.find("[error]") != std::string::npos ||
-                line.find("[critical]") != std::string::npos) {
+            bool compilerError = false;
+            const bool compiler = isCompilerMessage(line, &compilerError); // U7: the build's cl/clang lines
+            if (line.find("[error]") != std::string::npos || line.find("[critical]") != std::string::npos ||
+                (compiler && compilerError)) {
                 STOK_LOG_ERROR(PlayerProc, "{}", line);
-            } else if (line.find("[warn") != std::string::npos) {
+            } else if (line.find("[warn") != std::string::npos || compiler) {
                 STOK_LOG_WARN(PlayerProc, "{}", line);
             } else {
                 STOK_LOG_INFO(PlayerProc, "{}", line);

@@ -9,14 +9,14 @@ What you will do:
 
 | Part | What you learn |
 |---|---|
-| A | Set up: SDK, x64 shell, create a project, tour of the editor |
+| A | Set up: SDK, create a project, tour of the editor |
 | B | Entities, components, cubes, colliders, duplicate, rename, light |
-| C | A player you can walk with (input file, character, camera) |
-| D | The door in C++ (stage 1), building, the editor/code loop |
+| C | A player you can walk with (input settings, character, camera) |
+| D | The door in C++ (stage 1): Code > New Component, Build Code, reload |
 | E | A button that opens it (stage 2: events) |
 | F | A hint and a popup (stage 3: UI) |
 | G | A second scene, the start scene, switching between scenes |
-| H | Play in the editor, Play in Player, problems |
+| H | Play in the editor, Play Standalone, problems |
 | I | Export |
 
 Paths: the SDK is in `C:\stokbrot-sdk`, your projects in `C:\games`. Change them if yours differ.
@@ -51,9 +51,10 @@ makes `C:\games\DoorRoom`:
 |---|---|
 | `DoorRoom.stokproj` | the project file: name, start scene, name of the game module |
 | `scenes\main.scene` | a scene (JSON text) with a camera and a sun |
-| `code\CMakeLists.txt`, `code\src\module.cpp` | your C++ game code |
+| `config\input.json` | key bindings (edit them in Project Settings > Input) |
+| `code\CMakeLists.txt`, `code\src\module.cpp`, `code\src\spin.cpp` | your C++ game code: every `.cpp` in `code\src` is part of the module |
 
-Everything else (input, UI, sounds) you add yourself later; folders are created by you when needed.
+UI and sounds you add later; the folders are created when needed.
 
 ### A3. Open it and look around
 
@@ -66,7 +67,9 @@ Start `C:\stokbrot-sdk\bin\stok_editor.exe`. In the project browser type `C:\gam
 * **Inspector** (right): the components of the selected entity. Click `Sun` and look at it.
 * **Asset browser / Console** (bottom): files of the project; log messages. Console > Log shows what the engine does.
   It should say `game module DoorRoom` once the code is built (Part D), not yet.
-* **Menus:** File (scenes, settings, Play in Player, Export), Edit (undo), Entity, View.
+* **Menus:** File (scenes incl. Rename/Delete Scene, settings, Play Standalone, Export), Edit (undo), **Code** (New Component, Build Code), Entity, View.
+* **Hierarchy** is a tree like the VS Code explorer: arrows fold children, the search box filters, and a new entity starts in rename (type a name, Enter).
+* **Snapping:** the magnet in the viewport toolbar snaps Move (0.5 m), Rotate (15 degrees) and Scale (0.1); hold **Ctrl** while dragging to flip it for one drag.
 
 Undo is **Ctrl+Z**, redo **Ctrl+Y**, save **Ctrl+S**. Save often: Stop after Play does not save for you.
 
@@ -129,28 +132,10 @@ collides) and a **PlayerCamera** (a camera that follows it and turns with the mo
 
 ### C1. Key bindings
 
-The engine reads keys only from the project's `config\input.json`. Create the folder `C:\games\DoorRoom\config` and in it
-`input.json` with this content. (It lists actions by name; the game and the engine ask "is `Interact` pressed" and never
-mention a key.)
-
-```json
-{
-  "version": 1,
-  "contexts": [
-    {
-      "name": "gameplay", "priority": 0, "blocking": false, "enabled": true,
-      "actions": [
-        { "name": "Move", "type": "axis2d",
-          "bindings": [ { "keys": { "up": "W", "down": "S", "left": "A", "right": "D" } } ] },
-        { "name": "Look", "type": "axis2d", "clamp": false,
-          "bindings": [ { "mouse": "delta", "scale": 0.003 } ] },
-        { "name": "Jump", "type": "button", "bindings": [ { "key": "Space" } ] },
-        { "name": "Interact", "type": "button", "bindings": [ { "key": "E" } ] }
-      ]
-    }
-  ]
-}
-```
+The engine reads keys only from the project's `config\input.json`, which lists actions by name (the game asks "is `Interact`
+pressed" and never mentions a key). The template already contains one with Move, Look, Jump, Run, Crouch, Interact and Pause.
+To look at or change it: **File > Project Settings... > Input**. Every action has its bindings; **+ Binding** waits for a key or
+mouse button you press, **X** removes one, **+ Action** adds an action. Leave it as it is for this tutorial.
 
 ### C2. The player entity
 
@@ -178,12 +163,19 @@ Nothing visible when you press Play? Check there is exactly one active Camera an
 Up to now you used only what the engine has. A door that slides is *your game*, so you write a **component** (its data) and
 a **system** (code that runs every tick).
 
-### D1. The module file
+### D1. A new component
 
-Open `C:\games\DoorRoom\code\src\module.cpp` and **replace the whole file** with this:
+1. **Code > New Component...**. Name `Door`. Click **+ Field** five times and add: `open` (bool), `closedY` (float), `openHeight`
+   (float), `speed` (float), `progress` (float). **Create**.
+2. The editor writes `code\src\door.cpp` and opens it (in VS Code when `code` is on your PATH, else in the default program). It
+   holds the struct, its registration and an empty system with the comment `your code here`. You never edit `module.cpp` or
+   CMake: every `.cpp` in `code\src` joins the module by itself (`stok::ModulePart`, decision 115).
+
+The generated file is a good start. For this tutorial replace **the whole `door.cpp`** with the finished version (defaults, tooltips
+and the movement):
 
 ```cpp
-#include "stok/game/game_module.hpp"
+#include "stok/game/module_parts.hpp"
 #include "stok/game/gameplay.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/world.hpp"
@@ -235,7 +227,7 @@ void registerSystems(stok::SystemRegistrar &systems) {
 
 } // namespace
 
-STOK_DEFINE_GAME_MODULE("DoorRoom", registerTypes, registerSystems, nullptr)
+stok::ModulePart part{registerTypes, registerSystems};
 ```
 
 How to read it:
@@ -246,28 +238,20 @@ How to read it:
 * `registerSystems` adds a function that the engine calls every tick, in the stage **PostSimulation** (after physics).
   It loops over all entities that have a `Door`, moves `progress` toward the target by `speed * dt` (`dt` = seconds
   of this tick), and puts the entity at `closedY + progress`.
-* `STOK_DEFINE_GAME_MODULE("DoorRoom", ...)` exports it all. The name must equal `gameModule` in `DoorRoom.stokproj`
-  (the template already set it).
+* `stok::ModulePart part{...}` hands both functions to the module. `module.cpp` collects every part.
 
 ### D2. Build it
 
-In an **x64** VS shell:
+**Code > Build Code** (or **Ctrl+B**). The first build configures CMake (it finds Visual Studio's C++ tools itself, no special
+shell needed) and takes a minute. The Console shows the compiler output. *You see:* `Build finished, module reloaded.` in the
+status bar. Errors are red lines with file and line: **double-click** one to open the file at that line, fix, **Ctrl+B** again.
 
-```
-cd C:\games\DoorRoom
-cmake -S code -B code\build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\stokbrot-sdk
-cmake --build code\build
-```
-
-*You see:* `DoorRoom.dll` appears in `C:\stokbrot-sdk\bin` (next to the exe, that is where the engine looks).
-A compile error shows file and line; fix and rebuild (only the second command).
-
-**The loop you will repeat:** edit code, build, **restart the editor** (the editor loads the dll once when it opens
-the project). A running *player* picks up a rebuilt dll by itself.
+The editor reloads the module by itself when you are not in Play (values of existing components are kept); no restart. Builds need
+the installed SDK (the editor must start from `C:\stokbrot-sdk\bin`); an editor started from the engine's own build folder says so.
 
 ### D3. Put it on the door
 
-Restart the editor, open the project. Console > Log: `game module DoorRoom`. Select `door`, **Add Component >
+Console > Log: `game module DoorRoom`. Select `door`, **Add Component >
 DoorRoom.Door** (and, so physics follows the movement, **Add Component > RigidBody** with `kind` = **Kinematic**: a
 door that moves but is not pushed around). Set **closedY = 1.5**: the Transform's y of the shut door. (The system puts the
 door at closedY + progress, so closedY must be the y you placed it at, or it jumps.)
@@ -288,7 +272,7 @@ component, and a *message* from the button to the door. The engine has **events*
 
 ### E1. The code
 
-In `module.cpp` make these changes (or replace the whole file with the full one in Part F, which includes
+In `door.cpp` make these changes (or replace the whole file with the full one in Part F, which includes
 everything):
 
 Below `struct Door` add:
@@ -375,9 +359,9 @@ What it does:
 * The handler in **door_handlers** sets `open` on the receiver. `callbacksStale` is true on the first tick and after
   every code reload: handlers and timers belong to the old code, so you register them again then.
 
-### E2. Build, restart, place the button
+### E2. Build, place the button
 
-Build (D2), restart the editor.
+Build (**Ctrl+B**); the module reloads.
 
 1. **Entity > Add > Cube**, name `button`, position `2, 1, -2.75`, scale `0.3, 0.3, 0.1` (a small plate on the right wall,
    facing you; no collider needed).
@@ -468,10 +452,10 @@ body {
 
 ### F2. The final code
 
-Replace `module.cpp` completely with this (stages 1 and 2 plus the UI; the button now has `message`, `prompt`, `seconds`):
+Replace `door.cpp` completely with this (stages 1 and 2 plus the UI; the button now has `message`, `prompt`, `seconds`):
 
 ```cpp
-#include "stok/game/game_module.hpp"
+#include "stok/game/module_parts.hpp"
 #include "stok/game/gameplay.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/world.hpp"
@@ -615,16 +599,16 @@ void registerSystems(stok::SystemRegistrar &systems) {
 
 } // namespace
 
-STOK_DEFINE_GAME_MODULE("DoorRoom", registerTypes, registerSystems, nullptr)
+stok::ModulePart part{registerTypes, registerSystems};
 ```
 
 New in this stage: `uiShow` / `uiHide` show and hide a document by its file name (`prompt` = `ui\prompt.rml`);
 `uiSetText(doc, elementId, text)` changes text; `after(seconds, function)` runs something later (here: hide the
 popup) and `cancel` stops such a timer (pressing twice does not hide the second popup early).
 
-### F3. Build, restart, try
+### F3. Build, try
 
-Build (D2), restart the editor, open the project, select `button` and look at the new fields (`message`, `prompt`,
+Build (**Ctrl+B**), select `button` and look at the new fields (`message`, `prompt`,
 `seconds`; change them if you like). **Ctrl+S**, **Play**: walk close to the plate: *"Press E to use"* in the lower middle;
 press **E**: the hint goes, *"Door opened"* appears at the top for 2.5 s, the door slides up.
 
@@ -654,7 +638,7 @@ and is used by the player and by the exported game.
 
 ### G3. Which scene runs when
 
-* **Play** (editor) and **Play in Player** run the scene that is open in the editor now.
+* **Play** (editor) and **Play Standalone** run the scene that is open in the editor now.
 * The player started alone (`stok_player.exe --project C:\games\DoorRoom`, or the exported game) opens `startScene`; with
   `--scene C:\games\DoorRoom\scenes\outside.scene` it opens that file instead.
 * **Honest limit:** a running game cannot yet load another scene by itself (the game façade has no "load scene" call).
@@ -667,24 +651,23 @@ and is used by the player and by the exported game.
 
 ### H1. Two ways to play
 
-| | Play | Play in Player |
+| | Play | Play Standalone |
 |---|---|---|
 | Where | inside the editor window | its own window: the real `stok_player.exe` |
 | Starts | instantly, runs the open scene | saves the scene, starts the player, which loads the project like the shipped game |
-| Use for | quick tests | what the game really looks like; code reload (rebuild while it runs) |
+| Use for | quick tests | what the game really looks like (resolution, UI scale, startup) |
 
-Play in Player: File menu or the toolbar. If the window stays black for a while at first, wait a few seconds: it is
-loading and cooking the assets. (Older editors froze the player here by not reading its log; fixed in the build
-of 2026-10-27. If you still see a black window that wakes up only when you close the editor, you run an old SDK:
-rebuild and install it again.)
+Play Standalone: File menu or the toolbar (it shows *Standalone running* with a Stop button while the window is open). The
+player window stays hidden until it draws its first frame, so there is no grey "Not Responding" window while it loads.
 
 ### H2. Troubleshooting
 
 | Problem | Cause and fix |
 |---|---|
-| `DoorRoom.Door` / `.Button` are not in **Add Component** | The editor did not load the dll. Console > Log: `<name>.dll does not exist` or no `game module DoorRoom` line. Build it (D2) so that `DoorRoom.dll` is in `C:\stokbrot-sdk\bin`, then restart the editor. |
-| Build: `Could not find a package configuration file provided by "Stokbrot"` | `-DCMAKE_PREFIX_PATH` must be the SDK folder (the one that holds `lib\cmake\Stokbrot`). |
-| Build: wrong architecture / 32 bit errors | Use an x64 VS shell, delete `code\build`, configure again. |
+| `DoorRoom.Door` / `.Button` are not in **Add Component** | The editor did not load the dll. Console > Log: `<name>.dll does not exist` or no `game module DoorRoom` line. Build it (**Ctrl+B**) so that `DoorRoom.dll` is in `C:\stokbrot-sdk\bin`; the editor loads it after the build. |
+| Ctrl+B says the editor is not an installed SDK | You started the editor from the engine's build folder. Start `stok_editor.exe` from the SDK's `bin` (A1). |
+| Ctrl+B says Visual Studio's C++ tools were not found | Install "Desktop development with C++" (Build Tools are enough). |
+| Build errors about the SDK package or the architecture | Delete `code\build` and press Ctrl+B again; the SDK must be a 64 bit Release install. |
 | The engine refuses the module (other build flavour) | Build the module in **Release** against a Release SDK. |
 | Everything is a checkerboard | That is the stand-in drawn for cubes without a model; fine. Nothing at all visible: `scale` not 0, press **F**. |
 | Prompt never appears | Player entity not named exactly `player`, or you are farther than `radius` (distance to the button's center, including height), or `once` is ticked and the button was used (`presses`). |
@@ -693,8 +676,9 @@ rebuild and install it again.)
 | WASD does nothing | `config\input.json` is missing, or `playerControlled` is not ticked. |
 | You walk through the door | The door needs a **Collider** and a **RigidBody** with `kind` **Kinematic**. |
 | The door jumps to a wrong height at the start | `closedY` must equal the door's `position.y`. |
-| I changed the C++ code | Build (D2), restart the editor. A running player reloads the dll by itself. |
+| I changed the C++ code | Ctrl+B. The editor reloads the module; a running player reloads the dll by itself. |
 | Black window with a loading cursor that wakes up after closing the editor | Old editor build (it did not read the player's output). Update the SDK. |
+| I want to remove a scene or asset | File > Delete Scene... / right-click an asset > Delete. Both go to the Recycle Bin, so you can restore them. |
 
 ---
 
@@ -723,13 +707,13 @@ and a current driver. (The player shows a message with the reason if it cannot s
 ## What you learned (and where to go next)
 
 * The vocabulary: **entity**, **component**, **system**, **event**, **scene**, **project**, **module**.
-* The loop: edit in the editor (save with Ctrl+S) / edit code (build, restart editor) / test with Play or Play in Player / export.
+* The loop: edit in the editor (save with Ctrl+S) / edit code (Ctrl+B, the module reloads) / test with Play or Play Standalone / export.
 * Where things live:
 
 | What | Where |
 |---|---|
 | scenes | `scenes\*.scene` |
-| code | `code\src\module.cpp` |
+| code | `code\src\*.cpp` (one file per component, added with Code > New Component) |
 | key bindings | `config\input.json` |
 | UI | `ui\*.rml`, `ui\*.rcss`, `ui\fonts\*.ttf` |
 | the project file (start scene, module name) | `DoorRoom.stokproj` |

@@ -118,3 +118,5 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [112](112-pak-archive.md) | Pak archive (.stokpak) | accepted (Task 12.1a) |
 | [113](113-export-pak-zip.md) | Export: pak, zip, read-only folder | accepted (Task 12.2) |
 | [114](114-engine-sdk.md) | Engine SDK (install, package, templates) | accepted (Task 12.4) |
+| [115](115-module-parts.md) | Module parts | accepted (Task U7) |
+| [116](116-code-menu-build.md) | Code menu and in-editor build | accepted (Task U7) |

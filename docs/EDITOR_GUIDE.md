@@ -20,8 +20,8 @@ The window title and the status bar show the project name. A trailing ` *` means
 
 | Panel | What it does |
 |---|---|
-| **Hierarchy** (left) | The entity tree. Click selects. `+ Entity` creates, right click gives Create Child / Delete, drag one entity onto another to make it a child (drop on empty space = root). |
-| **Viewport** (middle) | The scene as the renderer draws it. Toolbar: Move (W), Rotate (E), Scale (R), Play, Pause/Resume, Stop. |
+| **Hierarchy** (left) | The entity tree (arrows fold children, guide lines, a kind tag and child count, a search box). Click selects; selecting in the viewport unfolds the parents. `+ Entity` creates and starts in rename (Enter keeps the name, Esc keeps the default); right click gives Create Child / Delete; drag one entity onto another to make it a child (drop on empty space = root). |
+| **Viewport** (middle) | The scene as the renderer draws it. Toolbar: Move (W), Rotate (E), Scale (R), the snap magnet (Move 0.5 m, Rotate 15 degrees, Scale 0.1; **Ctrl** while dragging flips it; cvars `editor.snap.*`), Play, Pause/Resume, Stop, Play Standalone. |
 | **Inspector** (right) | Every component of the selected entity, a widget per field. `Add Component` at the bottom; right click a component header to remove it. |
 | **Assets** (bottom tab) | Tiles for everything in `assets/`, name and type filter, size slider, cook progress. |
 | **Console** (bottom tab) | Tabs: Log (level, category and text filter), CVars (edit values live), Stats (frame times and counters). |
@@ -78,12 +78,12 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 ## 5. Menus
 
 * **File:** New Scene (asks for a name, saves into `scenes/`), Open Scene... (lists every `.scene` under the project;
-  double click), Save Scene (Ctrl+S), Save Scene As..., Play in Player, Project Settings... (start scene is a
+  double click), Save Scene (Ctrl+S), Save Scene As..., Rename Scene..., Delete Scene... (Recycle Bin; the start scene is refused), Play Standalone, Project Settings... (its **Input** tab edits `config/input.json`: actions, bindings, press-a-key capture) (start scene is a
   dropdown of the same list, plus the `settings` table of the `.stokproj`), Close Project, Exit. The open scene's
   name is in the window title, the status bar and a dropdown in the viewport toolbar (click it to switch scenes).
   New / Open / Close Project / Exit / the window's close button ask **Save / Discard / Cancel** first when the
   scene has unsaved changes (` *`).
-* **Play in Player** (File menu and toolbar): saves the scene and starts `stok_player.exe` (next to the editor) in its
+* **Play Standalone** (File menu and toolbar; the player window stays hidden until its first frame): saves the scene and starts `stok_player.exe` (next to the editor) in its
   own window with `--project` and `--scene`. Its log lines appear in the Console (category `player`). Only one at a time.
 * **Play** (toolbar) runs the game inside the editor with the gameplay façade, physics and audio. Click in the
   viewport to give the mouse to the game (look, shoot, E to use); **Esc** gives it back. Sound and UI are drawn by a
@@ -91,15 +91,16 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 * **Entity** menu and **+ Entity**: Empty, Cube, Plane (a grey default material; the files are written to
   `assets/primitives/` and cooked), Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
 * **Edit:** Undo, Redo.
+* **Code** (needs a project with a `code/` folder): **New Component...** (name and fields, writes `code/src/<name>.cpp`), **Build Code** (Ctrl+B: runs CMake and the compiler as a child process, output in the Console, double-click an error to open it at its line; the module is reloaded after a good build), **Open Code Folder**. Building needs the editor to run from an installed SDK (decisions 115, 116).
 * **View:** show/hide panels, Reset Layout.
 * **Help:** About.
 
 ## 6. Game modules and data files
 
-* The game's C++ code is a DLL (`stokGetGameModule()`, see `stok/game/game_module.hpp`). When a project opens, the
-  editor looks for the module next to the editor exe (`findGameModuleFile`) and loads it **once**. Components the
-  game registers appear in the Hierarchy/Inspector (`Add Component`) with no editor code. After rebuilding
-  the game, **restart the editor**; there is no module hot reload in the editor (the player has it).
+* The game's C++ code is a DLL (`stokGetGameModule()`, see `stok/game/game_module.hpp`), made of several `.cpp` files that each register
+  themselves with a `stok::ModulePart` (`stok/game/module_parts.hpp`). When a project opens, the editor looks for the module next to
+  the editor exe (`findGameModuleFile`) and loads it. Components the game registers appear in `Add Component` with no editor
+  code. **Code > Build Code** rebuilds and reloads the module (component values are kept); this is skipped while Play runs.
 * Data files live in `project://data` (JSON, `DataStore`, decision 064) and reload when they change in the
   **player**. The editor has no data file editor: use a text editor.
 * The editor does not run the game's own systems differently from the player: Play uses the same fixed-tick /

@@ -92,6 +92,7 @@ public:
     // Task 6.5: the gizmo, the toolbar and the click that asks for a pick
     ViewportTools &tools() { return tools_; }
     World &world() { return world_; }
+    TypeRegistry &types() { return types_; } // U7: the game module registers into it
     // Task 6.6: the Assets panel
     AssetBrowser &assetBrowser() { return browser_; }
     // Editor round 1: an asset was cooked (again) in the background: reads its cooked file again;
