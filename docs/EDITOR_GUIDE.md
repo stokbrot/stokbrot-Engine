@@ -20,7 +20,7 @@ The window title and the status bar show the project name. A trailing ` *` means
 
 | Panel | What it does |
 |---|---|
-| **Hierarchy** (left) | The entity tree (arrows fold children, guide lines, a kind tag and child count, a search box). Click selects; selecting in the viewport unfolds the parents. `+ Entity` creates and starts in rename (Enter keeps the name, Esc keeps the default); right click gives Create Child / Delete; drag one entity onto another to make it a child (drop on empty space = root). |
+| **Hierarchy** (left) | The entity tree (arrows fold children, guide lines, a kind tag and child count, a search box). Click selects; selecting in the viewport unfolds the parents. `+ Entity` opens the premade list (Empty, 3D Objects, Lights, Camera, Player) and selects the new entity; rename with F2 or a double click; right click gives Create Child / Delete; drag one entity onto another to make it a child (drop on empty space = root). |
 | **Viewport** (middle) | The scene as the renderer draws it. Toolbar: Move (W), Rotate (E), Scale (R), the snap magnet (Move 0.5 m, Rotate 15 degrees, Scale 0.1; **Ctrl** while dragging flips it; cvars `editor.snap.*`), Play, Pause/Resume, Stop, Play Standalone. |
 | **Inspector** (right) | Every component of the selected entity, a widget per field. `Add Component` at the bottom; right click a component header to remove it. |
 | **Assets** (bottom tab) | Tiles for everything in `assets/`, name and type filter, size slider, cook progress. |
@@ -88,9 +88,8 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 * **Play** (toolbar) runs the game inside the editor with the gameplay façade, physics and audio. Click in the
   viewport to give the mouse to the game (look, shoot, E to use); **Esc** gives it back. Sound and UI are drawn by a
   simple ImGui overlay, not by RmlUi, so it can look different from the player.
-* **Entity** menu and **+ Entity**: Empty, Cube, Plane (a grey default material; the files are written to
-  `assets/primitives/` and cooked), Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
-* **Edit:** Undo, Redo.
+* **+ Entity** (Hierarchy; also the right click menu): **Empty**; **3D Objects** Cube, Sphere, Plane (a grey default material and a static collider; the files are written to `assets/primitives/` and cooked); **Lights** Directional, Point, Spot; **Camera**; **Player (first person)**: a `Player` with a walking `CharacterController` and a `Player Camera` that looks through its eyes (other cameras are switched off, so this view renders). Each is one undo step and the new entity is selected, not renamed.
+* **Edit:** Undo, Redo, Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
 * **Code** (needs a project with a `code/` folder): **New Component...** (name and fields, writes `code/src/<name>.cpp` in the `stok/game.hpp` form: struct, empty `update`, `STOK_COMPONENT`), **Build Code** (Ctrl+B: runs CMake and the compiler as a child process, output in the Console, double-click an error to open it at its line; the module is reloaded after a good build), **Open Code Folder**. The code is also built when you save a file under `code/src/` (cvar `editor.code.auto_build`, decision 118), and once when a project opens without a built module. Building needs the editor to run from an installed SDK (decisions 115, 116).
 * **View:** show/hide panels, Reset Layout.
 * **Help:** About.

@@ -15,6 +15,11 @@ class FrameStats;
 
 namespace stok::editor {
 
+// The premade entities of the + Entity menu (decision 120).
+enum class EntityPreset { Empty, Camera, DirectionalLight, PointLight, SpotLight, Player };
+
+const char *presetName(EntityPreset preset);
+
 struct HierarchyRow {
     Entity entity = entt::null;
     int depth = 0;
@@ -53,7 +58,14 @@ public:
     // root). Not selected.
     Entity createEntity(std::string name, Entity parent = entt::null);
     // Task 13.4: createEntity plus a MeshRenderer showing `model`, as ONE undo step.
-    Entity createPrimitive(std::string name, const Guid &model, Entity parent = entt::null);
+    // With `solid` the entity also gets a static box/sphere Collider that fits the primitive
+    // (`sphere`: radius 0.5, else half extents 0.5; a plane is thin) so a player can stand on it.
+    Entity createPrimitive(std::string name, const Guid &model, Entity parent = entt::null,
+                           bool solid = false, bool sphere = false, bool plane = false);
+    // A premade entity as ONE undo step; the first entity it makes is returned (the Player: the
+    // capsule "Player", plus a root "Player Camera"; other active cameras are switched off so the
+    // player's view renders).
+    Entity createPreset(EntityPreset preset, Entity parent = entt::null);
     // Task 13.5: a copy of the entity and its subtree (new Ids, name + " (copy)", same parent) as
     // one undo step; entt::null when refused.
     Entity duplicate(Entity entity);

@@ -247,7 +247,6 @@ void ScenePanels::drawHierarchy() {
     }
     if (toCreateUnder != entt::null) {
         editing_.select(editing_.createEntity("New Entity", toCreateUnder));
-        beginRename(editing_.selected()); // a new entity is named right away
     }
     if (toDestroy != entt::null) {
         editing_.destroyEntity(toDestroy);
@@ -270,19 +269,32 @@ void ScenePanels::beginRename(Entity entity) {
     std::snprintf(renameText_, sizeof(renameText_), "%s", editing_.label(entity).c_str());
 }
 
-// The shared items of the "+ Entity" list and the Entity menu.
+// The items of the "+ Entity" list: premade entities, grouped. The new entity is selected, not
+// renamed (F2 or a double click renames).
 void ScenePanels::drawAddEntityItems() {
-    if (ImGui::MenuItem("Empty")) {
-        editing_.select(editing_.createEntity("New Entity"));
-        beginRename(editing_.selected());
-    }
-    for (const PrimitiveKind kind : ALL_PRIMITIVES) {
-        if (ImGui::MenuItem(primitiveName(kind), nullptr, false,
-                            static_cast<bool>(addPrimitive_))) {
-            addPrimitive_(kind);
-            beginRename(editing_.selected());
+    const auto preset = [this](EntityPreset kind, const char *label) {
+        if (ImGui::MenuItem(label)) {
+            editing_.select(editing_.createPreset(kind));
         }
+    };
+    preset(EntityPreset::Empty, "Empty");
+    if (ImGui::BeginMenu("3D Objects")) {
+        for (const PrimitiveKind kind : ALL_PRIMITIVES) {
+            if (ImGui::MenuItem(primitiveName(kind), nullptr, false,
+                                static_cast<bool>(addPrimitive_))) {
+                addPrimitive_(kind);
+            }
+        }
+        ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Lights")) {
+        preset(EntityPreset::DirectionalLight, "Directional Light");
+        preset(EntityPreset::PointLight, "Point Light");
+        preset(EntityPreset::SpotLight, "Spot Light");
+        ImGui::EndMenu();
+    }
+    preset(EntityPreset::Camera, "Camera");
+    preset(EntityPreset::Player, "Player (first person)");
 }
 
 void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const FieldInfo &field) {
@@ -479,23 +491,13 @@ void ScenePanels::drawEditMenu() {
         !typing &&
         (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteGlobal) ||
          ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal));
+    bool doDuplicateMenu = false;
     if (ImGui::BeginMenu("Edit")) {
         doUndo |= ImGui::MenuItem("Undo", "Ctrl+Z", false, editing_.canUndo());
         doRedo |= ImGui::MenuItem("Redo", "Ctrl+Y", false, editing_.canRedo());
-        ImGui::EndMenu();
-    }
-    const bool doDuplicate =
-        !typing && editing_.selected() != entt::null &&
-        ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal);
-    if (ImGui::BeginMenu("Entity")) {
-        if (ImGui::BeginMenu("Add")) {
-            drawAddEntityItems();
-            ImGui::EndMenu();
-        }
+        ImGui::Separator();
         const bool has = editing_.selected() != entt::null;
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, has)) {
-            editing_.duplicate(editing_.selected());
-        }
+        doDuplicateMenu = ImGui::MenuItem("Duplicate", "Ctrl+D", false, has);
         if (ImGui::MenuItem("Rename", "F2", false, has)) {
             beginRename(editing_.selected());
         }
@@ -504,6 +506,10 @@ void ScenePanels::drawEditMenu() {
         }
         ImGui::EndMenu();
     }
+    const bool doDuplicate =
+        doDuplicateMenu ||
+        (!typing && editing_.selected() != entt::null &&
+         ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal));
     if (doDuplicate) {
         editing_.duplicate(editing_.selected());
     }

@@ -19,11 +19,11 @@ namespace stok::editor {
 //   ensurePrimitiveAssets(project->rootDirectory(), PrimitiveKind::Cube, &error);   // writes the
 //   two files if they are not there yet editing.createPrimitive("Cube",
 //   primitiveGuid(PrimitiveKind::Cube));
-enum class PrimitiveKind { Cube, Plane };
+enum class PrimitiveKind { Cube, Sphere, Plane };
 
-constexpr std::array<PrimitiveKind, 2> ALL_PRIMITIVES = {PrimitiveKind::Cube, PrimitiveKind::Plane};
+constexpr std::array<PrimitiveKind, 3> ALL_PRIMITIVES = {PrimitiveKind::Cube, PrimitiveKind::Sphere, PrimitiveKind::Plane};
 
-const char *primitiveName(PrimitiveKind kind); // "Cube", "Plane"
+const char *primitiveName(PrimitiveKind kind); // "Cube", "Sphere", "Plane"
 Guid primitiveGuid(PrimitiveKind kind);
 // The folder below the project root and the file name: "assets/primitives/cube.glb".
 std::string primitiveSourcePath(PrimitiveKind kind);

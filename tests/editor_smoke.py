@@ -370,7 +370,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (files_dir / "CubeProject.stokproj").rename(files_dir / "FilesProject.stokproj")
     scene_run = run(*common, "--project", str(files_dir / "FilesProject.stokproj"), "--frames", "40",
                     "--test-do", "3:add_cube", "--test-do", "5:new_scene", "--test-do", "8:answer_discard", "--test-do", "10:save_as:scenes/made",
-                    "--test-do", "12:add_cube", "--test-do", "14:add_plane", "--test-do", "16:select:Cube", "--test-do", "18:duplicate", "--test-do", "20:close",
+                    "--test-do", "12:add_cube", "--test-do", "14:add_plane", "--test-do", "15:add_sphere", "--test-do", "15:add_preset:Player", "--test-do", "16:select:Cube", "--test-do", "18:duplicate", "--test-do", "20:close",
                     "--test-do", "22:answer_cancel")
     c = counters(stats)
     check("the scene files run exits 0 with zero validation messages and no log errors", scene_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0
@@ -379,8 +379,8 @@ with tempfile.TemporaryDirectory() as tmp:
           c.get("editor.files.prompts") == 2 and c.get("editor.files.discards") == 1 and c.get("editor.files.cancels") == 1 and c.get("editor.files.save_as") == 1
           and c.get("editor.scene.new") == 1, str({k: v for k, v in c.items() if k.startswith("editor.files") or k.startswith("editor.scene")}))
     check("the named scene file and both primitive assets exist", (files_dir / "scenes" / "made.scene").exists() and (files_dir / "assets" / "primitives" / "cube.glb").exists()
-          and (files_dir / "assets" / "primitives" / "plane.glb.meta").exists())
-    check("the scene has plane, cube and the copy", c.get("scene.entities") == 3, str(c.get("scene.entities")))
+          and (files_dir / "assets" / "primitives" / "sphere.glb").exists() and (files_dir / "assets" / "primitives" / "plane.glb.meta").exists())
+    check("the scene has plane, sphere, cube, the copy, the player and its camera", c.get("scene.entities") == 6, str(c.get("scene.entities")))
 
     # Task 12.2: File > Export Game runs `stok_cooker export --zip` as a child process; the headless run waits for it
     export_dir = tmp / "editor_export"

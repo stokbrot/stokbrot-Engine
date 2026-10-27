@@ -77,14 +77,100 @@ Entity SceneEditing::createEntity(std::string name, Entity parent) {
     return entity;
 }
 
-Entity SceneEditing::createPrimitive(std::string name, const Guid &model, Entity parent) {
+Entity SceneEditing::createPrimitive(std::string name, const Guid &model, Entity parent,
+                                     bool solid, bool sphere, bool plane) {
     Entity entity = entt::null;
     recorded([&] {
         entity = createEntityNow(std::move(name), parent);
         world_.registry().emplace<MeshRenderer>(entity, MeshRenderer{model});
+        if (solid) {
+            Collider collider;
+            if (sphere) {
+                collider.shape = ColliderShape::Sphere;
+            } else if (plane) {
+                collider.halfExtents = {5.0f, 0.05f, 5.0f}; // the plane is 10 x 10 m
+            }
+            world_.registry().emplace<Collider>(entity, collider);
+        }
         return true;
     });
     STOK_LOG_INFO(Editor, "created primitive {}", label(entity));
+    return entity;
+}
+
+const char *presetName(EntityPreset preset) {
+    switch (preset) {
+    case EntityPreset::Empty: return "Empty";
+    case EntityPreset::Camera: return "Camera";
+    case EntityPreset::DirectionalLight: return "Directional Light";
+    case EntityPreset::PointLight: return "Point Light";
+    case EntityPreset::SpotLight: return "Spot Light";
+    case EntityPreset::Player: return "Player";
+    }
+    return "Entity";
+}
+
+Entity SceneEditing::createPreset(EntityPreset preset, Entity parent) {
+    Entity entity = entt::null;
+    recorded([&] {
+        entt::registry &reg = world_.registry();
+        entity = createEntityNow(presetName(preset), parent);
+        switch (preset) {
+        case EntityPreset::Empty:
+            break;
+        case EntityPreset::Camera:
+            reg.emplace<CameraComponent>(entity);
+            reg.get<Transform>(entity).position = {0.0f, 2.0f, 5.0f};
+            break;
+        case EntityPreset::DirectionalLight: {
+            LightComponent light;
+            light.kind = LightKind::Directional;
+            light.intensity = 3.0f;
+            light.castsShadows = true;
+            reg.emplace<LightComponent>(entity, light);
+            Transform &t = reg.get<Transform>(entity);
+            t.position = {0.0f, 10.0f, 0.0f};
+            t.rotation = glm::angleAxis(glm::radians(-45.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+            break;
+        }
+        case EntityPreset::PointLight: {
+            LightComponent light;
+            light.kind = LightKind::Point;
+            light.intensity = 20.0f;
+            light.range = 10.0f;
+            reg.emplace<LightComponent>(entity, light);
+            reg.get<Transform>(entity).position = {0.0f, 2.5f, 0.0f};
+            break;
+        }
+        case EntityPreset::SpotLight: {
+            LightComponent light;
+            light.kind = LightKind::Spot;
+            light.intensity = 40.0f;
+            light.range = 15.0f;
+            reg.emplace<LightComponent>(entity, light);
+            Transform &t = reg.get<Transform>(entity);
+            t.position = {0.0f, 4.0f, 0.0f};
+            t.rotation = glm::angleAxis(glm::radians(-90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+            break;
+        }
+        case EntityPreset::Player: {
+            reg.emplace<CharacterController>(entity).playerControlled = true;
+            // The camera rig writes the world pose of the camera, so it is a root, not a child.
+            const Entity eye = createEntityNow("Player Camera", entt::null);
+            reg.emplace<CameraComponent>(eye);
+            reg.emplace<PlayerCamera>(eye);
+            reg.get<Transform>(eye).position = {0.0f, 1.6f, 0.0f};
+            for (const Entity other : reg.view<CameraComponent>()) {
+                if (other != eye) {
+                    reg.get<CameraComponent>(other).active = false;
+                }
+            }
+            break;
+        }
+        }
+        return true;
+    });
+    STOK_LOG_INFO(Editor, "created {}", label(entity));
     return entity;
 }
 

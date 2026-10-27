@@ -3,6 +3,7 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -15,6 +16,7 @@ namespace {
 
 constexpr const char *CUBE_GUID = "5701b0b0c0de4a11a0000000000c0be1";
 constexpr const char *PLANE_GUID = "5701b0b0c0de4a11a0000000000a1a4e";
+constexpr const char *SPHERE_GUID = "5701b0b0c0de4a11a00000000005f3e5";
 
 struct MeshData {
     std::vector<float> positions;
@@ -65,6 +67,39 @@ MeshData cubeData() {
     return m;
 }
 
+// A UV sphere of radius 0.5: 24 segments around Y, 16 rings from the top pole to the bottom pole.
+MeshData sphereData() {
+    MeshData m;
+    constexpr int SEGMENTS = 24;
+    constexpr int RINGS = 16;
+    constexpr float PI = 3.14159265358979f;
+    for (int ring = 0; ring <= RINGS; ++ring) {
+        const float v = static_cast<float>(ring) / RINGS;
+        const float polar = v * PI;
+        for (int seg = 0; seg <= SEGMENTS; ++seg) {
+            const float u = static_cast<float>(seg) / SEGMENTS;
+            const float azimuth = u * 2.0f * PI;
+            const float n[3] = {std::sin(polar) * std::cos(azimuth), std::cos(polar), std::sin(polar) * std::sin(azimuth)};
+            for (int a = 0; a < 3; ++a) {
+                m.positions.push_back(0.5f * n[a]);
+                m.normals.push_back(n[a]);
+            }
+            m.uvs.push_back(u);
+            m.uvs.push_back(v);
+        }
+    }
+    const int stride = SEGMENTS + 1;
+    for (int ring = 0; ring < RINGS; ++ring) {
+        for (int seg = 0; seg < SEGMENTS; ++seg) {
+            const uint16_t a = static_cast<uint16_t>(ring * stride + seg);
+            const uint16_t b = static_cast<uint16_t>(a + stride);
+            // counter-clockwise seen from outside
+            m.indices.insert(m.indices.end(), {a, static_cast<uint16_t>(a + 1), b, static_cast<uint16_t>(a + 1), static_cast<uint16_t>(b + 1), b});
+        }
+    }
+    return m;
+}
+
 MeshData planeData() {
     MeshData m;
     const float xs[4] = {-0.5f, 0.5f, 0.5f, -0.5f};
@@ -91,20 +126,21 @@ void put32(std::string &out, uint32_t value) {
 } // namespace
 
 const char *primitiveName(PrimitiveKind kind) {
-    return kind == PrimitiveKind::Cube ? "Cube" : "Plane";
+    return kind == PrimitiveKind::Cube ? "Cube" : kind == PrimitiveKind::Sphere ? "Sphere" : "Plane";
 }
 
 Guid primitiveGuid(PrimitiveKind kind) {
-    return *Guid::parse(kind == PrimitiveKind::Cube ? CUBE_GUID : PLANE_GUID);
+    return *Guid::parse(kind == PrimitiveKind::Cube ? CUBE_GUID : kind == PrimitiveKind::Sphere ? SPHERE_GUID : PLANE_GUID);
 }
 
 std::string primitiveSourcePath(PrimitiveKind kind) {
-    return kind == PrimitiveKind::Cube ? "assets/primitives/cube.glb"
-                                       : "assets/primitives/plane.glb";
+    return kind == PrimitiveKind::Cube     ? "assets/primitives/cube.glb"
+           : kind == PrimitiveKind::Sphere ? "assets/primitives/sphere.glb"
+                                           : "assets/primitives/plane.glb";
 }
 
 std::string buildPrimitiveGlb(PrimitiveKind kind) {
-    const MeshData m = kind == PrimitiveKind::Cube ? cubeData() : planeData();
+    const MeshData m = kind == PrimitiveKind::Cube ? cubeData() : kind == PrimitiveKind::Sphere ? sphereData() : planeData();
     const size_t posBytes = m.positions.size() * 4;
     const size_t nrmBytes = m.normals.size() * 4;
     const size_t uvBytes = m.uvs.size() * 4;
@@ -119,7 +155,7 @@ std::string buildPrimitiveGlb(PrimitiveKind kind) {
     }
     const size_t vertexCount = m.positions.size() / 3;
     const float h = 0.5f;
-    const char *minMax = kind == PrimitiveKind::Cube
+    const char *minMax = kind != PrimitiveKind::Plane
                              ? "\"min\":[-0.5,-0.5,-0.5],\"max\":[0.5,0.5,0.5]"
                              : "\"min\":[-0.5,0,-0.5],\"max\":[0.5,0,0.5]";
     (void)h;

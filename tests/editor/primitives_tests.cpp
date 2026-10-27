@@ -79,3 +79,32 @@ TEST_CASE("Primitives: creating one is a single undo step, duplicating copies it
     CHECK(f.world.registry().view<MeshRenderer>().size() == 0);
     CHECK_FALSE(editing.canUndo());
 }
+
+TEST_CASE("Presets: each is one undo step and the player switches "
+          "other cameras off and a solid primitive has a collider") {
+    Fixture f;
+    SceneEditing editing(f.world, f.types);
+    editing.clearHistory();
+    const Entity sphere = editing.createPrimitive("Sphere", primitiveGuid(PrimitiveKind::Sphere),
+                                                  entt::null, true, true, false);
+    CHECK(f.world.registry().get<Collider>(sphere).shape == ColliderShape::Sphere);
+    const Entity plain = editing.createPrimitive("Cube", primitiveGuid(PrimitiveKind::Cube));
+    CHECK_FALSE(f.world.registry().all_of<Collider>(plain));
+
+    const Entity camera = editing.createPreset(EntityPreset::Camera);
+    const Guid cameraId = f.world.registry().get<IdComponent>(camera).guid;
+    CHECK(f.world.registry().get<CameraComponent>(camera).active);
+    const Entity sun = editing.createPreset(EntityPreset::DirectionalLight);
+    CHECK(f.world.registry().get<LightComponent>(sun).kind == LightKind::Directional);
+    CHECK(f.world.registry().get<LightComponent>(editing.createPreset(EntityPreset::SpotLight)).kind ==
+          LightKind::Spot);
+    const size_t before = editing.historySize();
+    const Entity player = editing.createPreset(EntityPreset::Player);
+    CHECK(editing.historySize() == before + 1);
+    CHECK(f.world.registry().get<CharacterController>(player).playerControlled);
+    CHECK(f.world.registry().view<PlayerCamera>().size() == 1);
+    CHECK_FALSE(f.world.registry().get<CameraComponent>(camera).active);
+    CHECK(editing.undo()); // player and camera go together, the old camera comes back
+    CHECK(f.world.registry().view<PlayerCamera>().size() == 0);
+    CHECK(f.world.registry().get<CameraComponent>(editing.findById(cameraId)).active);
+}

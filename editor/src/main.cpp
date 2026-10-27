@@ -407,7 +407,7 @@ int main(int argc, char **argv) {
         }
     });
 
-    // Task 13.4: Entity > Cube / Plane: the shape's files are written into the project the first
+    // Task 13.4: + Entity > 3D Objects: the shape's files are written into the project the first
     // time, then the entity is one undo step
     const auto addPrimitive = [&](PrimitiveKind kind) {
         if (!scene || !project || scene->playState() != EditorScene::PlayState::Stopped) {
@@ -427,7 +427,9 @@ int main(int argc, char **argv) {
                                        // MeshRenderer names
         }
         scene->editing().select(
-            scene->editing().createPrimitive(primitiveName(kind), primitiveGuid(kind)));
+            scene->editing().createPrimitive(primitiveName(kind), primitiveGuid(kind), entt::null,
+                                                true, kind == PrimitiveKind::Sphere,
+                                                kind == PrimitiveKind::Plane));
     };
 
     // Task 13.1: "Play in Player": save the open scene, then run stok_player.exe on it in a window
@@ -1205,8 +1207,24 @@ int main(int argc, char **argv) {
                 sceneFiles.answerUnsaved(SceneFiles::Answer::Cancel);
             } else if (what == "close") {
                 testCloseRequested = true;
-            } else if (what == "add_cube" || what == "add_plane") {
-                addPrimitive(what == "add_cube" ? PrimitiveKind::Cube : PrimitiveKind::Plane);
+            } else if (what == "add_cube" || what == "add_plane" || what == "add_sphere") {
+                addPrimitive(what == "add_cube"     ? PrimitiveKind::Cube
+                             : what == "add_sphere" ? PrimitiveKind::Sphere
+                                                    : PrimitiveKind::Plane);
+            } else if (scene && what == "add_preset") {
+                // add_preset:<Camera|DirectionalLight|PointLight|SpotLight|Player|Empty>
+                static const std::pair<const char *, EntityPreset> presets[] = {
+                    {"Empty", EntityPreset::Empty},
+                    {"Camera", EntityPreset::Camera},
+                    {"DirectionalLight", EntityPreset::DirectionalLight},
+                    {"PointLight", EntityPreset::PointLight},
+                    {"SpotLight", EntityPreset::SpotLight},
+                    {"Player", EntityPreset::Player}};
+                for (const auto &[name, kind] : presets) {
+                    if (test.arg == name) {
+                        scene->editing().select(scene->editing().createPreset(kind));
+                    }
+                }
             } else if (scene && what == "duplicate") {
                 scene->editing().duplicate(scene->editing().selected());
             } else if (scene && what == "delete") {
