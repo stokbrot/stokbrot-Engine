@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stokbrot: menus, player and saves</title>
+<style>
+  :root {
+    --bg: #fafaf7; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --card: #ffffff;
+    --accent: #2f6fbf; --code-bg: #f1f0ec; --code-fg: #1d1d1b; --ok: #2e7d4f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #151614; --fg: #e8e7e2; --muted: #9a9a93; --line: #2e2f2b; --card: #1d1e1b;
+      --accent: #7fb0ea; --code-bg: #0f100e; --code-fg: #e8e7e2; --ok: #6cc08f;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #151614; --fg: #e8e7e2; --muted: #9a9a93; --line: #2e2f2b; --card: #1d1e1b;
+    --accent: #7fb0ea; --code-bg: #0f100e; --code-fg: #e8e7e2; --ok: #6cc08f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: 2rem; margin: 0 0 4px; }
+  h2 { font-size: 1.4rem; margin: 48px 0 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p, li { margin: 8px 0; }
+  .lead { color: var(--muted); font-size: 1.05rem; }
+  a { color: var(--accent); }
+  nav.toc {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px 20px; margin: 24px 0;
+  }
+  nav.toc ol { margin: 0; padding-left: 20px; }
+  nav.toc li { margin: 4px 0; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+    padding: 16px 20px; margin: 16px 0;
+  }
+  .note { border-left: 4px solid var(--accent); padding: 4px 14px; color: var(--muted); margin: 16px 0; }
+  .file { font-family: ui-monospace, Consolas, monospace; font-size: 0.9rem; color: var(--muted); margin-top: 16px; }
+  pre {
+    background: var(--code-bg); color: var(--code-fg); border-radius: 8px; padding: 14px 16px;
+    overflow-x: auto; font: 0.88rem/1.5 ui-monospace, Consolas, "Cascadia Mono", monospace;
+    margin: 8px 0 16px;
+  }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 0.92em; }
+  p code, li code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  .check { list-style: none; padding-left: 0; }
+  .check li { padding-left: 28px; position: relative; }
+  .check li::before { content: "\2610"; position: absolute; left: 0; color: var(--muted); }
+  .check li.done::before { content: "\2611"; color: var(--ok); }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 0.95rem; }
+  th, td { text-align: left; border-bottom: 1px solid var(--line); padding: 8px 6px; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  @media (max-width: 600px) {
+    .wrap { padding: 20px 16px 60px; }
+    h1 { font-size: 1.6rem; }
+    pre { font-size: 0.8rem; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>Menus, a player, and saves</h1>
+<p class="lead">This tutorial builds the basic loop of a game: a main menu, a player you control, a checkpoint that saves
+your progress, and a continue button that loads it. It uses the same game code as
+<a href="TUTORIAL_CODE_FROM_SCRATCH.md">the first tutorial</a>, so read that one first if you have not built a spinning cube yet.</p>
+
+<nav class="toc">
+  <strong>Contents</strong>
+  <ol>
+    <li><a href="#setup">Setup: the project and the menu file</a></li>
+    <li><a href="#menu">Lesson 1: the main menu</a></li>
+    <li><a href="#player">Lesson 2: creating the player</a></li>
+    <li><a href="#saves">Lesson 3: checkpoints, continue and quit</a></li>
+    <li><a href="#levels">Lesson 4: switching levels (not possible yet)</a></li>
+    <li><a href="#full">The whole file</a></li>
+    <li><a href="#check">Checklist</a></li>
+    <li><a href="#trouble">When something goes wrong</a></li>
+  </ol>
+</nav>
+
+<section id="setup">
+<h2>Setup: the project and the menu file</h2>
+<p>Create a project from the game code template in the editor's project browser. Open its <code>code/</code> folder in VS Code. The code lives in <code>code/src/</code>. Saving a file there rebuilds the game code and reloads it while the
+editor runs, so you do not need a separate build command.</p>
+
+<p>The menu is a document, not code. Copy two files from <code>projects/fps_game/ui/</code> into your project's <code>ui/</code>
+folder: <code>main_menu.rml</code> (the layout with the Start, Continue, Settings and Quit buttons) and <code>menu.rcss</code>
+(its colours). Each button has a <code>data-event</code> name, and your code receives that name when the button is clicked.</p>
+
+<div class="card">
+  <ul class="check">
+    <li>I created the project and can see <code>code/src/</code>.</li>
+    <li>I copied <code>main_menu.rml</code> and <code>menu.rcss</code> into <code>ui/</code>.</li>
+  </ul>
+</div>
+</section>
+
+<section id="menu">
+<h2>Lesson 1: the main menu</h2>
+<p>A menu is a piece of game code that does three things: it shows the menu document when the game starts, it pauses the game
+while the menu is open, and it reacts to the buttons. Everything the menu does lives in one component,
+<code>MainMenu</code>.</p>
+
+<h3>The start hook: show the menu</h3>
+<pre>struct MainMenu {
+    void start(game::Entity self) {
+        game::uiShow(self.world(), "main_menu");
+        game::setMenuOpen(self.world(), true); // pauses the fixed ticks, frees the mouse
+    }
+    ...
+};</pre>
+<p><code>start</code> runs once, before the first tick of this component. <code>uiShow</code> opens
+<code>ui/main_menu.rml</code>; the name has no folder and no extension. <code>setMenuOpen(world, true)</code> switches the input to
+the menu and stops the game's simulation, so the player does not walk into a wall while reading the menu.</p>
+
+<h3>The frame hook: react to the buttons</h3>
+<pre>    void frame(game::Entity self, float dt) {
+        (void)dt;
+        for (const std::string &event : game::uiEvents(self.world())) {
+            if (event == "start") {
+                startGame(self.world());
+            } else if (event == "continue") {
+                // Lesson 3
+            } else if (event == "quit") {
+                game::quitGame(self.world());
+            }
+        }
+    }</pre>
+<p><code>frame</code> runs every rendered frame, also while the game is paused, which is why menus belong there.
+<code>uiEvents</code> returns the names of the buttons clicked since the last call, so each click is handled once. Give the
+button in the file the same name: <code>data-event="start"</code> gives the event <code>"start"</code>.</p>
+
+<div class="note">Lesson 1 is done when the menu appears. Clicking Quit closes the game.
+Start does nothing yet until Lesson 2.</div>
+</section>
+
+<section id="player">
+<h2>Lesson 2: creating the player</h2>
+<p>There is no special player object in Stokbrot. A player is an ordinary entity with a
+<code>CharacterController</code> that has <code>playerControlled</code> set. The controller is a capsule that walks, jumps and
+crouches with the actions of the input map (move, jump, crouch). The camera follows the first entity whose controller is
+player-controlled, so you do not have to attach a camera yourself.</p>
+
+<pre>void spawnPlayer(stok::World &amp;world) {
+    game::Entity player(world, game::spawn(world, "player", glm::vec3(0.0f, 1.0f, 0.0f)));
+    player.add&lt;stok::CharacterController&gt;().playerControlled = true;
+    player.add&lt;stok::Saved&gt;(); // Lesson 3: saves keep the player
+}</pre>
+
+<ul>
+  <li><code>game::spawn</code> creates an entity with a name and a position. The position is the player's feet, one metre up.</li>
+  <li><code>add&lt;T&gt;()</code> attaches a component and returns it. Setting <code>playerControlled</code> on the returned reference is
+  the same as writing it in the inspector.</li>
+  <li>Name the entity <code>"player"</code>. Other code finds it with <code>game::find(world, "player")</code>, which is how
+  enemies and the HUD refer to it later.</li>
+</ul>
+
+<h3>Start the game from the menu</h3>
+<pre>void startGame(stok::World &amp;world) {
+    game::setMenuOpen(world, false);   // back to the game input, the simulation runs again
+    game::uiHide(world, "main_menu");
+    spawnPlayer(world);
+    // (Lesson 3 adds the autosave timer here)
+    game::emit(world, "game.start");   // any other code can react to "game.start"
+}</pre>
+
+<div class="note">The player is created when you click Start, not when the game loads. Lesson 3 keeps it in saves.</div>
+
+<div class="card">
+  <ul class="check">
+    <li>Start hides the menu, and you can walk, jump and crouch.</li>
+    <li>The camera follows the player.</li>
+  </ul>
+</div>
+</section>
+
+<section id="saves">
+<h2>Lesson 3: checkpoints, continue and quit</h2>
+<p>A save is a file in <code>user://saves/</code>. It holds every entity that carries the <code>Saved</code> tag, with its
+components. That is why <code>spawnPlayer</code> adds <code>stok::Saved</code>. Entities without the tag (the menu, for
+example) are not saved.</p>
+
+<h3>Autosave every 30 seconds</h3>
+<pre>    stok::World *target = &amp;world;
+    (void)game::every(world, 30.0, [target] { (void)game::saveGame(*target, "checkpoint"); });</pre>
+<p><code>every</code> runs the function every 30 seconds. Timers are cleared when you reload the code, so start them in the function that starts the game (as above) rather than in <code>start</code> of a
+component that is always there.</p>
+
+<h3>Continue loads the checkpoint</h3>
+<pre>            } else if (event == "continue") {
+                if (game::loadGame(self.world(), "checkpoint")) {
+                    game::setMenuOpen(self.world(), false);
+                    game::uiHide(self.world(), "main_menu");
+                }
+            }</pre>
+<p><code>loadGame</code> replaces the saved entities with the ones in the file and returns <code>false</code> if there is no usable
+file. It does nothing in that case, so the menu stays open. To grey out the Continue button when there is no save, call
+<code>game::hasSave(world, "checkpoint")</code> when the menu opens and set the button's text with
+<code>game::uiSetText</code>.</p>
+
+<div class="note">Quit closes the game, as in Lesson 1. Save before quitting if you want the progress: call
+<code>game::saveGame</code> in the Quit branch before <code>quitGame</code>.</div>
+
+<div class="card">
+  <ul class="check">
+    <li>After 30 seconds of play, <code>user://saves/checkpoint.save</code> exists.</li>
+    <li>Continue from the menu puts the player back where the checkpoint was.</li>
+  </ul>
+</div>
+</section>
+
+<section id="levels">
+<h2>Lesson 4: switching levels (not possible yet)</h2>
+<p>A level in Stokbrot is a <code>.scene</code> file, and the editor opens one at a time. Game code cannot switch to another
+level yet: the game facade has no call that replaces the level, so this lesson has no code. The save functions above only
+replace the saved entities, not the whole level.</p>
+<p>The right way is one public function, for example <code>game::loadLevel(world, "project://scenes/castle.scene")</code>, that
+clears the level and loads the file, implemented in the program the same way as the other façade calls (a backend the player and the
+editor provide). It needs a small engine change and a decision note, so it is a separate step. Until it exists, a level change
+means restarting the program with a different scene.</p>
+</section>
+
+<section id="full">
+<h2>The whole file</h2>
+<p>This is <code>code/src/menu.cpp</code> with all three lessons. It compiles at <code>/W4 /WX</code> against the engine
+headers.</p>
+<div class="file">code/src/menu.cpp</div>
+<pre>#include "stok/game.hpp"
+
+#include &lt;string&gt;
+
+namespace {
+
+// Lesson 2: the player is an entity with a CharacterController. The camera follows the first playerControlled one.
+void spawnPlayer(stok::World &amp;world) {
+    game::Entity player(world, game::spawn(world, "player", glm::vec3(0.0f, 1.0f, 0.0f)));
+    player.add&lt;stok::CharacterController&gt;().playerControlled = true;
+    player.add&lt;stok::Saved&gt;(); // Lesson 3: saves keep the player
+}
+
+// Lesson 3: every 30 seconds the game saves a checkpoint.
+void startGame(stok::World &amp;world) {
+    game::setMenuOpen(world, false);
+    game::uiHide(world, "main_menu");
+    spawnPlayer(world);
+    stok::World *target = &amp;world;
+    (void)game::every(world, 30.0, [target] { (void)game::saveGame(*target, "checkpoint"); });
+    game::emit(world, "game.start");
+}
+
+} // namespace
+
+// Lesson 1: the main menu. It is project://ui/main_menu.rml with buttons data-event="start", "continue", "quit".
+struct MainMenu {
+    void start(game::Entity self) {
+        game::uiShow(self.world(), "main_menu");
+        game::setMenuOpen(self.world(), true); // pauses the fixed ticks, frees the mouse
+    }
+
+    void frame(game::Entity self, float dt) {
+        (void)dt;
+        for (const std::string &amp;event : game::uiEvents(self.world())) {
+            if (event == "start") {
+                startGame(self.world());
+            } else if (event == "continue") {
+                if (game::loadGame(self.world(), "checkpoint")) {
+                    game::setMenuOpen(self.world(), false);
+                    game::uiHide(self.world(), "main_menu");
+                }
+            } else if (event == "quit") {
+                game::quitGame(self.world());
+            }
+        }
+    }
+};
+STOK_COMPONENT(MainMenu)</pre>
+
+<h3>Put the menu in the scene</h3>
+<p>The component must sit on an entity in the level, or the game never shows the menu. Add an empty entity named
+<code>menu</code> in the editor and attach <code>MainMenu</code> to it with Add Component.</p>
+</section>
+
+<section id="check">
+<h2>Checklist</h2>
+<ul class="check">
+  <li>The menu appears when the game starts.</li>
+  <li>Start hides the menu and spawns the player; the player walks, jumps and crouches.</li>
+  <li>The camera follows the player.</li>
+  <li>After 30 seconds, <code>checkpoint.save</code> exists in <code>user://saves/</code>.</li>
+  <li>Continue loads the checkpoint, and a missing save leaves the menu open.</li>
+  <li>Quit closes the game.</li>
+  <li>Saving a file in <code>code/src/</code> reloads the game, and the menu still works afterwards.</li>
+</ul>
+</section>
+
+<section id="trouble">
+<h2>When something goes wrong</h2>
+<table>
+  <tr><th>What you see</th><th>Likely cause and fix</th></tr>
+  <tr><td>The menu does not appear</td><td>The <code>menu</code> entity has no <code>MainMenu</code> component, or the
+  file is not <code>ui/main_menu.rml</code>. Check the names and the Console.</td></tr>
+  <tr><td>A button does nothing</td><td>The <code>data-event</code> name and the text in <code>uiEvents</code> must match
+  exactly, including case.</td></tr>
+  <tr><td>The game keeps running behind the menu</td><td><code>setMenuOpen(world, true)</code> must be called
+  in <code>start</code>.</td></tr>
+  <tr><td>Start works but the player is not there</td><td>Did you call <code>spawnPlayer</code> inside
+  <code>startGame</code>? Is the entity named <code>player</code>?</td></tr>
+  <tr><td>Continue says nothing happens</td><td>There is no <code>checkpoint</code> save yet. Play for 30 seconds
+  first, or check <code>user://saves/</code>.</td></tr>
+  <tr><td>Build error after a save</td><td>The Console shows the line. Fix it and save again; the build starts by itself.</td></tr>
+</table>
+</section>
+
+</div>
+</body>
+</html>
