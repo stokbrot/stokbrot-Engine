@@ -87,18 +87,95 @@ your progress, and a continue button that loads it. It uses the same game code a
 </nav>
 
 <section id="setup">
-<h2>Setup: the project and the menu file</h2>
-<p>Create a project from the game code template in the editor's project browser. Open its <code>code/</code> folder in VS Code. The code lives in <code>code/src/</code>. Saving a file there rebuilds the game code and reloads it while the
-editor runs, so you do not need a separate build command.</p>
+<h2>Setup: the menu files</h2>
+<p>Your project folder holds <code>code/</code>, and <code>code/src/</code> is where the game code goes. The menu needs
+three things besides the code: a folder <code>ui/</code>, a font, and two files that describe how the menu looks. You make
+all of them by hand.</p>
 
-<p>The menu is a document, not code. Copy two files from <code>projects/fps_game/ui/</code> into your project's <code>ui/</code>
-folder: <code>main_menu.rml</code> (the layout with the Start, Continue, Settings and Quit buttons) and <code>menu.rcss</code>
-(its colours). Each button has a <code>data-event</code> name, and your code receives that name when the button is clicked.</p>
+<h3>Step 1: the ui folder and a font</h3>
+<p>In the project folder (the one that contains <code>code/</code>), create a folder named <code>ui</code>. Inside it, create a
+folder named <code>fonts</code>. Copy one <code>.ttf</code> font file into <code>ui/fonts/</code>. For example,
+<code>C:\Windows\Fontsrial.ttf</code> works. The menu uses the font name <code>Arial</code>; if you pick another font, change
+the <code>font-family</code> line in Step 3 to the name of that font.</p>
+<p>Without a font the menu text does not show.</p>
+
+<h3>Step 2: the layout, <code>ui/main_menu.rml</code></h3>
+<p>Create the file <code>ui/main_menu.rml</code> and paste this in:</p>
+<div class="file">ui/main_menu.rml</div>
+<pre>&lt;rml&gt;
+&lt;head&gt;
+    &lt;title&gt;Main menu&lt;/title&gt;
+    &lt;link type="text/rcss" href="menu.rcss"/&gt;
+&lt;/head&gt;
+&lt;body&gt;
+    &lt;div class="title"&gt;STOKBROT&lt;/div&gt;
+    &lt;div class="column"&gt;
+        &lt;div class="button" id="start" data-event="start"&gt;Start&lt;/div&gt;
+        &lt;div class="button" id="continue" data-event="continue"&gt;Continue&lt;/div&gt;
+        &lt;div class="button" id="quit" data-event="quit"&gt;Quit&lt;/div&gt;
+    &lt;/div&gt;
+&lt;/body&gt;
+&lt;/rml&gt;</pre>
+<p>Each <code>data-event</code> is the name your code receives when that button is clicked.</p>
+
+<h3>Step 3: the look, <code>ui/menu.rcss</code></h3>
+<p>Create the file <code>ui/menu.rcss</code> next to it and paste this in:</p>
+<div class="file">ui/menu.rcss</div>
+<pre>div {
+    display: block; /* a div is inline unless told otherwise */
+}
+body {
+    font-family: Arial;
+    font-size: 24dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+    background-color: #0a0f18e0;
+}
+.title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 90dp;
+    font-size: 72dp;
+    text-align: center;
+    color: #ffd24a;
+}
+.column {
+    position: absolute;
+    left: 50%;
+    top: 240dp;
+    width: 320dp;
+    margin-left: -160dp;
+}
+.button {
+    width: 320dp;
+    height: 52dp;
+    margin-bottom: 14dp;
+    line-height: 52dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.button:hover {
+    background-color: #3f6aa0;
+}</pre>
+
+<h3>Step 4: check the files</h3>
+<p>Your project folder should now look like this:</p>
+<pre>MenuDemo/
+    MenuDemo.stokproj
+    code/src/
+    ui/
+        main_menu.rml
+        menu.rcss
+        fonts/
+            arial.ttf</pre>
 
 <div class="card">
   <ul class="check">
-    <li>I created the project and can see <code>code/src/</code>.</li>
-    <li>I copied <code>main_menu.rml</code> and <code>menu.rcss</code> into <code>ui/</code>.</li>
+    <li><code>ui/main_menu.rml</code> and <code>ui/menu.rcss</code> exist and contain the text above.</li>
+    <li><code>ui/fonts/</code> contains one <code>.ttf</code> file.</li>
+    <li><code>code/src/</code> is where the code of Lesson 1 to 3 goes.</li>
   </ul>
 </div>
 </section>
@@ -284,14 +361,19 @@ struct MainMenu {
 STOK_COMPONENT(MainMenu)</pre>
 
 <h3>Put the menu in the scene</h3>
-<p>The component must sit on an entity in the level, or the game never shows the menu. Add an empty entity named
-<code>menu</code> in the editor and attach <code>MainMenu</code> to it with Add Component.</p>
+<p>The menu component needs an entity in the scene, or the game never shows the menu.</p>
+<ol>
+  <li>Save the code file. Wait for the status bar to say the code was built and reloaded.</li>
+  <li>In the editor, click <strong>+ Entity</strong> in the Hierarchy. Rename the new entity to <code>menu</code>.</li>
+  <li>With <code>menu</code> selected, click <strong>Add Component</strong> in the Inspector and choose <code>MainMenu</code>.</li>
+</ol>
+<p>If <code>MainMenu</code> does not appear in the list, the code is not built yet. Check the Console for errors.</p>
 </section>
 
 <section id="check">
 <h2>Checklist</h2>
 <ul class="check">
-  <li>The menu appears when the game starts.</li>
+  <li>The menu appears when the game starts, with the title and three buttons.</li>
   <li>Start hides the menu and spawns the player; the player walks, jumps and crouches.</li>
   <li>The camera follows the player.</li>
   <li>After 30 seconds, <code>checkpoint.save</code> exists in <code>user://saves/</code>.</li>
