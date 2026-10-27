@@ -113,3 +113,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [107](107-lightmap-fixes.md) | Lightmap fixes | accepted (fixes to Tasks 11.9b and 11.9c) |
 | [108](108-shared-gameplay-glue.md) | Shared gameplay glue for the player and the editor's Play | accepted (editor round 2) |
 | [109](109-editor-primitives-and-scene-files.md) | editor scene files, Play in Player, primitives | accepted |
+| [110](110-phase-12-plan.md) | Phase 12 plan: shipping | accepted (Task 12.0) |

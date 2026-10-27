@@ -40,7 +40,7 @@ class EditorCamera {
     // Looks from `eye` at `target`; the pivot is the target. Eye and target must differ.
     void reset(const glm::vec3 &eye, const glm::vec3 &target);
 
-    // Task 12.4 (F in the viewport): keeps the view direction, makes `center` the pivot and moves the eye `distance` metres back from it.
+    // Editor round 1 (F in the viewport): keeps the view direction, makes `center` the pivot and moves the eye `distance` metres back from it.
     void focus(const glm::vec3 &center, float distance);
 
     void update(const InputState &input, bool hovered, double seconds, const EditorCameraSettings &settings);

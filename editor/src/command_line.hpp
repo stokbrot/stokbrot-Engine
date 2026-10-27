@@ -29,8 +29,8 @@ struct CommandLine {
                      // devices
     bool perfPanel = false;   // --perf-panel: open the Performance panel at startup (Task 10.0)
     bool waitForCook = false; // --wait-for-cook: after --frames, keep running until the background
-                              // cook has finished (tests, Task 12.1)
-    // Tests (Task 12.2): what a person would click, at a frame. The close and the cancel go through
+                              // cook has finished (tests, Editor round 1)
+    // Tests (Editor round 1): what a person would click, at a frame. The close and the cancel go through
     // the same code as the menu and the button.
     // --test-do FRAME:ACTION[:ARG] (repeatable): what a person would click, at a frame (new_scene,
     // open_scene:FILE, save_as:FILE, save, answer_save, answer_discard, answer_cancel, close,

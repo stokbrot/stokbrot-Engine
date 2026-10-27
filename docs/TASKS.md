@@ -154,12 +154,81 @@ Phases 0 to 11 are done. Full task text and reports: [docs/archive/TASKS_done.md
 - 11.10 Volumetric fog (dec 106): done
 - 11.11 Phase end: done
 
-### Phase 12: Shipping
+## Phase 12: Shipping (decision 110)
 
-**12.1 Cook-for-release and pak archives (mount integration).** Acceptance: game runs from archive only, with source assets deleted.
-**12.2 Export command** (CLI + editor button): assemble folder per Roadmap v2. Acceptance: run the exported folder in a clean container/VM; 🧑 on a clean Windows PC.
-**12.3 Crash reporting and first-launch checks.** Acceptance: forced crash produces a dump with symbols resolved.
-**12.4 Engine SDK packaging** (`include/`, `lib/`, CMake package, templates, docs). Acceptance: a fresh project outside the repo builds a game module via `find_package(MyEngine)`.
+Order: 12.0, 12.3, 12.1a, 12.1b, 12.2, 12.4, 12.5. Every task: decision note, ARCHITECTURE section, log category + stats + Tracy zone
+(rule 9), `check_deps`, the task's tests, full `ctest --preset dev -L fast` before the commit.
+
+```
+TASK 12.0: Phase 12 plan
+Goal: user decisions and task list written down. Deliverables: decision 110, this section, editor round 1 comments renamed.
+Acceptance: link check of docs/ passes. Human check: no.
+
+TASK 12.3: Crash reports and first-launch checks
+Read first: engine/src/core/crash.cpp, stok/core/log.hpp, player/src/main.cpp (startup, user mount), CMakePresets.json (release flags).
+Goal: every crash (SEH, uncaught C++ exception, abort, invalid parameter, pure call) leaves a minidump and the last log lines in
+  user://crashes and tells the user where; a missing Vulkan 1.3 GPU or an unwritable user dir gives a readable message, not a silent exit.
+Deliverables: installCrashHandler(CrashConfig) (dbghelp MiniDumpWriteDump, std::set_terminate, SIGABRT, _set_invalid_parameter_handler,
+  _set_purecall_handler, re-entrancy guard, chains to the previous filter), log ring buffer for the last ~200 lines, message box unless
+  headless, player and editor wired, release preset keeps PDBs, hidden `--crash-test access|abort|exception`, env STOK_TEST_FAIL_GPU=1,
+  tools/symbolize_dump.py (cdb from the Windows Kits), tests/crash_scenario.py.
+Constraints: no upload; never write outside --user-dir in tests; no new vcpkg dependency.
+Acceptance:
+  1. ctest --preset dev -R crash_scenario -> each crash kind leaves a .dmp and a .log, exit code non-zero; with cdb installed the stack
+     names the stok:: crash-test function (else that check SKIPs).
+  2. STOK_TEST_FAIL_GPU=1 stok_player --headless -> exit code 4 and the message on stderr.
+Out of scope: crash upload, symbol server. Human check: yes (how the message box reads).
+
+TASK 12.1a: Pak format, writer and VFS archive mount
+Read first: stok/core/vfs.hpp, engine/src/core/vfs.cpp, cooker/src/export.cpp (folder list), decision 077.
+Goal: a read-only .stokpak that the VFS mounts beside folders.
+Deliverables: stok/core/pak.hpp (format STOKPAK\0 v1: header, entries `scheme/relative` + offset + size + xxh64, uncompressed, 16-byte
+  aligned), PakWriter, PakReader, Vfs::mountArchive (exists/readFile/readText/listDirectory; resolveToDisk says "inside an archive";
+  loose folders win at equal scheme), stats vfs.archive.*, `stok_cooker pack --project P --out F.stokpak`.
+Acceptance:
+  1. ctest --preset dev -R "^Pak:" -> round trip, folder-over-pak priority, truncated/corrupt index refused, bad hash detected, path
+     validation, merged listing.
+  2. stok_cooker pack --project projects/fps_game --out <tmp>/fps_game.stokpak -> exit 0.
+Out of scope: compression, encryption, streaming. Human check: no.
+
+TASK 12.1b: Runtime reads only through the VFS
+Read first: player/src/main.cpp (loadSceneFile, start scene), engine/src/runtime/scene_lightmaps.cpp, engine/src/game/data_store.cpp,
+  engine/src/asset/asset_watcher.cpp, engine/src/runtime/ui_runtime.cpp (disk scan).
+Goal: a game whose runtime folders exist only inside a pak runs unchanged.
+Deliverables: start scene through vfs.readText + loadSceneFromString (a real --scene path still works), SceneLightmaps reads through the
+  VFS, DataStore loads pak files once (no hot reload from a pak), watchers switch off without a disk folder, the player mounts
+  `*.stokpak` in the project root and engine.stokpak next to the exe.
+Acceptance:
+  1. ctest --preset dev -R pak_scenario -> fps_game packed, scenes/ ui/ data/ config/ sounds/ anim/ .cache/cooked deleted, the
+     level_scenario input script passes the same checks, vfs.archive.reads > 0, zero validation errors.
+Human check: no.
+
+TASK 12.2: Export with pak, zip, read-only folder and editor button
+Read first: cooker/src/export.cpp, decision 077, editor/src/player_process.cpp, tests/export_scenario.py.
+Goal: one command (or one editor click) gives a zip a player unpacks anywhere and runs.
+Deliverables: export writes game/<name>.stokproj + game/<name>.stokpak; `--zip` via tar.exe -a; the module loads in place when
+  game.hot_reload is off; cache:// writes go to the user dir when the game folder is read-only; MSVC runtime DLLs copied app-local;
+  editor File > Export... runs the cooker as a child process, output in the Console, stats editor.export.*.
+Acceptance:
+  1. ctest --preset dev -R export_scenario -> no loose scenes or cooked files in the export, the read-only folder runs the level
+     script, the zip lists the same files.
+  2. ctest --preset dev -R editor_smoke -> the Export click produces the folder.
+Human check: yes (unzip and play on a clean Windows PC; Windows Sandbox has no Vulkan GPU).
+
+TASK 12.4: Engine SDK
+Read first: CMakeLists.txt, engine/CMakeLists.txt, cmake/StokTargetDefaults.cmake, projects/fps_game/code/CMakeLists.txt, templates/empty.
+Goal: a project outside the repo builds a game module with find_package(Stokbrot).
+Deliverables: install() rules (stok headers, stok_engine.lib/.dll, glm and EnTT headers, exes + runtime DLLs + engine_assets,
+  templates), StokbrotConfig.cmake + version file (stok::engine, stok_add_game_module()), templates/empty/code skeleton, docs/SDK.md.
+Acceptance:
+  1. ctest --preset dev -L slow -R sdk_scenario -> install from build/release to a temp prefix, a template project outside the repo
+     configures, builds and runs headless with game.module.loaded == 1.
+Human check: yes (follow docs/SDK.md in a fresh folder).
+
+TASK 12.5: Phase end
+Goal: docs and gates current. Deliverables: ARCHITECTURE (pak, export, crashes, SDK), CONVENTIONS (.stokpak done), HUMAN_CHECKS
+  section 12, CLAUDE.md status. Acceptance: full ctest per preset (dev, debug, release) in the background, all green.
+```
 
 ---
 

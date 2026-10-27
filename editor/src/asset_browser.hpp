@@ -41,7 +41,7 @@ class AssetBrowser {
     // Scans project://assets again.
     void refresh();
     void draw();
-    // Task 12.1: the background cook (decision 099): shown above the grid; a tile whose cooked file is missing or stale says so
+    // Editor round 1: the background cook (decision 099): shown above the grid; a tile whose cooked file is missing or stale says so
     void setCookStatus(bool running, std::string text, bool error);
     // the cooker's progress line ("Cooking X 12/43 textures") and 0..1 (-1 = unknown), shown with a Cancel button while it runs
     void setCookProgress(std::string text, double fraction);

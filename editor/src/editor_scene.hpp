@@ -94,14 +94,14 @@ public:
     World &world() { return world_; }
     // Task 6.6: the Assets panel
     AssetBrowser &assetBrowser() { return browser_; }
-    // Task 12.1: an asset was cooked (again) in the background: reads its cooked file again;
+    // Editor round 1: an asset was cooked (again) in the background: reads its cooked file again;
     // handles see the new version after a later update()
     void reloadAsset(Guid guid) { assets_.reload(guid); }
 
-    // Task 12.1: File > Save Scene: writes the world to `sceneFile` (atomically). Refused while
+    // Editor round 1: File > Save Scene: writes the world to `sceneFile` (atomically). Refused while
     // Play runs (the world is the simulation then).
     bool save(const std::filesystem::path &sceneFile, std::string *error);
-    // Task 12.4: true when an edit, undo or redo happened since the scene was loaded or last saved
+    // Editor round 1: true when an edit, undo or redo happened since the scene was loaded or last saved
     // (the title and the status bar show it). Edits of Play do not count.
     bool dirty() const { return editing_.revision() != savedRevision_; }
 

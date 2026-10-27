@@ -293,7 +293,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the drag moved the cube in several edits that are one undo step", c.get("editor.gizmo.drags") == 1 and c.get("editor.edits", 0) >= 2 and c.get("editor.undo.steps") == 1, str(c))
     check("a drag on a handle is not a pick", c.get("editor.pick.requests") == 1, str(c.get("editor.pick.requests")))
 
-    # Task 12.4: the Scale tool's centre box scales all three axes together: select the cube, press Scale, drag the box to the right
+    # Editor round 1: the Scale tool's centre box scales all three axes together: select the cube, press Scale, drag the box to the right
     uniform = tmp / "uniform.json"
     uniform.write_text(json.dumps({"version": 1, "events": [
         {"frame": 3, "type": "mouse_move", "dx": 0, "dy": 0, "x": 620, "y": 300},
@@ -430,7 +430,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
           and c.get("game.module.components") == 10 and c.get("game.module.systems") == 12 and c.get("game.module.refused") == 0, str(c))
 
-    # Task 12.1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
+    # Editor round 1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
     # background, the cooked file appears in .cache, the status is reported and the asset manager hot-reloads the model.
     cook_dir = projects / "AutoCookProject"
     run("--new-project", "AutoCookProject", "--dir", str(projects))
@@ -461,7 +461,7 @@ with tempfile.TemporaryDirectory() as tmp:
     c = counters(stats)
     check("a second run finds everything cooked and cooks nothing", again.returncode == EXIT_OK and c.get("editor.cook.cooked") == 0 and c.get("editor.cook.runs", 0) >= 1, str(c.get("editor.cook.cooked")))
 
-    # Task 12.2: closing the project, switching the project, cancelling and quitting while the cooker is busy. STOK_TEST_COOK_DELAY_MS makes the
+    # Editor round 1: closing the project, switching the project, cancelling and quitting while the cooker is busy. STOK_TEST_COOK_DELAY_MS makes the
     # cook of the crate wait 30 s after every texture; before the fix the editor waited for the cooker process (minutes with a big model).
     slow_env = dict(os.environ, STOK_TEST_COOK_DELAY_MS="30000")
 

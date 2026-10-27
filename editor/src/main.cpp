@@ -156,7 +156,7 @@ void registerEditorCameraCVars(stok::CVarRegistry &registry) {
                          stok::CVAR_NONE, range(0.01, 1000.0));
     registry.add<bool>("editor.auto_cook", true,
                        "Cook the project's assets in the background when a project opens and when "
-                       "files in assets/ change (Task 12.1, decision 099)",
+                       "files in assets/ change (Editor round 1, decision 099)",
                        stok::CVAR_NONE);
     registry.add<double>("editor.camera.look_sensitivity", 0.003,
                          "Viewport camera mouse look in radians per raw mouse count (Task 6.2)",
@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
     ConsolePanel console(cvars, options.headless ? stok::LogLevel::Warn : stok::LogLevel::Info);
     ProjectSettings projectSettings;
     // Task 10.0: the Performance panel; the player and the benchmarks sit next to the editor
-    std::optional<AutoCooker> autoCooker; // Task 12.1: cooks the open project's assets in the
+    std::optional<AutoCooker> autoCooker; // Editor round 1: cooks the open project's assets in the
                                           // background (declared after the scene: stops first)
     int64_t cookRunsSeen = 0;
     std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
@@ -517,7 +517,7 @@ int main(int argc, char **argv) {
                              &cacheMountError)) {
             STOK_LOG_WARN(Editor, "{}", cacheMountError);
         }
-        // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar
+        // Editor round 1 (decision 099): cook what is not cooked yet, in the background; the status bar
         // and the Assets panel show how it goes
         if (std::get<bool>(cvars.info("editor.auto_cook")->value)) {
             const fs::path cookerExe = executableDirectory(argv[0]) / "stok_cooker.exe";
@@ -892,7 +892,7 @@ int main(int argc, char **argv) {
             }
 
             if (autoCooker) {
-                // Task 12.1: what the background cooker finished replaces the fallback cube without
+                // Editor round 1: what the background cooker finished replaces the fallback cube without
                 // a restart
                 for (const stok::Guid &guid : autoCooker->poll()) {
                     scene->reloadAsset(guid);

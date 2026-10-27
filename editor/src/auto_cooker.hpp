@@ -14,7 +14,7 @@ class FrameStats;
 
 namespace stok::editor {
 
-// Task 12.1 (decision 099): cooks the open project's assets in the background so the editor never shows fallback cubes for a model nobody cooked.
+// Editor round 1 (decision 099): cooks the open project's assets in the background so the editor never shows fallback cubes for a model nobody cooked.
 // A thread runs `stok_cooker scan --fix` (new sources get a .meta) and `stok_cooker cook` (only stale assets are cooked) as hidden subprocesses:
 // once when it starts and again whenever the files below <project>/assets change (polled by path, size and modification time). The importer
 // libraries stay out of the editor (decision 023). The main thread calls poll() once per frame; it never blocks.
