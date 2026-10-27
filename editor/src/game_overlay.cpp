@@ -26,7 +26,8 @@ game::Gameplay::UiBackend GameOverlay::backend() {
         ++calls_;
         documents_[std::string(document)].shown = false;
     };
-    backend.setText = [this](std::string_view document, std::string_view element, std::string_view text) {
+    backend.setText = [this](std::string_view document, std::string_view element,
+                             std::string_view text) {
         ++calls_;
         Document &doc = documents_[std::string(document)];
         const std::string id(element);
@@ -42,7 +43,9 @@ game::Gameplay::UiBackend GameOverlay::backend() {
     return backend;
 }
 
-void GameOverlay::clear() { documents_.clear(); }
+void GameOverlay::clear() {
+    documents_.clear();
+}
 
 void GameOverlay::draw() {
     STOK_PROFILE_ZONE("game overlay");
@@ -70,12 +73,15 @@ void GameOverlay::draw() {
             width = std::max(width, ImGui::CalcTextSize(line.c_str()).x);
         }
         const float lineHeight = ImGui::GetTextLineHeightWithSpacing();
-        const float height = static_cast<float>(lines.size()) * lineHeight + static_cast<float>(doc.values.size()) * 10.0f + 12.0f;
+        const float height = static_cast<float>(lines.size()) * lineHeight +
+                             static_cast<float>(doc.values.size()) * 10.0f + 12.0f;
         const bool bottom = name == "prompt" || name == "hint";
         const float x = origin.x + (size.x - width) * 0.5f - 8.0f;
         const float y = bottom ? bottomY - height : topY;
-        list->AddRectFilled(ImVec2(x, y), ImVec2(x + width + 16.0f, y + height), IM_COL32(15, 15, 20, 200), 4.0f);
-        list->AddRect(ImVec2(x, y), ImVec2(x + width + 16.0f, y + height), IM_COL32(230, 230, 240, 160), 4.0f);
+        list->AddRectFilled(ImVec2(x, y), ImVec2(x + width + 16.0f, y + height),
+                            IM_COL32(15, 15, 20, 200), 4.0f);
+        list->AddRect(ImVec2(x, y), ImVec2(x + width + 16.0f, y + height),
+                      IM_COL32(230, 230, 240, 160), 4.0f);
         float cursor = y + 6.0f;
         for (const std::string &line : lines) {
             list->AddText(ImVec2(x + 8.0f, cursor), IM_COL32(245, 245, 250, 255), line.c_str());
@@ -83,8 +89,11 @@ void GameOverlay::draw() {
         }
         for (const auto &[id, fraction] : doc.values) {
             const float f = std::clamp(fraction, 0.0f, 1.0f);
-            list->AddRectFilled(ImVec2(x + 8.0f, cursor), ImVec2(x + 8.0f + width, cursor + 6.0f), IM_COL32(60, 60, 70, 255));
-            list->AddRectFilled(ImVec2(x + 8.0f, cursor), ImVec2(x + 8.0f + width * f, cursor + 6.0f), IM_COL32(220, 70, 60, 255));
+            list->AddRectFilled(ImVec2(x + 8.0f, cursor), ImVec2(x + 8.0f + width, cursor + 6.0f),
+                                IM_COL32(60, 60, 70, 255));
+            list->AddRectFilled(ImVec2(x + 8.0f, cursor),
+                                ImVec2(x + 8.0f + width * f, cursor + 6.0f),
+                                IM_COL32(220, 70, 60, 255));
             cursor += 10.0f;
         }
         if (bottom) {

@@ -15,11 +15,13 @@ STOK_DECLARE_LOG_CATEGORY(Editor)
 namespace stok::editor {
 
 EditorScene::EditorScene(Renderer &renderer, Vfs &vfs)
-    : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_), vfs_(vfs), physics_(world_, gameplayPhysicsConfig()), nav_(world_),
-      player_(world_, physics_), gameplay_(world_) {
+    : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_),
+      vfs_(vfs), physics_(world_, gameplayPhysicsConfig()), nav_(world_), player_(world_, physics_),
+      gameplay_(world_) {
     registerBuiltinComponents(types_);
     runtime_.install();
-    // Task 13.1: the systems Play needs, in the order the player installs them (physics, navigation, player, gameplay timers, then the module's)
+    // Task 13.1: the systems Play needs, in the order the player installs them (physics,
+    // navigation, player, gameplay timers, then the module's)
     physics_.install();
     nav_.install();
     player_.install();
@@ -28,7 +30,8 @@ EditorScene::EditorScene(Renderer &renderer, Vfs &vfs)
     connectGameplay(gameplay_, &physics_, &player_, &nav_);
     triggers_ = forwardPhysicsTriggers(world_, gameplay_);
     gameplay_.setUiBackend(overlay_.backend());
-    tools_.setPlayControls({[this] { return static_cast<int>(playState_); }, [this] { play(); }, [this] { pause(); }, [this] { stop(); }});
+    tools_.setPlayControls({[this] { return static_cast<int>(playState_); }, [this] { play(); },
+                            [this] { pause(); }, [this] { stop(); }});
 }
 
 bool EditorScene::useGameModule(GameModule &module, std::string *error) {
@@ -42,12 +45,16 @@ bool EditorScene::load(const std::filesystem::path &sceneFile, std::string *erro
     }
     updateTransforms(world_);
     runtime_.resolveModels();
-    assets_.finishLoading(); // the first picture of a project should have its meshes, not the fallback cubes
-    for (auto [entity, camera, transform] : world_.registry().view<CameraComponent, WorldTransform>().each()) {
+    assets_.finishLoading(); // the first picture of a project should have its meshes, not the
+                             // fallback cubes
+    for (auto [entity, camera, transform] :
+         world_.registry().view<CameraComponent, WorldTransform>().each()) {
         if (camera.active) {
             Camera pose;
             pose.position = glm::vec3(transform.world[3]);
-            pose.target = pose.position + glm::normalize(glm::vec3(transform.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+            pose.target =
+                pose.position +
+                glm::normalize(glm::vec3(transform.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
             pose.fovY = camera.fovY;
             sceneCamera_ = pose;
             break;
@@ -104,7 +111,8 @@ bool EditorScene::save(const std::filesystem::path &sceneFile, std::string *erro
     return true;
 }
 
-// The input map, the sounds and the audio mixer: made when Play is first pressed (a project that is only edited never opens a sound device).
+// The input map, the sounds and the audio mixer: made when Play is first pressed (a project that is
+// only edited never opens a sound device).
 void EditorScene::ensureGameServices() {
     if (gameServices_) {
         return;
@@ -113,8 +121,10 @@ void EditorScene::ensureGameServices() {
     STOK_PROFILE_ZONE("editor game services");
     if (vfs_.exists("project://config/input.json")) {
         std::string error;
-        const std::optional<std::string> text = vfs_.readText("project://config/input.json", &error);
-        actionMap_ = text ? ActionMap::parse(*text, "project://config/input.json", &error) : std::nullopt;
+        const std::optional<std::string> text =
+            vfs_.readText("project://config/input.json", &error);
+        actionMap_ =
+            text ? ActionMap::parse(*text, "project://config/input.json", &error) : std::nullopt;
         if (actionMap_) {
             actionState_.emplace(*actionMap_);
             player_.setActions(&*actionState_);
@@ -123,7 +133,8 @@ void EditorScene::ensureGameServices() {
             STOK_LOG_ERROR(Editor, "play: input map: {}", error);
         }
     } else {
-        STOK_LOG_INFO(Editor, "play: the project has no config/input.json, so the game gets no input");
+        STOK_LOG_INFO(Editor,
+                      "play: the project has no config/input.json, so the game gets no input");
     }
     std::string error;
     audio_ = AudioRuntime::create(world_, vfs_, 1, &error);
@@ -139,8 +150,9 @@ void EditorScene::ensureGameServices() {
         STOK_LOG_WARN(Editor, "play: no audio device, Play is silent: {}", error);
     }
     AudioRuntime *raw = audio_.get();
-    player_.setFootsteps([raw](const std::string &surface, const glm::vec3 &feet, bool) { raw->footstep(surface, feet); }, audio_->footstepStride(false),
-                         audio_->footstepStride(true));
+    player_.setFootsteps([raw](const std::string &surface, const glm::vec3 &feet,
+                               bool) { raw->footstep(surface, feet); },
+                         audio_->footstepStride(false), audio_->footstepStride(true));
     connectGameplayAudio(gameplay_, *audio_);
 }
 
@@ -155,7 +167,8 @@ void EditorScene::update(double deltaSeconds, float aspect, InputState *input) {
         const FrameStep step = clock_.advance(static_cast<int64_t>(deltaSeconds * 1e9));
         InputState idle;
         if (actionState_) {
-            actionState_->update(input ? *input : idle); // the actions of this frame (pressed() is frame-level)
+            actionState_->update(
+                input ? *input : idle); // the actions of this frame (pressed() is frame-level)
         }
         for (int i = 0; i < step.ticks; ++i) {
             player_.setTickInput(input ? input->consumeForTick() : TickInput{});
@@ -172,11 +185,14 @@ void EditorScene::update(double deltaSeconds, float aspect, InputState *input) {
             audio_->renderOffline(deltaSeconds); // headless: the stream follows the frame clock
         }
         updateTransforms(world_); // the rig moved the camera entity in Presentation
-        for (auto [entity, camera, transform] : world_.registry().view<CameraComponent, WorldTransform>().each()) {
+        for (auto [entity, camera, transform] :
+             world_.registry().view<CameraComponent, WorldTransform>().each()) {
             if (camera.active) {
                 Camera pose;
                 pose.position = glm::vec3(transform.world[3]);
-                pose.target = pose.position + glm::normalize(glm::vec3(transform.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+                pose.target =
+                    pose.position +
+                    glm::normalize(glm::vec3(transform.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
                 pose.fovY = camera.fovY;
                 playCamera_ = pose;
                 break;
@@ -235,7 +251,9 @@ void EditorScene::stop() {
     STOK_LOG_INFO(Editor, "play: stopped, scene restored ({} entities)", entityCount());
 }
 
-int64_t EditorScene::entityCount() const { return world_.stats().entities; }
+int64_t EditorScene::entityCount() const {
+    return world_.stats().entities;
+}
 
 void EditorScene::publishStats(FrameStats &stats) const {
     world_.publishStats(stats);

@@ -3,23 +3,22 @@
 #include "exit_codes.hpp"
 #include "fly_camera.hpp"
 #include "lightmap_bake_run.hpp"
-
+#include "stok/asset/asset_manager.hpp"
+#include "stok/asset/asset_watcher.hpp"
+#include "stok/asset/model_loader.hpp"
+#include "stok/core/benchmark.hpp"
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_clock.hpp"
-#include "stok/core/benchmark.hpp"
 #include "stok/core/frame_stats.hpp"
-#include "stok/core/perf_recorder.hpp"
 #include "stok/core/image.hpp"
 #include "stok/core/jobs.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/memory.hpp"
+#include "stok/core/perf_recorder.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/core/project.hpp"
 #include "stok/core/version.hpp"
-#include "stok/asset/asset_manager.hpp"
-#include "stok/asset/asset_watcher.hpp"
-#include "stok/asset/model_loader.hpp"
 #include "stok/core/vfs.hpp"
 #include "stok/game/data_store.hpp"
 #include "stok/game/game_module.hpp"
@@ -27,10 +26,15 @@
 #include "stok/game/particle_library.hpp"
 #include "stok/gpu/gpu_device.hpp"
 #include "stok/platform/input.hpp"
+#include "stok/platform/input_actions.hpp"
+#include "stok/platform/input_script.hpp"
+#include "stok/platform/input_trace.hpp"
+#include "stok/platform/window.hpp"
 #include "stok/render/camera.hpp"
 #include "stok/render/perf_overlay.hpp"
 #include "stok/render/quality.hpp"
-#include "stok/platform/input_actions.hpp"
+#include "stok/render/renderer.hpp"
+#include "stok/render/test_scene.hpp"
 #include "stok/runtime/animation_runtime.hpp"
 #include "stok/runtime/audio_runtime.hpp"
 #include "stok/runtime/gameplay_glue.hpp"
@@ -38,19 +42,14 @@
 #include "stok/runtime/physics_runtime.hpp"
 #include "stok/runtime/player_runtime.hpp"
 #include "stok/runtime/save_game.hpp"
-#include "stok/runtime/scene_runtime.hpp"
 #include "stok/runtime/scene_lightmaps.hpp"
+#include "stok/runtime/scene_runtime.hpp"
 #include "stok/runtime/ui_runtime.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/reflection.hpp"
 #include "stok/scene/serialization.hpp"
 #include "stok/scene/transform.hpp"
 #include "stok/scene/world.hpp"
-#include "stok/platform/input_script.hpp"
-#include "stok/platform/input_trace.hpp"
-#include "stok/platform/window.hpp"
-#include "stok/render/renderer.hpp"
-#include "stok/render/test_scene.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -82,7 +81,9 @@ namespace fs = std::filesystem;
 
 volatile std::sig_atomic_t g_interrupted = 0;
 
-void onInterrupt(int) { g_interrupted = 1; }
+void onInterrupt(int) {
+    g_interrupted = 1;
+}
 
 // Folder of the running executable; engine_assets/ is copied next to it by the build.
 fs::path executableDirectory(const char *argv0) {
@@ -109,7 +110,8 @@ fs::path defaultUserDirectory(const std::string &name) {
 #endif
     std::string folder = name;
     for (char &c : folder) { // a project name is free text, a folder name is not
-        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 0x20) {
+        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos ||
+            static_cast<unsigned char>(c) < 0x20) {
             c = '_';
         }
     }
@@ -137,7 +139,9 @@ stok::FrameStats::RunValue toRunValue(const stok::CVarValue &value) {
     return std::visit([](const auto &v) -> stok::FrameStats::RunValue { return v; }, value);
 }
 
-bool isVirtualPath(const fs::path &path) { return path.string().find("://") != std::string::npos; }
+bool isVirtualPath(const fs::path &path) {
+    return path.string().find("://") != std::string::npos;
+}
 
 } // namespace
 
@@ -155,19 +159,23 @@ int main(int argc, char **argv) {
         std::fflush(stdout);
         return EXIT_OK;
     }
-    // Task 10.0: a benchmark is a preset of frames, fixed dt, scene, input script and cvars (its cvars come first, so --set wins)
+    // Task 10.0: a benchmark is a preset of frames, fixed dt, scene, input script and cvars (its
+    // cvars come first, so --set wins)
     std::optional<stok::BenchmarkSpec> benchmark;
     if (options.benchmark) {
         stok::BenchmarkSpec spec;
         std::string benchError;
-        if (!stok::loadBenchmark(executableDirectory(argv[0]) / "engine_assets" / "bench" / (*options.benchmark + ".json"), &spec, &benchError)) {
+        if (!stok::loadBenchmark(executableDirectory(argv[0]) / "engine_assets" / "bench" /
+                                     (*options.benchmark + ".json"),
+                                 &spec, &benchError)) {
             std::fprintf(stderr, "stok_player: --benchmark: %s\n", benchError.c_str());
             return EXIT_USAGE;
         }
         if (options.headless) { // a benchmark needs the GPU
             options.headlessVulkan = true;
         }
-        if (!options.frames) { // an explicit --frames wins (tests run a short one); the warmup then shrinks to half of it
+        if (!options.frames) { // an explicit --frames wins (tests run a short one); the warmup then
+                               // shrinks to half of it
             options.frames = spec.frames;
         }
         spec.warmup = std::min(spec.warmup, *options.frames / 2);
@@ -219,73 +227,108 @@ int main(int argc, char **argv) {
 
     stok::CVarRegistry &cvars = stok::CVarRegistry::global();
     stok::Vfs vfs;
-    std::optional<stok::FrameArena> frameArena; // created once the cvars are loaded; reset every frame
-    std::optional<stok::JobSystem> jobs;        // ditto: its thread count is a cvar
-    std::unique_ptr<stok::GpuDevice> gpu;       // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
+    std::optional<stok::FrameArena>
+        frameArena;                      // created once the cvars are loaded; reset every frame
+    std::optional<stok::JobSystem> jobs; // ditto: its thread count is a cvar
+    std::unique_ptr<stok::GpuDevice>
+        gpu; // only with --headless-vulkan or --screenshot until the swapchain exists (Task 2.5)
     stok::RenderView renderView;
-    std::string qualityStartSignature; // Task 11.11: the render cvars that are read only at start, as they were then
-    bool renderSettingsDirty = false;  // a render.* cvar changed through the settings menu: re-read the live ones into renderView
-    stok::World world; // entities and the stage schedule (Task 4.1); its systems come with Tasks 4.2 and 4.3b
-    std::vector<stok::MeshDraw> testMeshes; // the test cube (render.test_cube)
+    std::string qualityStartSignature; // Task 11.11: the render cvars that are read only at start,
+                                       // as they were then
+    bool renderSettingsDirty = false;  // a render.* cvar changed through the settings menu: re-read
+                                       // the live ones into renderView
+    stok::World world; // entities and the stage schedule (Task 4.1); its systems come with
+                       // Tasks 4.2 and 4.3b
+    std::vector<stok::MeshDraw> testMeshes;   // the test cube (render.test_cube)
     std::optional<stok::TestScene> testScene; // a named test scene (render.test_scene)
-    glm::mat4 testScenePrevious(1.0f);        // Task 11.1: its camera's view-projection of the last frame
+    glm::mat4 testScenePrevious(1.0f); // Task 11.1: its camera's view-projection of the last frame
     int64_t testSceneFrames = 0;
-    std::optional<stok::UploadedModel> debugModel; // a cooked model loaded by GUID (render.debug_model, Task 3.3b)
-    stok::Camera debugCamera;                      // render.camera_position / render.camera_target
-    std::optional<FlyCamera> flyCamera;            // Task 3.9: moves debugCamera or the test scene's camera with the input
-    float ambient[3] = {0.0f, 0.0f, 0.0f};         // render.ambient (Task 5.2)
-    // the light of the scenes that bring none (test cube, debug model, the older test scenes): a sun from the upper left and the front, 3 lux
-    const stok::RenderLight defaultSun = {.type = stok::LightType::Directional, .direction = {0.35f, -0.55f, -0.75f}, .intensity = 3.0f};
-    std::unique_ptr<stok::Renderer> renderer;   // lives exactly as long as the GPU device does; destroyed first
-    std::optional<stok::AssetManager> assets;   // after the renderer, so it goes first (Task 3.6a)
-    stok::ModelRef debugModelRef;               // render.debug_model with its materials; keeps the model loaded for its entity
-    std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the asset manager, so it goes first
-    std::optional<stok::SceneLightmaps> sceneLightmaps; // Task 11.9c: the atlases of the scene's baked lightmaps (only with a sidecar)
-    std::optional<stok::AnimationRuntime> animation; // Task 9.4: Animator components -> skin matrices; after the scene runtime, so it goes first
-    stok::EventBus::Subscription animEventForward;           // AnimationEventFired -> the module's events
-    std::optional<stok::TypeRegistry> typeRegistry; // the components scene files can contain (Task 4.4)
-    std::optional<stok::SaveGame> saveGames;        // Task 9.7: user://saves; made on first use (needs the registry), only references
-    std::optional<stok::GameModuleHost> gameHost;   // the project's game module (Tasks 8.2, 8.3); empty without one or when it was refused
-    bool gameHotReload = false;                     // game.hot_reload
-    std::optional<stok::DataStore> dataFiles;       // project://data/*.json (Task 8.5); after the registry (its structs), only with a game module
-    bool dataHotReload = false;                     // data.hot_reload
+    std::optional<stok::UploadedModel>
+        debugModel;           // a cooked model loaded by GUID (render.debug_model, Task 3.3b)
+    stok::Camera debugCamera; // render.camera_position / render.camera_target
+    std::optional<FlyCamera>
+        flyCamera; // Task 3.9: moves debugCamera or the test scene's camera with the input
+    float ambient[3] = {0.0f, 0.0f, 0.0f}; // render.ambient (Task 5.2)
+    // the light of the scenes that bring none (test cube, debug model, the older test scenes): a
+    // sun from the upper left and the front, 3 lux
+    const stok::RenderLight defaultSun = {.type = stok::LightType::Directional,
+                                          .direction = {0.35f, -0.55f, -0.75f},
+                                          .intensity = 3.0f};
+    std::unique_ptr<stok::Renderer>
+        renderer; // lives exactly as long as the GPU device does; destroyed first
+    std::optional<stok::AssetManager> assets; // after the renderer, so it goes first (Task 3.6a)
+    stok::ModelRef debugModelRef; // render.debug_model with its materials; keeps the model loaded
+                                  // for its entity
+    std::optional<stok::SceneRuntime> sceneRuntime; // Task 4.3b: entities -> render list; after the
+                                                    // asset manager, so it goes first
+    std::optional<stok::SceneLightmaps> sceneLightmaps; // Task 11.9c: the atlases of the scene's
+                                                        // baked lightmaps (only with a sidecar)
+    std::optional<stok::AnimationRuntime>
+        animation; // Task 9.4: Animator components -> skin matrices; after the scene runtime, so it
+                   // goes first
+    stok::EventBus::Subscription animEventForward; // AnimationEventFired -> the module's events
+    std::optional<stok::TypeRegistry>
+        typeRegistry;                        // the components scene files can contain (Task 4.4)
+    std::optional<stok::SaveGame> saveGames; // Task 9.7: user://saves; made on first use (needs the
+                                             // registry), only references
+    std::optional<stok::GameModuleHost> gameHost; // the project's game module (Tasks 8.2, 8.3);
+                                                  // empty without one or when it was refused
+    bool gameHotReload = false;                   // game.hot_reload
+    std::optional<stok::DataStore> dataFiles;     // project://data/*.json (Task 8.5); after the
+                                                  // registry (its structs), only with a game module
+    bool dataHotReload = false;                   // data.hot_reload
     bool particleHotReload = false;
-    std::optional<stok::ParticleLibrary> particleLibrary; // project://particles/*.json (Task 11.6); only with a project and no test scene
-    std::optional<stok::game::Gameplay> gameplay;   // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is physics (Task 9.1), audio is not connected here
-    std::optional<stok::NavRuntime> nav;            // Task 9.9: navmesh from the static colliders, a crowd for the NavAgent entities
-    std::optional<stok::PhysicsRuntime> physics;    // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up before the module
-    stok::EventBus::Subscription triggerForward;    // physics trigger events -> game events
-    std::optional<stok::PlayerRuntime> player;      // Task 9.2: character controller + camera rig driven by the input actions
-    std::unique_ptr<stok::UiRuntime> ui;            // Task 9.5: RmlUi documents of project://ui; goes before the renderer
-    std::unique_ptr<stok::AudioRuntime> audio;      // Task 9.3: the mixer (device only in a windowed run), sounds.json, listener, footsteps
-    std::optional<stok::ActionMap> actionMap;       // project://config/input.json
+    std::optional<stok::ParticleLibrary> particleLibrary; // project://particles/*.json (Task 11.6);
+                                                          // only with a project and no test scene
+    std::optional<stok::game::Gameplay>
+        gameplay; // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is
+                  // physics (Task 9.1), audio is not connected here
+    std::optional<stok::NavRuntime>
+        nav; // Task 9.9: navmesh from the static colliders, a crowd for the NavAgent entities
+    std::optional<stok::PhysicsRuntime>
+        physics; // Task 9.1: bodies from Collider/RigidBody components, the Physics stage; set up
+                 // before the module
+    stok::EventBus::Subscription triggerForward; // physics trigger events -> game events
+    std::optional<stok::PlayerRuntime>
+        player; // Task 9.2: character controller + camera rig driven by the input actions
+    std::unique_ptr<stok::UiRuntime>
+        ui; // Task 9.5: RmlUi documents of project://ui; goes before the renderer
+    std::unique_ptr<stok::AudioRuntime> audio; // Task 9.3: the mixer (device only in a windowed
+                                               // run), sounds.json, listener, footsteps
+    std::optional<stok::ActionMap> actionMap;  // project://config/input.json
     std::optional<stok::ActionState> actionState;
     struct MenuState { // Task 9.6: what the façade's menu functions change
         bool open = false;
         bool paused = false;
         bool quit = false;
-        std::string rebindAction;           // non-empty while the settings menu waits for a key
+        std::string rebindAction; // non-empty while the settings menu waits for a key
         bool rebindEndedThisFrame = false;
         int64_t saves = 0;
         int64_t rebinds = 0;
     } menu;
-    bool cameraIsRuntimeOnly = false;           // the player made the camera entity itself (the scene had none): it is not saved
-    stok::Entity cameraEntity = entt::null;     // the camera of the debug model's scene; the fly camera moves it
-    stok::TextureRef debugTextureRef;           // render.debug_texture
-    stok::QuadDraw debugQuad;                   //   ... drawn over the whole target
-    std::optional<stok::AssetWatcher> watcher;  // asset.hot_reload (dev builds); stops before the asset manager goes
-    const bool presenting = !options.headless; // a real window gets a swapchain; headless runs only render offscreen
+    bool cameraIsRuntimeOnly =
+        false; // the player made the camera entity itself (the scene had none): it is not saved
+    stok::Entity cameraEntity =
+        entt::null; // the camera of the debug model's scene; the fly camera moves it
+    stok::TextureRef debugTextureRef; // render.debug_texture
+    stok::QuadDraw debugQuad;         //   ... drawn over the whole target
+    std::optional<stok::AssetWatcher>
+        watcher; // asset.hot_reload (dev builds); stops before the asset manager goes
+    const bool presenting =
+        !options.headless; // a real window gets a swapchain; headless runs only render offscreen
     const bool useGpu = presenting || options.headlessVulkan || options.screenshot.has_value();
 
     // A command-line path is either a real path or a virtual one (user://...).
-    auto realPath = [&](const fs::path &argument, bool forWrite, std::string *error) -> std::optional<fs::path> {
+    auto realPath = [&](const fs::path &argument, bool forWrite,
+                        std::string *error) -> std::optional<fs::path> {
         if (!isVirtualPath(argument)) {
             return argument;
         }
         return vfs.resolveToDisk(argument.string(), forWrite, error);
     };
 
-    // Task 4.5a: loads a scene file into the world; false (and a message in the log) if it cannot be read
+    // Task 4.5a: loads a scene file into the world; false (and a message in the log) if it cannot
+    // be read
     auto loadSceneFile = [&](const fs::path &path) {
         if (!typeRegistry) {
             typeRegistry.emplace();
@@ -303,9 +346,14 @@ int main(int argc, char **argv) {
     auto finish = [&](int exitCode) {
         if (options.saveScene && exitCode == EXIT_SUCCESS && typeRegistry) { // Task 4.5b
             std::string saveError;
-            const stok::Entity runtimeCamera = cameraIsRuntimeOnly ? cameraEntity : stok::Entity{entt::null};
-            if (!stok::saveSceneToFile(world, *typeRegistry, realPath(*options.saveScene, true, &saveError).value_or(*options.saveScene), &saveError,
-                                       [runtimeCamera](const stok::World &, stok::Entity e) { return e != runtimeCamera; })) {
+            const stok::Entity runtimeCamera =
+                cameraIsRuntimeOnly ? cameraEntity : stok::Entity{entt::null};
+            if (!stok::saveSceneToFile(
+                    world, *typeRegistry,
+                    realPath(*options.saveScene, true, &saveError).value_or(*options.saveScene),
+                    &saveError, [runtimeCamera](const stok::World &, stok::Entity e) {
+                        return e != runtimeCamera;
+                    })) {
                 STOK_LOG_ERROR(Player, "cannot save the scene: {}", saveError);
                 exitCode = EXIT_RUNTIME_FAILURE;
             }
@@ -367,8 +415,12 @@ int main(int argc, char **argv) {
             if (assets) {
                 const stok::AssetManagerStats assetStats = assets->stats();
                 assets->publishStats(stats);
-                stats.setCounter("asset.materials.loaded", assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Ready)]);
-                stats.setCounter("asset.materials.missing", assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Failed)]);
+                stats.setCounter(
+                    "asset.materials.loaded",
+                    assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Ready)]);
+                stats.setCounter(
+                    "asset.materials.missing",
+                    assetStats.materials.perState[static_cast<size_t>(stok::AssetState::Failed)]);
             }
             if (renderer) {
                 renderer->reportStats(stats); // counts the fallbacks of the asset manager too
@@ -421,7 +473,8 @@ int main(int argc, char **argv) {
         stats.setCounter("vfs.bytesWritten", files.bytesWritten);
         stats.setCounter("vfs.misses", files.misses);
         stats.setCounter("vfs.failures", files.failures);
-        for (int i = 0; i < stok::MEMORY_TAG_COUNT; ++i) { // memory per system; tags nobody used are left out
+        for (int i = 0; i < stok::MEMORY_TAG_COUNT;
+             ++i) { // memory per system; tags nobody used are left out
             const auto tag = static_cast<stok::MemoryTag>(i);
             const stok::MemoryTagStats memory = stok::memoryStats(tag);
             if (memory.allocations > 0) {
@@ -432,7 +485,8 @@ int main(int argc, char **argv) {
             }
         }
         if (frameArena) {
-            stats.setCounter("frameArena.capacityBytes", static_cast<int64_t>(frameArena->capacity()));
+            stats.setCounter("frameArena.capacityBytes",
+                             static_cast<int64_t>(frameArena->capacity()));
             stats.setCounter("frameArena.peakBytes", static_cast<int64_t>(frameArena->peak()));
         }
         if (jobs) {
@@ -473,7 +527,8 @@ int main(int argc, char **argv) {
     {
         std::string error;
         if (options.logLevel &&
-            !cvars.setFromString("log.level", stok::logLevelName(*options.logLevel), stok::CVarLayer::Runtime, &error)) {
+            !cvars.setFromString("log.level", stok::logLevelName(*options.logLevel),
+                                 stok::CVarLayer::Runtime, &error)) {
             STOK_LOG_ERROR(Player, "{}", error);
             return finish(EXIT_USAGE);
         }
@@ -487,15 +542,20 @@ int main(int argc, char **argv) {
         }
     }
 
-    // Task 9.1: the physics world is the player's; its systems come first in their stages. Without a game module nobody listens to the events.
-    physics.emplace(world, stok::gameplayPhysicsConfig()); // Task 9.8: includes the surface names (decision 108: shared with the editor's Play)
+    // Task 9.1: the physics world is the player's; its systems come first in their stages. Without
+    // a game module nobody listens to the events.
+    physics.emplace(world,
+                    stok::gameplayPhysicsConfig()); // Task 9.8: includes the surface names
+                                                    // (decision 108: shared with the editor's Play)
     physics->install();
-    nav.emplace(world); // Task 9.9: after the physics step, before player_move (which hands the agents' velocity to their characters)
+    nav.emplace(world); // Task 9.9: after the physics step, before player_move (which hands the
+                        // agents' velocity to their characters)
     nav->install();
     player.emplace(world, *physics); // Task 9.2: its systems run after the physics ones
     player->install();
 
-    // Task 9.11: an exported folder starts without arguments. stok_launch.txt next to the exe holds the project folder (relative to the exe).
+    // Task 9.11: an exported folder starts without arguments. stok_launch.txt next to the exe holds
+    // the project folder (relative to the exe).
     std::optional<fs::path> projectPath = options.project;
     if (!projectPath) {
         std::ifstream launch(executableDirectory(argv[0]) / "stok_launch.txt");
@@ -517,35 +577,47 @@ int main(int argc, char **argv) {
             return finish(EXIT_INPUT_FILE);
         }
         project = std::move(loaded.project);
-        std::printf("stok_player: project: %s (engine %s, start scene %s)\n", project->name().c_str(),
-                    project->engineVersion().c_str(), project->startScene().c_str());
+        std::printf("stok_player: project: %s (engine %s, start scene %s)\n",
+                    project->name().c_str(), project->engineVersion().c_str(),
+                    project->startScene().c_str());
         stats.setRunValue("project", project->name());
 
-        // Task 8.2: the game module the project names. Its components go into the registry scene files are read with, its systems into the
-        // world before the first tick. A module that is missing or does not match is a logged error; the player carries on without it.
-        const fs::path moduleFile = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+        // Task 8.2: the game module the project names. Its components go into the registry scene
+        // files are read with, its systems into the world before the first tick. A module that is
+        // missing or does not match is a logged error; the player carries on without it.
+        const fs::path moduleFile =
+            stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
         if (!moduleFile.empty()) {
             std::string moduleError;
             typeRegistry.emplace();
             stok::registerBuiltinComponents(*typeRegistry);
-            // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may overwrite the original while this runs
-            gameplay.emplace(world); // before the module: its timer system runs ahead of the module's systems
-            gameplay->setDecalLimit(static_cast<size_t>(std::max<int64_t>(1, std::get<int64_t>(cvars.info("render.decals.max")->value)))); // Task 11.5
-            stok::connectGameplay(*gameplay, &*physics, &*player, &*nav); // raycast, nav path (look backends too: decision 108)
+            // Task 8.3: loaded from a private copy under project/.cache/modules, so the build may
+            // overwrite the original while this runs
+            gameplay.emplace(
+                world); // before the module: its timer system runs ahead of the module's systems
+            gameplay->setDecalLimit(static_cast<size_t>(std::max<int64_t>(
+                1, std::get<int64_t>(cvars.info("render.decals.max")->value)))); // Task 11.5
+            stok::connectGameplay(*gameplay, &*physics, &*player,
+                                  &*nav); // raycast, nav path (look backends too: decision 108)
             triggerForward = stok::forwardPhysicsTriggers(world, *gameplay);
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);
             gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");
             if (gameHost->load(*typeRegistry, world, &moduleError)) {
-                std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n", gameHost->module()->name().c_str(),
-                            gameHost->module()->componentCount(), gameHost->module()->systemCount());
+                std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n",
+                            gameHost->module()->name().c_str(),
+                            gameHost->module()->componentCount(),
+                            gameHost->module()->systemCount());
             }
         }
     }
 
-    // Mount the four schemes. A failed mount is a warning; whatever needs it fails later with a clear message.
+    // Mount the four schemes. A failed mount is a warning; whatever needs it fails later with a
+    // clear message.
     {
-        const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory(project ? project->name() : "player");
+        const fs::path userDir = options.userDir
+                                     ? *options.userDir
+                                     : defaultUserDirectory(project ? project->name() : "player");
         const fs::path cacheDir = project ? project->rootDirectory() / ".cache" : userDir / "cache";
         std::string error;
         auto mount = [&](std::string_view scheme, const fs::path &folder, bool writable) {
@@ -589,10 +661,12 @@ int main(int argc, char **argv) {
     };
     loadLayer("engine://config/engine.cfg", stok::CVarLayer::Engine, true);
     if (project) {
-        // the project file's own `fixedTickRate` setting comes first; project.cfg can still override it
+        // the project file's own `fixedTickRate` setting comes first; project.cfg can still
+        // override it
         if (const auto tickRate = project->setting("fixedTickRate")) {
             std::string error;
-            const auto asCVarValue = std::visit([](const auto &v) { return stok::CVarValue(v); }, *tickRate);
+            const auto asCVarValue =
+                std::visit([](const auto &v) { return stok::CVarValue(v); }, *tickRate);
             if (!cvars.setValue("sim.tick_rate", asCVarValue, stok::CVarLayer::Project, &error)) {
                 STOK_LOG_WARN(Player, "project setting fixedTickRate: {}", error);
             }
@@ -601,18 +675,21 @@ int main(int argc, char **argv) {
     }
     loadLayer("user://user.cfg", stok::CVarLayer::User, false);
     {
-        // Task 11.0: the quality preset sits below every config layer, so it can be applied after they are loaded
+        // Task 11.0: the quality preset sits below every config layer, so it can be applied after
+        // they are loaded
         std::string error;
         if (!stok::applyQualityPreset(cvars, &error)) {
             STOK_LOG_WARN(Player, "{}", error);
         }
-        stats.setRunValue("render.quality", std::get<std::string>(cvars.info("render.quality")->value));
+        stats.setRunValue("render.quality",
+                          std::get<std::string>(cvars.info("render.quality")->value));
         qualityStartSignature = stok::qualityStartSignature(cvars);
     }
 
     // the cvar is validated (1 KiB .. 1 GiB), so this cannot fail
-    frameArena.emplace(static_cast<size_t>(std::get<int64_t>(cvars.info("mem.frame_arena_kib")->value)) * 1024,
-                       stok::MemoryTag::Temp);
+    frameArena.emplace(
+        static_cast<size_t>(std::get<int64_t>(cvars.info("mem.frame_arena_kib")->value)) * 1024,
+        stok::MemoryTag::Temp);
 
     // jobs.threads is validated (0..256); 0 means all hardware threads
     jobs.emplace(static_cast<uint32_t>(std::get<int64_t>(cvars.info("jobs.threads")->value)));
@@ -634,24 +711,34 @@ int main(int argc, char **argv) {
     stok::InputState input;
     {
         auto applyDeadzones = [&] {
-            input.setGamepadDeadzones(static_cast<float>(std::get<double>(cvars.info("input.gamepad_deadzone")->value)),
-                                      static_cast<float>(std::get<double>(cvars.info("input.trigger_deadzone")->value)));
+            input.setGamepadDeadzones(
+                static_cast<float>(std::get<double>(cvars.info("input.gamepad_deadzone")->value)),
+                static_cast<float>(std::get<double>(cvars.info("input.trigger_deadzone")->value)));
         };
         applyDeadzones();
-        cvars.onChange("input.gamepad_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
-        cvars.onChange("input.trigger_deadzone", [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
+        cvars.onChange("input.gamepad_deadzone",
+                       [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
+        cvars.onChange("input.trigger_deadzone",
+                       [applyDeadzones](const stok::CVarValue &) { applyDeadzones(); });
     }
-    // Task 9.2: the project's input map (contexts gameplay / menu); without one the player has no actions and the fly camera stays
+    // Task 9.2: the project's input map (contexts gameplay / menu); without one the player has no
+    // actions and the fly camera stays
     if (project && vfs.exists("project://config/input.json")) {
         std::string actionError;
-        const std::optional<std::string> text = vfs.readText("project://config/input.json", &actionError);
-        actionMap = text ? stok::ActionMap::parse(*text, "project://config/input.json", &actionError) : std::nullopt;
+        const std::optional<std::string> text =
+            vfs.readText("project://config/input.json", &actionError);
+        actionMap = text
+                        ? stok::ActionMap::parse(*text, "project://config/input.json", &actionError)
+                        : std::nullopt;
         if (actionMap) {
             if (vfs.exists("user://input.json")) { // Task 9.6: the player's own key bindings
                 std::string overrideError;
-                const std::optional<std::string> overrideText = vfs.readText("user://input.json", &overrideError);
-                if (!overrideText || !actionMap->applyOverrides(*overrideText, "user://input.json", &overrideError)) {
-                    STOK_LOG_WARN(Player, "key bindings of the user are ignored: {}", overrideError);
+                const std::optional<std::string> overrideText =
+                    vfs.readText("user://input.json", &overrideError);
+                if (!overrideText || !actionMap->applyOverrides(*overrideText, "user://input.json",
+                                                                &overrideError)) {
+                    STOK_LOG_WARN(Player, "key bindings of the user are ignored: {}",
+                                  overrideError);
                 }
             }
             actionState.emplace(*actionMap);
@@ -663,7 +750,8 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Player, "input map: {}", actionError);
         }
     }
-    // Task 9.3: audio. The mixer always exists; the device only when a window is shown and no dump was asked for, else it renders offline.
+    // Task 9.3: audio. The mixer always exists; the device only when a window is shown and no dump
+    // was asked for, else it renders offline.
     {
         std::string audioError;
         audio = stok::AudioRuntime::create(world, vfs, options.seed, &audioError);
@@ -681,7 +769,8 @@ int main(int argc, char **argv) {
             STOK_LOG_WARN(Player, "no audio device, the run is silent: {}", audioError);
         }
         stok::AudioRuntime *audioRaw = audio.get();
-        player->setFootsteps([audioRaw](const std::string &surface, const glm::vec3 &feet, bool) { audioRaw->footstep(surface, feet); },
+        player->setFootsteps([audioRaw](const std::string &surface, const glm::vec3 &feet,
+                                        bool) { audioRaw->footstep(surface, feet); },
                              audio->footstepStride(false), audio->footstepStride(true));
         if (gameplay) {
             stok::connectGameplayAudio(*gameplay, *audio);
@@ -693,17 +782,20 @@ int main(int argc, char **argv) {
     }
 
     // --- window and main loop ----------------------------------------------------------------
-    auto intCVar = [&](const char *name) { return std::get<int64_t>(cvars.info(name)->value); }; // validated ranges
+    auto intCVar = [&](const char *name) {
+        return std::get<int64_t>(cvars.info(name)->value);
+    }; // validated ranges
     std::unique_ptr<stok::Window> window;
     {
         std::string error;
-        window = stok::Window::create({.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
-                                       .width = static_cast<int>(intCVar("window.width")),
-                                       .height = static_cast<int>(intCVar("window.height")),
-                                       .resizable = true,
-                                       .headless = options.headless,
-                                       .vulkan = presenting},
-                                      &error);
+        window = stok::Window::create(
+            {.title = project ? "Stokbrot Engine - " + project->name() : "Stokbrot Engine",
+             .width = static_cast<int>(intCVar("window.width")),
+             .height = static_cast<int>(intCVar("window.height")),
+             .resizable = true,
+             .headless = options.headless,
+             .vulkan = presenting},
+            &error);
         if (!window) {
             STOK_LOG_ERROR(Player, "{}", error);
             return finish(EXIT_RUNTIME_FAILURE);
@@ -712,7 +804,8 @@ int main(int argc, char **argv) {
     }
     { // Task 9.6: the display mode and the size follow their cvars, also while the game runs
         stok::DisplayMode mode = stok::DisplayMode::Windowed;
-        stok::displayModeFromName(std::get<std::string>(cvars.info("window.display_mode")->value), &mode); // validated
+        stok::displayModeFromName(std::get<std::string>(cvars.info("window.display_mode")->value),
+                                  &mode); // validated
         if (mode != stok::DisplayMode::Windowed) {
             window->setDisplayMode(mode);
         }
@@ -723,13 +816,15 @@ int main(int argc, char **argv) {
             }
         });
         const auto applySize = [&window, &cvars] {
-            window->setSize(static_cast<int>(std::get<int64_t>(cvars.info("window.width")->value)),
-                            static_cast<int>(std::get<int64_t>(cvars.info("window.height")->value)));
+            window->setSize(
+                static_cast<int>(std::get<int64_t>(cvars.info("window.width")->value)),
+                static_cast<int>(std::get<int64_t>(cvars.info("window.height")->value)));
         };
         cvars.onChange("window.width", [applySize](const stok::CVarValue &) { applySize(); });
         cvars.onChange("window.height", [applySize](const stok::CVarValue &) { applySize(); });
     }
-    // Task 9.7: the save game service needs the component registry, which exists once a scene or a module was loaded
+    // Task 9.7: the save game service needs the component registry, which exists once a scene or a
+    // module was loaded
     auto saves = [&]() -> stok::SaveGame * {
         if (!saveGames && typeRegistry) {
             saveGames.emplace(world, *typeRegistry, vfs);
@@ -740,94 +835,120 @@ int main(int argc, char **argv) {
     if (gameplay) {
         gameplay->setSystemBackend(
             {.uiEvents = [&ui] { return ui ? ui->takeEvents() : std::vector<std::string>(); },
-             .setting = [&cvars, signature = &qualityStartSignature](std::string_view name) -> std::string {
-                 if (name == "render.quality") { // Task 11.11: the level, or "custom" when single cvars deviate
-                     return stok::qualityIsCustom(cvars) ? std::string("custom") : std::get<std::string>(cvars.info("render.quality")->value);
+             .setting = [&cvars,
+                         signature = &qualityStartSignature](std::string_view name) -> std::string {
+                 if (name == "render.quality") { // Task 11.11: the level, or "custom" when single
+                                                 // cvars deviate
+                     return stok::qualityIsCustom(cvars)
+                                ? std::string("custom")
+                                : std::get<std::string>(cvars.info("render.quality")->value);
                  }
-                 if (name == "render.quality.restart") { // "true" when a cvar that is read only at start differs from the running value
+                 if (name == "render.quality.restart") { // "true" when a cvar that is read only at
+                                                         // start differs from the running value
                      return stok::qualityStartSignature(cvars) != *signature ? "true" : "false";
                  }
                  const std::optional<stok::CVarInfo> info = cvars.info(name);
                  return info ? cvarText(info->value) : std::string();
              },
-             .setSetting = [&cvars, &renderSettingsDirty](std::string_view name, std::string_view value) {
-                 std::string error;
-                 if (name.starts_with("render.")) {
-                     renderSettingsDirty = true;
-                 }
-                 if (name == "render.quality") { // Task 11.11: a level applies its whole column at once
-                     stok::QualityLevel level = stok::QualityLevel::High;
-                     if (!stok::parseQualityLevel(std::string(value), &level, &error) || !stok::setQualityLevel(cvars, level, &error)) {
-                         STOK_LOG_WARN(Player, "setting render.quality = {} refused: {}", value, error);
+             .setSetting =
+                 [&cvars, &renderSettingsDirty](std::string_view name, std::string_view value) {
+                     std::string error;
+                     if (name.starts_with("render.")) {
+                         renderSettingsDirty = true;
+                     }
+                     if (name ==
+                         "render.quality") { // Task 11.11: a level applies its whole column at once
+                         stok::QualityLevel level = stok::QualityLevel::High;
+                         if (!stok::parseQualityLevel(std::string(value), &level, &error) ||
+                             !stok::setQualityLevel(cvars, level, &error)) {
+                             STOK_LOG_WARN(Player, "setting render.quality = {} refused: {}", value,
+                                           error);
+                             return false;
+                         }
+                         return true;
+                     }
+                     if (!cvars.exists(name) ||
+                         !cvars.setFromString(name, value, stok::CVarLayer::User, &error)) {
+                         STOK_LOG_WARN(Player, "setting {} = {} refused: {}", name, value, error);
                          return false;
                      }
                      return true;
-                 }
-                 if (!cvars.exists(name) || !cvars.setFromString(name, value, stok::CVarLayer::User, &error)) {
-                     STOK_LOG_WARN(Player, "setting {} = {} refused: {}", name, value, error);
-                     return false;
-                 }
-                 return true;
-             },
-             .saveSettings = [&] {
-                 std::string error;
-                 if (!vfs.writeFile("user://user.cfg", cvars.saveText(), &error)) {
-                     STOK_LOG_WARN(Player, "cannot save user://user.cfg: {}", error);
-                 }
-                 if (actionMap && !vfs.writeFile("user://input.json", actionMap->overridesJson(), &error)) {
-                     STOK_LOG_WARN(Player, "cannot save user://input.json: {}", error);
-                 }
-                 ++menu.saves;
-             },
-             .setMenuOpen = [&](bool open, bool pause) {
-                 menu.open = open;
-                 menu.paused = open && pause;
-                 if (actionState) {
-                     actionState->setContextEnabled("menu", open);
-                 }
-                 if (window && !options.relativeMouse && player->hasRig()) {
-                     window->setRelativeMouseMode(!open); // mouse look needs the pointer, a menu gives it back
-                 }
-             },
+                 },
+             .saveSettings =
+                 [&] {
+                     std::string error;
+                     if (!vfs.writeFile("user://user.cfg", cvars.saveText(), &error)) {
+                         STOK_LOG_WARN(Player, "cannot save user://user.cfg: {}", error);
+                     }
+                     if (actionMap &&
+                         !vfs.writeFile("user://input.json", actionMap->overridesJson(), &error)) {
+                         STOK_LOG_WARN(Player, "cannot save user://input.json: {}", error);
+                     }
+                     ++menu.saves;
+                 },
+             .setMenuOpen =
+                 [&](bool open, bool pause) {
+                     menu.open = open;
+                     menu.paused = open && pause;
+                     if (actionState) {
+                         actionState->setContextEnabled("menu", open);
+                     }
+                     if (window && !options.relativeMouse && player->hasRig()) {
+                         window->setRelativeMouseMode(
+                             !open); // mouse look needs the pointer, a menu gives it back
+                     }
+                 },
              .quit = [&] { menu.quit = true; },
-             .beginRebind = [&](std::string_view action) { menu.rebindAction = std::string(action); },
+             .beginRebind =
+                 [&](std::string_view action) { menu.rebindAction = std::string(action); },
              .rebinding = [&] { return !menu.rebindAction.empty() || menu.rebindEndedThisFrame; },
-             .bindingName = [&](std::string_view action) { return actionMap ? actionMap->primaryBindingName(action) : std::string(); },
-             .resetBindings = [&] {
-                 if (actionMap) {
-                     actionMap->resetBindings();
-                 }
-             },
-             .saveGame = [&](std::string_view slot, const std::map<std::string, std::string> &progress) {
-                 if (!saves()) {
-                     return false;
-                 }
-                 std::string error;
-                 const bool ok = saveGames->save(slot, {.level = project ? project->name() : std::string(), .progress = progress}, &error);
-                 if (!ok) {
-                     STOK_LOG_WARN(Player, "cannot save slot {}: {}", slot, error);
-                 }
-                 return ok;
-             },
-             .loadGame = [&](std::string_view slot, std::map<std::string, std::string> *progress) {
-                 if (!saves()) {
-                     return false;
-                 }
-                 std::string error;
-                 stok::SaveData data;
-                 if (!saveGames->load(slot, &data, &error)) {
-                     STOK_LOG_WARN(Player, "cannot load slot {}: {}", slot, error);
-                     return false;
-                 }
-                 *progress = std::move(data.progress);
-                 return true;
-             },
+             .bindingName =
+                 [&](std::string_view action) {
+                     return actionMap ? actionMap->primaryBindingName(action) : std::string();
+                 },
+             .resetBindings =
+                 [&] {
+                     if (actionMap) {
+                         actionMap->resetBindings();
+                     }
+                 },
+             .saveGame =
+                 [&](std::string_view slot, const std::map<std::string, std::string> &progress) {
+                     if (!saves()) {
+                         return false;
+                     }
+                     std::string error;
+                     const bool ok = saveGames->save(
+                         slot,
+                         {.level = project ? project->name() : std::string(), .progress = progress},
+                         &error);
+                     if (!ok) {
+                         STOK_LOG_WARN(Player, "cannot save slot {}: {}", slot, error);
+                     }
+                     return ok;
+                 },
+             .loadGame =
+                 [&](std::string_view slot, std::map<std::string, std::string> *progress) {
+                     if (!saves()) {
+                         return false;
+                     }
+                     std::string error;
+                     stok::SaveData data;
+                     if (!saveGames->load(slot, &data, &error)) {
+                         STOK_LOG_WARN(Player, "cannot load slot {}: {}", slot, error);
+                         return false;
+                     }
+                     *progress = std::move(data.progress);
+                     return true;
+                 },
              .hasSave = [&](std::string_view slot) { return saves() && saveGames->exists(slot); }});
     }
     if (options.relativeMouse) {
         const bool on = window->setRelativeMouseMode(true);
         stats.setRunValue("relativeMouse", on);
-        STOK_LOG_INFO(Player, "relative mouse mode {}", on ? "on: the pointer is captured, motion is raw" : "refused by the video driver");
+        STOK_LOG_INFO(Player, "relative mouse mode {}",
+                      on ? "on: the pointer is captured, motion is raw"
+                         : "refused by the video driver");
     }
 
     if (useGpu) {
@@ -837,7 +958,8 @@ int main(int argc, char **argv) {
              .validation = std::get<bool>(cvars.info("gpu.validation")->value),
              .syncValidation = std::get<bool>(cvars.info("gpu.sync_validation")->value),
              .window = presenting ? window.get() : nullptr,
-             .simulateMissingFeature = std::get<std::string>(cvars.info("gpu.simulate_missing_feature")->value)},
+             .simulateMissingFeature =
+                 std::get<std::string>(cvars.info("gpu.simulate_missing_feature")->value)},
             &error);
         if (!gpu) {
             STOK_LOG_ERROR(Player, "cannot create the GPU device: {}", error);
@@ -851,16 +973,21 @@ int main(int argc, char **argv) {
         stats.setRunValue("gpu.validation", device.validation);
         stats.setRunValue("gpu.sync_validation", device.syncValidation);
 
-        renderer = stok::Renderer::create(*gpu,
-                                          {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
-                                           .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
-                                           .vfs = &vfs,
-                                           .ui = std::get<bool>(cvars.info("render.ui")->value) || std::get<bool>(cvars.info("perf.overlay")->value),
-                                           .uiLayer = project.has_value(),
-                                           .shadowMapSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value)),
-                                           .shadowAtlasSize = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_size")->value)),
-                                           .shadowAtlasTile = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.atlas_tile")->value))},
-                                          &error);
+        renderer = stok::Renderer::create(
+            *gpu,
+            {.width = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.width")->value)),
+             .height = static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.height")->value)),
+             .vfs = &vfs,
+             .ui = std::get<bool>(cvars.info("render.ui")->value) ||
+                   std::get<bool>(cvars.info("perf.overlay")->value),
+             .uiLayer = project.has_value(),
+             .shadowMapSize =
+                 static_cast<uint32_t>(std::get<int64_t>(cvars.info("render.shadow.size")->value)),
+             .shadowAtlasSize = static_cast<uint32_t>(
+                 std::get<int64_t>(cvars.info("render.shadow.atlas_size")->value)),
+             .shadowAtlasTile = static_cast<uint32_t>(
+                 std::get<int64_t>(cvars.info("render.shadow.atlas_tile")->value))},
+            &error);
         if (!renderer) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
@@ -872,17 +999,23 @@ int main(int argc, char **argv) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             ui->setScale(static_cast<float>(std::get<double>(cvars.info("ui.scale")->value)));
-            cvars.onChange("ui.scale", [&ui](const stok::CVarValue &value) { ui->setScale(static_cast<float>(std::get<double>(value))); });
+            cvars.onChange("ui.scale", [&ui](const stok::CVarValue &value) {
+                ui->setScale(static_cast<float>(std::get<double>(value)));
+            });
             if (gameplay) {
                 stok::UiRuntime *uiRaw = ui.get();
-                gameplay->setUiBackend({.show = [uiRaw](std::string_view d) { uiRaw->show(d); },
-                                        .hide = [uiRaw](std::string_view d) { uiRaw->hide(d); },
-                                        .setText = [uiRaw](std::string_view d, std::string_view id, std::string_view t) { uiRaw->setText(d, id, t); },
-                                        .setValue = [uiRaw](std::string_view d, std::string_view id, float v) { uiRaw->setValue(d, id, v); }});
+                gameplay->setUiBackend(
+                    {.show = [uiRaw](std::string_view d) { uiRaw->show(d); },
+                     .hide = [uiRaw](std::string_view d) { uiRaw->hide(d); },
+                     .setText = [uiRaw](std::string_view d, std::string_view id,
+                                        std::string_view t) { uiRaw->setText(d, id, t); },
+                     .setValue = [uiRaw](std::string_view d, std::string_view id,
+                                         float v) { uiRaw->setValue(d, id, v); }});
             }
         }
         // validated by the cvar, so this cannot fail
-        stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value), renderView.clearColor, nullptr);
+        stok::parseClearColor(std::get<std::string>(cvars.info("render.clear_color")->value),
+                              renderView.clearColor, nullptr);
         renderView.drawTestTriangle = std::get<bool>(cvars.info("render.test_triangle")->value);
         if (std::get<bool>(cvars.info("render.ui_test_window")->value)) {
             renderView.ui = [] { stok::drawUiTestWindow(); };
@@ -891,7 +1024,8 @@ int main(int argc, char **argv) {
             renderView.ui = [&renderView] { stok::drawDebugViewWindow(&renderView.debugView); };
         }
         if (std::get<bool>(cvars.info("perf.overlay")->value)) {
-            // Task 10.0: the performance overlay; perf.overlay_freeze shows fixed synthetic numbers (golden image)
+            // Task 10.0: the performance overlay; perf.overlay_freeze shows fixed synthetic numbers
+            // (golden image)
             const bool freeze = std::get<bool>(cvars.info("perf.overlay_freeze")->value);
             std::function<void()> previous = std::move(renderView.ui);
             auto frozen = std::make_shared<stok::PerfRecorder>(stok::makeFrozenPerfRecorder());
@@ -903,14 +1037,17 @@ int main(int argc, char **argv) {
             };
         }
         if (std::get<bool>(cvars.info("render.test_cube")->value)) {
-            const stok::MeshHandle cube = renderer->createMesh(stok::makeColorCube(), "test_cube", &error);
+            const stok::MeshHandle cube =
+                renderer->createMesh(stok::makeColorCube(), "test_cube", &error);
             if (cube.isNull()) {
                 STOK_LOG_ERROR(Player, "cannot create the test cube: {}", error);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             testMeshes.push_back({.mesh = cube, .axisColors = true});
         }
-        if (const std::string sceneName = std::get<std::string>(cvars.info("render.test_scene")->value); !sceneName.empty()) {
+        if (const std::string sceneName =
+                std::get<std::string>(cvars.info("render.test_scene")->value);
+            !sceneName.empty()) {
             testScene.emplace();
             if (!stok::buildTestScene(*renderer, sceneName, &*testScene, &error)) {
                 STOK_LOG_ERROR(Player, "cannot build the test scene: {}", error);
@@ -920,9 +1057,12 @@ int main(int argc, char **argv) {
     }
     if (renderer) {
         // validated by the cvars, so these cannot fail
-        stok::parseDebugView(std::get<std::string>(cvars.info("render.debug_view")->value), &renderView.debugView, nullptr);
-        stok::parseVec3(std::get<std::string>(cvars.info("render.ambient")->value), ambient, nullptr);
-        renderView.exposure = static_cast<float>(std::get<double>(cvars.info("render.exposure")->value));
+        stok::parseDebugView(std::get<std::string>(cvars.info("render.debug_view")->value),
+                             &renderView.debugView, nullptr);
+        stok::parseVec3(std::get<std::string>(cvars.info("render.ambient")->value), ambient,
+                        nullptr);
+        renderView.exposure =
+            static_cast<float>(std::get<double>(cvars.info("render.exposure")->value));
         renderView.depthPrepass = std::get<bool>(cvars.info("render.depth_prepass")->value);
         renderView.gpuScene = std::get<bool>(cvars.info("render.gpu_scene")->value);
         renderView.cull = std::get<bool>(cvars.info("render.cull")->value);
@@ -934,60 +1074,97 @@ int main(int argc, char **argv) {
         renderView.decals = std::get<bool>(cvars.info("render.decals")->value);
         renderView.particles = std::get<bool>(cvars.info("render.particles")->value);
         renderView.gtao = std::get<bool>(cvars.info("render.gtao")->value);
-        renderView.reflectionProbes = std::get<bool>(cvars.info("render.reflection_probes")->value); // Task 11.8a
+        renderView.reflectionProbes =
+            std::get<bool>(cvars.info("render.reflection_probes")->value);            // Task 11.8a
         renderView.lightmaps = std::get<bool>(cvars.info("render.lightmaps")->value); // Task 11.9c
-        renderView.ssr = std::get<bool>(cvars.info("render.ssr")->value); // Task 11.8b
-        renderView.ssrMaxSteps = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.ssr.max_steps")->value), 4, 256));
-        renderView.ssrThickness = static_cast<float>(std::get<double>(cvars.info("render.ssr.thickness")->value));
-        renderView.ssrIntensity = static_cast<float>(std::get<double>(cvars.info("render.ssr.intensity")->value));
+        renderView.ssr = std::get<bool>(cvars.info("render.ssr")->value);             // Task 11.8b
+        renderView.ssrMaxSteps = static_cast<uint32_t>(std::clamp<int64_t>(
+            std::get<int64_t>(cvars.info("render.ssr.max_steps")->value), 4, 256));
+        renderView.ssrThickness =
+            static_cast<float>(std::get<double>(cvars.info("render.ssr.thickness")->value));
+        renderView.ssrIntensity =
+            static_cast<float>(std::get<double>(cvars.info("render.ssr.intensity")->value));
         renderView.fog = std::get<bool>(cvars.info("render.fog")->value); // Task 11.10
-        renderView.fogDensity = static_cast<float>(std::get<double>(cvars.info("render.fog.density")->value));
-        renderView.fogHeight = static_cast<float>(std::get<double>(cvars.info("render.fog.height")->value));
-        renderView.fogHeightFalloff = static_cast<float>(std::get<double>(cvars.info("render.fog.height_falloff")->value));
-        renderView.fogAnisotropy = static_cast<float>(std::get<double>(cvars.info("render.fog.anisotropy")->value));
-        renderView.fogMaxDistance = static_cast<float>(std::get<double>(cvars.info("render.fog.max_distance")->value));
-        stok::parseFogColor(std::get<std::string>(cvars.info("render.fog.color")->value), renderView.fogColor, nullptr);
-        renderView.gtaoRadius = static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
-        renderView.gtaoIntensity = static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
-        renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
-        renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
+        renderView.fogDensity =
+            static_cast<float>(std::get<double>(cvars.info("render.fog.density")->value));
+        renderView.fogHeight =
+            static_cast<float>(std::get<double>(cvars.info("render.fog.height")->value));
+        renderView.fogHeightFalloff =
+            static_cast<float>(std::get<double>(cvars.info("render.fog.height_falloff")->value));
+        renderView.fogAnisotropy =
+            static_cast<float>(std::get<double>(cvars.info("render.fog.anisotropy")->value));
+        renderView.fogMaxDistance =
+            static_cast<float>(std::get<double>(cvars.info("render.fog.max_distance")->value));
+        stok::parseFogColor(std::get<std::string>(cvars.info("render.fog.color")->value),
+                            renderView.fogColor, nullptr);
+        renderView.gtaoRadius =
+            static_cast<float>(std::get<double>(cvars.info("render.gtao.radius")->value));
+        renderView.gtaoIntensity =
+            static_cast<float>(std::get<double>(cvars.info("render.gtao.intensity")->value));
+        renderView.particleCapacity = static_cast<uint32_t>(std::clamp<int64_t>(
+            std::get<int64_t>(cvars.info("render.particles.max")->value), 64, 131072));
+        renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(
+            std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
-        renderView.taaCurrentWeight = static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
-        renderView.renderScale = static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
-        renderView.sharpness = static_cast<float>(std::get<double>(cvars.info("render.sharpness")->value));
-        renderView.lodBias = static_cast<float>(std::get<double>(cvars.info("render.lod_bias")->value));
-        renderView.lodForce = static_cast<int>(std::get<int64_t>(cvars.info("render.lod_force")->value));
-        renderView.shadow = {.enabled = std::get<bool>(cvars.info("render.shadow")->value),
-                             .distance = static_cast<float>(std::get<double>(cvars.info("render.shadow.distance")->value)),
-                             .splitLambda = static_cast<float>(std::get<double>(cvars.info("render.shadow.lambda")->value)),
-                             .normalBiasTexels = static_cast<float>(std::get<double>(cvars.info("render.shadow.normal_bias")->value)),
-                             .depthBiasMeters = static_cast<float>(std::get<double>(cvars.info("render.shadow.depth_bias")->value)),
-                             .pcfRadius = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value)),
-                             .stabilize = std::get<bool>(cvars.info("render.shadow.stabilize")->value),
-                             .atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value)),
-                             .showAtlas = std::get<bool>(cvars.info("render.shadow.atlas_view")->value)};
+        renderView.taaCurrentWeight =
+            static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
+        renderView.renderScale =
+            static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
+        renderView.sharpness =
+            static_cast<float>(std::get<double>(cvars.info("render.sharpness")->value));
+        renderView.lodBias =
+            static_cast<float>(std::get<double>(cvars.info("render.lod_bias")->value));
+        renderView.lodForce =
+            static_cast<int>(std::get<int64_t>(cvars.info("render.lod_force")->value));
+        renderView.shadow = {
+            .enabled = std::get<bool>(cvars.info("render.shadow")->value),
+            .distance =
+                static_cast<float>(std::get<double>(cvars.info("render.shadow.distance")->value)),
+            .splitLambda =
+                static_cast<float>(std::get<double>(cvars.info("render.shadow.lambda")->value)),
+            .normalBiasTexels = static_cast<float>(
+                std::get<double>(cvars.info("render.shadow.normal_bias")->value)),
+            .depthBiasMeters =
+                static_cast<float>(std::get<double>(cvars.info("render.shadow.depth_bias")->value)),
+            .pcfRadius =
+                static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value)),
+            .stabilize = std::get<bool>(cvars.info("render.shadow.stabilize")->value),
+            .atlasBudget = static_cast<int>(
+                std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value)),
+            .showAtlas = std::get<bool>(cvars.info("render.shadow.atlas_view")->value)};
         renderView.countOverdraw = std::get<bool>(cvars.info("render.overdraw")->value);
-        // Task 5.8: the post chain (exposure, bloom, tonemapper) on lit views; the frame loop sets the delta time
+        // Task 5.8: the post chain (exposure, bloom, tonemapper) on lit views; the frame loop sets
+        // the delta time
         renderView.post.enabled = std::get<bool>(cvars.info("render.post")->value);
-        stok::parseTonemap(std::get<std::string>(cvars.info("render.tonemap")->value), &renderView.post.tonemap, nullptr);
-        renderView.post.exposureEv = static_cast<float>(std::get<double>(cvars.info("render.exposure.ev")->value));
+        stok::parseTonemap(std::get<std::string>(cvars.info("render.tonemap")->value),
+                           &renderView.post.tonemap, nullptr);
+        renderView.post.exposureEv =
+            static_cast<float>(std::get<double>(cvars.info("render.exposure.ev")->value));
         renderView.post.autoExposure = std::get<bool>(cvars.info("render.exposure.auto")->value);
-        renderView.post.adaptationSpeed = static_cast<float>(std::get<double>(cvars.info("render.exposure.speed")->value));
-        renderView.post.bloomStrength = static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
+        renderView.post.adaptationSpeed =
+            static_cast<float>(std::get<double>(cvars.info("render.exposure.speed")->value));
+        renderView.post.bloomStrength =
+            static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
         {
-            // Task 5.7: the environment light; an HDRI is read and decoded here, once (a failure is logged and the player runs without it)
+            // Task 5.7: the environment light; an HDRI is read and decoded here, once (a failure is
+            // logged and the player runs without it)
             std::string hdriPath;
-            stok::parseEnvironment(std::get<std::string>(cvars.info("render.environment")->value), &renderView.environment, &hdriPath, nullptr);
-            stok::parseVec3(std::get<std::string>(cvars.info("render.environment.sun")->value), renderView.environment.sunDirection, nullptr);
-            renderView.environment.intensity = static_cast<float>(std::get<double>(cvars.info("render.environment.intensity")->value));
-            renderView.environment.showBackground = std::get<bool>(cvars.info("render.environment.background")->value);
+            stok::parseEnvironment(std::get<std::string>(cvars.info("render.environment")->value),
+                                   &renderView.environment, &hdriPath, nullptr);
+            stok::parseVec3(std::get<std::string>(cvars.info("render.environment.sun")->value),
+                            renderView.environment.sunDirection, nullptr);
+            renderView.environment.intensity = static_cast<float>(
+                std::get<double>(cvars.info("render.environment.intensity")->value));
+            renderView.environment.showBackground =
+                std::get<bool>(cvars.info("render.environment.background")->value);
             if (renderView.environment.mode == stok::EnvironmentMode::Hdri) {
                 std::string hdriError;
                 auto bytes = vfs.readFile(hdriPath, &hdriError);
                 auto image = std::make_shared<stok::HdrImage>();
                 if (!bytes || !stok::decodeRadianceHdr(*bytes, image.get(), &hdriError)) {
-                    STOK_LOG_ERROR(Player, "cannot load the environment {}: {}", hdriPath, hdriError);
+                    STOK_LOG_ERROR(Player, "cannot load the environment {}: {}", hdriPath,
+                                   hdriError);
                     renderView.environment.mode = stok::EnvironmentMode::Off;
                 } else {
                     renderView.environment.hdri = std::move(image);
@@ -995,8 +1172,10 @@ int main(int argc, char **argv) {
             }
         }
         float position[3], target[3];
-        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value), position, nullptr);
-        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_target")->value), target, nullptr);
+        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_position")->value),
+                        position, nullptr);
+        stok::parseVec3(std::get<std::string>(cvars.info("render.camera_target")->value), target,
+                        nullptr);
         debugCamera.position = {position[0], position[1], position[2]};
         debugCamera.target = {target[0], target[1], target[2]};
         auto ensureAssets = [&] { // the asset manager, once something wants an asset
@@ -1004,7 +1183,8 @@ int main(int argc, char **argv) {
                 return;
             }
             stok::AssetManagerConfig config;
-            config.uploadBudgetBytes = std::get<int64_t>(cvars.info("asset.upload_budget_kb")->value) * 1024;
+            config.uploadBudgetBytes =
+                std::get<int64_t>(cvars.info("asset.upload_budget_kb")->value) * 1024;
             if (std::get<bool>(cvars.info("asset.async")->value)) {
                 config.jobs = &*jobs;
             }
@@ -1015,34 +1195,43 @@ int main(int argc, char **argv) {
                 }
             });
         };
-        if (const std::string text = std::get<std::string>(cvars.info("render.debug_model")->value); !text.empty()) {
+        if (const std::string text = std::get<std::string>(cvars.info("render.debug_model")->value);
+            !text.empty()) {
             std::string error;
             const std::optional<stok::Guid> guid = stok::Guid::parse(text);
             const bool withMaterials = std::get<bool>(cvars.info("render.model_materials")->value);
             if (!guid) {
-                STOK_LOG_ERROR(Player, "cannot load the debug model: render.debug_model is not a GUID: {}", text);
+                STOK_LOG_ERROR(Player,
+                               "cannot load the debug model: render.debug_model is not a GUID: {}",
+                               text);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             if (withMaterials) {
                 ensureAssets();
                 debugModelRef = assets->loadModel(*guid);
-                assets->finishLoading(); // the screenshot runs want the whole model; a game would keep drawing the fallback meanwhile
+                assets->finishLoading(); // the screenshot runs want the whole model; a game would
+                                         // keep drawing the fallback meanwhile
                 if (!debugModelRef.ready()) {
-                    STOK_LOG_ERROR(Player, "cannot load the debug model: {}", debugModelRef.error());
+                    STOK_LOG_ERROR(Player, "cannot load the debug model: {}",
+                                   debugModelRef.error());
                     return finish(EXIT_RUNTIME_FAILURE);
                 }
-                // the model and the camera become entities; the extraction builds the render list from them
+                // the model and the camera become entities; the extraction builds the render list
+                // from them
                 sceneRuntime.emplace(world, *assets);
                 sceneRuntime->install();
                 const stok::Entity model = world.create();
                 world.registry().emplace<stok::Transform>(model);
-                world.registry().emplace<stok::MeshRenderer>(model, stok::MeshRenderer{.model = *guid});
+                world.registry().emplace<stok::MeshRenderer>(model,
+                                                             stok::MeshRenderer{.model = *guid});
                 cameraEntity = world.create();
-                world.registry().emplace<stok::Transform>(cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
+                world.registry().emplace<stok::Transform>(
+                    cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
                 world.registry().emplace<stok::CameraComponent>(cameraEntity);
             } else {
                 // render.model_materials=false: the debug palette, straight from the cooked model
-                const std::optional<stok::ModelData> model = stok::loadCookedModel(vfs, *guid, &error);
+                const std::optional<stok::ModelData> model =
+                    stok::loadCookedModel(vfs, *guid, &error);
                 debugModel.emplace();
                 if (!model || !stok::uploadModel(*renderer, *model, text, &*debugModel, &error)) {
                     STOK_LOG_ERROR(Player, "cannot load the debug model: {}", error);
@@ -1050,23 +1239,30 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        if (const std::string text = std::get<std::string>(cvars.info("render.debug_texture")->value); !text.empty()) {
+        if (const std::string text =
+                std::get<std::string>(cvars.info("render.debug_texture")->value);
+            !text.empty()) {
             const std::optional<stok::Guid> guid = stok::Guid::parse(text);
             if (!guid) {
-                STOK_LOG_ERROR(Player, "cannot load the debug texture: render.debug_texture is not a GUID: {}", text);
+                STOK_LOG_ERROR(
+                    Player, "cannot load the debug texture: render.debug_texture is not a GUID: {}",
+                    text);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             ensureAssets();
             debugTextureRef = assets->loadTexture(*guid);
             assets->finishLoading();
             if (!debugTextureRef.ready()) {
-                STOK_LOG_ERROR(Player, "cannot load the debug texture: {}", debugTextureRef.error());
+                STOK_LOG_ERROR(Player, "cannot load the debug texture: {}",
+                               debugTextureRef.error());
                 return finish(EXIT_RUNTIME_FAILURE);
             }
-            debugQuad.model[0] = debugQuad.model[5] = 2.0f; // the unit quad (+-0.5) over the whole target (+-1) ...
-            debugQuad.model[14] = 0.5f;                     // ... at a depth the reversed-Z test passes
+            debugQuad.model[0] = debugQuad.model[5] =
+                2.0f;                   // the unit quad (+-0.5) over the whole target (+-1) ...
+            debugQuad.model[14] = 0.5f; // ... at a depth the reversed-Z test passes
         }
-        // Task 4.5a: a scene file. --scene always loads; the project's start scene only when nothing else was asked to be shown
+        // Task 4.5a: a scene file. --scene always loads; the project's start scene only when
+        // nothing else was asked to be shown
         std::optional<fs::path> scenePath;
         std::string sceneError;
         if (options.scene) {
@@ -1075,7 +1271,9 @@ int main(int argc, char **argv) {
                 STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
                 return finish(EXIT_RUNTIME_FAILURE);
             }
-        } else if (project && std::get<std::string>(cvars.info("render.debug_model")->value).empty() && !testScene && testMeshes.empty() && !debugTextureRef.valid()) {
+        } else if (project &&
+                   std::get<std::string>(cvars.info("render.debug_model")->value).empty() &&
+                   !testScene && testMeshes.empty() && !debugTextureRef.valid()) {
             const fs::path start = project->rootDirectory() / project->startScene();
             std::error_code ignored;
             if (fs::exists(start, ignored)) {
@@ -1091,17 +1289,20 @@ int main(int argc, char **argv) {
             if (!animation) {
                 animation.emplace(world, *assets, vfs);
                 animation->install();
-                animEventForward = world.events().subscribe<stok::AnimationEventFired>([&](const stok::AnimationEventFired &event) {
-                    if (gameplay) {
-                        gameplay->emit(event.name, static_cast<stok::game::EntityId>(event.entity));
-                    }
-                });
+                animEventForward = world.events().subscribe<stok::AnimationEventFired>(
+                    [&](const stok::AnimationEventFired &event) {
+                        if (gameplay) {
+                            gameplay->emit(event.name,
+                                           static_cast<stok::game::EntityId>(event.entity));
+                        }
+                    });
             }
             if (!loadSceneFile(*scenePath)) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             stok::updateTransforms(world);
-            // Task 11.9c: the scene's baked lightmaps (only with render.lightmaps on and a sidecar next to the scene; otherwise nothing is created)
+            // Task 11.9c: the scene's baked lightmaps (only with render.lightmaps on and a sidecar
+            // next to the scene; otherwise nothing is created)
             if (renderer && std::get<bool>(cvars.info("render.lightmaps")->value)) {
                 const fs::path sidecar = stok::SceneLightmaps::sidecarPath(*scenePath);
                 std::error_code sidecarError;
@@ -1116,20 +1317,25 @@ int main(int argc, char **argv) {
                 }
             }
             sceneRuntime->resolveModels();
-            assets->finishLoading(); // the screenshot runs want the whole scene; a game would keep drawing fallbacks meanwhile
-            for (auto [entity, camera, wt] : world.registry().view<stok::CameraComponent, stok::WorldTransform>().each()) {
+            assets->finishLoading(); // the screenshot runs want the whole scene; a game would keep
+                                     // drawing fallbacks meanwhile
+            for (auto [entity, camera, wt] :
+                 world.registry().view<stok::CameraComponent, stok::WorldTransform>().each()) {
                 if (camera.active) {
                     cameraEntity = entity;
                     const glm::vec3 eye(wt.world[3]);
-                    const glm::vec3 forward = glm::normalize(glm::vec3(wt.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+                    const glm::vec3 forward =
+                        glm::normalize(glm::vec3(wt.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
                     debugCamera.position = eye;
                     debugCamera.target = eye + forward;
                     break;
                 }
             }
-            if (cameraEntity == entt::null) { // a scene without a camera is seen from render.camera_position / render.camera_target
+            if (cameraEntity == entt::null) { // a scene without a camera is seen from
+                                              // render.camera_position / render.camera_target
                 cameraEntity = world.create();
-                world.registry().emplace<stok::Transform>(cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
+                world.registry().emplace<stok::Transform>(
+                    cameraEntity, stok::fromMatrix(glm::inverse(stok::cameraView(debugCamera))));
                 world.registry().emplace<stok::CameraComponent>(cameraEntity);
                 cameraIsRuntimeOnly = true;
             }
@@ -1144,9 +1350,11 @@ int main(int argc, char **argv) {
                 if (cooker.empty()) {
                     cooker = executableDirectory(argv[0]) / "stok_cooker.exe";
                 }
-                watcher.emplace(vfs, stok::AssetWatcherConfig{.cookerExe = cooker,
-                                                              .projectFolder = project->rootDirectory(),
-                                                              .intervalMs = std::get<int64_t>(cvars.info("asset.watch_interval_ms")->value)});
+                watcher.emplace(vfs, stok::AssetWatcherConfig{
+                                         .cookerExe = cooker,
+                                         .projectFolder = project->rootDirectory(),
+                                         .intervalMs = std::get<int64_t>(
+                                             cvars.info("asset.watch_interval_ms")->value)});
             }
 #else
             STOK_LOG_WARN(Player, "asset.hot_reload is only available in development builds");
@@ -1156,11 +1364,13 @@ int main(int argc, char **argv) {
     if (gpu && gpu->hasSwapchain()) { // the present mode follows its cvar, also while the game runs
         auto applyPresentMode = [&] {
             stok::GpuPresentMode mode = stok::GpuPresentMode::Fifo;
-            stok::gpuPresentModeFromName(std::get<std::string>(cvars.info("gpu.present_mode")->value), &mode); // validated
+            stok::gpuPresentModeFromName(
+                std::get<std::string>(cvars.info("gpu.present_mode")->value), &mode); // validated
             gpu->setPresentMode(mode);
         };
         applyPresentMode();
-        cvars.onChange("gpu.present_mode", [applyPresentMode](const stok::CVarValue &) { applyPresentMode(); });
+        cvars.onChange("gpu.present_mode",
+                       [applyPresentMode](const stok::CVarValue &) { applyPresentMode(); });
     }
 
     stok::FrameClock clock({.tickRate = static_cast<int>(intCVar("sim.tick_rate")),
@@ -1185,36 +1395,49 @@ int main(int argc, char **argv) {
     int64_t renderedFrames = 0; // frames that simulated and drew; --frames counts these
     auto frameDeadline = std::chrono::steady_clock::now(); // render.max_fps
     auto lastRelease = frameDeadline;
-    std::vector<double> limiterIntervalsUs; // time between two releases of the limiter, for the stats
-    int64_t skippedFrames = 0;  // loop iterations spent asleep because the window was minimized or unfocused
+    std::vector<double>
+        limiterIntervalsUs; // time between two releases of the limiter, for the stats
+    int64_t skippedFrames =
+        0; // loop iterations spent asleep because the window was minimized or unfocused
     auto lastFrameTime = Clock::now();
     const auto loopStart = lastFrameTime;
-    if (renderer && !player->hasRig() && (testScene || debugModel || debugModelRef.valid() || cameraEntity != entt::null)) { // a PlayerCamera replaces it
+    if (renderer && !player->hasRig() &&
+        (testScene || debugModel || debugModelRef.valid() ||
+         cameraEntity != entt::null)) { // a PlayerCamera replaces it
         flyCamera.emplace(testScene ? testScene->camera : debugCamera);
     }
-    bool pointerCaptured = false; // by the fly camera while the right mouse button is held (not with --relative-mouse, which keeps it)
-    if (flyCamera) { // once per rendered frame, with the frame's input, before the extraction reads the camera entity (never inside a tick)
-        world.addSystem(stok::Stage::Presentation, "fly_camera", [&](stok::World &w, const stok::StageContext &context) {
-            flyCamera->update(input, context.dt, readFlyCameraSettings(cvars));
-            if (flyCamera->moved()) {
-                const stok::Camera camera = flyCamera->camera();
-                (testScene ? testScene->camera : debugCamera) = camera;
-                if (w.valid(cameraEntity)) {
-                    w.registry().get<stok::Transform>(cameraEntity) = stok::fromMatrix(glm::inverse(stok::cameraView(camera)));
-                }
-            }
-            if (window && !options.relativeMouse && flyCamera->looking() != pointerCaptured) {
-                pointerCaptured = flyCamera->looking();
-                window->setRelativeMouseMode(pointerCaptured);
-            }
-        });
+    bool pointerCaptured = false; // by the fly camera while the right mouse button is held (not
+                                  // with --relative-mouse, which keeps it)
+    if (flyCamera) { // once per rendered frame, with the frame's input, before the extraction reads
+                     // the camera entity (never inside a tick)
+        world.addSystem(stok::Stage::Presentation, "fly_camera",
+                        [&](stok::World &w, const stok::StageContext &context) {
+                            flyCamera->update(input, context.dt, readFlyCameraSettings(cvars));
+                            if (flyCamera->moved()) {
+                                const stok::Camera camera = flyCamera->camera();
+                                (testScene ? testScene->camera : debugCamera) = camera;
+                                if (w.valid(cameraEntity)) {
+                                    w.registry().get<stok::Transform>(cameraEntity) =
+                                        stok::fromMatrix(glm::inverse(stok::cameraView(camera)));
+                                }
+                            }
+                            if (window && !options.relativeMouse &&
+                                flyCamera->looking() != pointerCaptured) {
+                                pointerCaptured = flyCamera->looking();
+                                window->setRelativeMouseMode(pointerCaptured);
+                            }
+                        });
     }
-    if (window && player->hasRig() && !options.relativeMouse) { // mouse look needs the pointer; the menu (Task 9.6) will give it back
+    if (window && player->hasRig() && !options.relativeMouse) { // mouse look needs the pointer; the
+                                                                // menu (Task 9.6) will give it back
         window->setRelativeMouseMode(true);
     }
-    const int64_t exitAfterReloads = std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
-    gameHotReload = std::get<bool>(cvars.info("game.hot_reload")->value) && gameHost && gameHost->module();
-    // Task 8.5: data files; independent of the module's hot reload (the only contact is suspend/resume around a module reload)
+    const int64_t exitAfterReloads =
+        std::get<int64_t>(cvars.info("asset.exit_after_reloads")->value);
+    gameHotReload =
+        std::get<bool>(cvars.info("game.hot_reload")->value) && gameHost && gameHost->module();
+    // Task 8.5: data files; independent of the module's hot reload (the only contact is
+    // suspend/resume around a module reload)
     if (typeRegistry && project) {
         dataFiles.emplace(*typeRegistry, vfs);
         dataFiles->setPollInterval(std::get<int64_t>(cvars.info("data.poll_ms")->value));
@@ -1228,15 +1451,18 @@ int main(int argc, char **argv) {
         particleLibrary->setPollInterval(std::get<int64_t>(cvars.info("data.poll_ms")->value));
         particleHotReload = std::get<bool>(cvars.info("data.hot_reload")->value);
     }
-    const int64_t exitAfterDataReloads = std::get<int64_t>(cvars.info("data.exit_after_reloads")->value);
-    const int64_t exitAfterModuleReloads = std::get<int64_t>(cvars.info("game.exit_after_reloads")->value);
+    const int64_t exitAfterDataReloads =
+        std::get<int64_t>(cvars.info("data.exit_after_reloads")->value);
+    const int64_t exitAfterModuleReloads =
+        std::get<int64_t>(cvars.info("game.exit_after_reloads")->value);
     int64_t moduleReloadAttempts = 0;
     std::optional<Clock::time_point> dataReloadSeen;
     const auto reloadsDone = [&] {
         if (exitAfterModuleReloads > 0 && moduleReloadAttempts >= exitAfterModuleReloads) {
             return true;
         }
-        if (exitAfterDataReloads > 0 && dataFiles && dataFiles->reloadAttempts() >= exitAfterDataReloads) {
+        if (exitAfterDataReloads > 0 && dataFiles &&
+            dataFiles->reloadAttempts() >= exitAfterDataReloads) {
             // a test aid: stay a moment so that systems tick with the new data before the run ends
             if (!dataReloadSeen) {
                 dataReloadSeen = Clock::now();
@@ -1247,10 +1473,13 @@ int main(int argc, char **argv) {
             return false;
         }
         const stok::AssetManagerStats assetStats = assets->stats();
-        return assetStats.reloadedTotal + assetStats.reloadFailedTotal >= exitAfterReloads || (watcher && watcher->stats().cookFailures >= exitAfterReloads);
+        return assetStats.reloadedTotal + assetStats.reloadFailedTotal >= exitAfterReloads ||
+               (watcher && watcher->stats().cookFailures >= exitAfterReloads);
     };
-    while (!g_interrupted && !menu.quit && (!options.frames || renderedFrames < *options.frames) && !reloadsDone()) {
-        // A scripted run ignores the real devices (the script is the only input), a normal run feeds them in.
+    while (!g_interrupted && !menu.quit && (!options.frames || renderedFrames < *options.frames) &&
+           !reloadsDone()) {
+        // A scripted run ignores the real devices (the script is the only input), a normal run
+        // feeds them in.
         stok::Window::pollEvents(script ? nullptr : &input);
         const stok::WindowState &windowState = window->state();
         if (windowState.closeRequested) {
@@ -1261,17 +1490,21 @@ int main(int argc, char **argv) {
         // A headless window has no real focus, so only a minimize event counts there.
         if (windowState.minimized || (!options.headless && !windowState.focused)) {
             ++skippedFrames;
-            std::this_thread::sleep_for(std::chrono::milliseconds(intCVar("app.background_sleep_ms")));
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(intCVar("app.background_sleep_ms")));
             lastFrameTime = Clock::now(); // the time spent asleep is not game time
             continue;
         }
 
         const auto frameStart = Clock::now();
         const int64_t deltaNanoseconds =
-            fixedDtNanoseconds > 0 ? fixedDtNanoseconds
-                                   : std::chrono::duration_cast<std::chrono::nanoseconds>(frameStart - lastFrameTime).count();
+            fixedDtNanoseconds > 0
+                ? fixedDtNanoseconds
+                : std::chrono::duration_cast<std::chrono::nanoseconds>(frameStart - lastFrameTime)
+                      .count();
         lastFrameTime = frameStart;
-        renderView.post.deltaSeconds = static_cast<float>(static_cast<double>(deltaNanoseconds) * 1e-9);
+        renderView.post.deltaSeconds =
+            static_cast<float>(static_cast<double>(deltaNanoseconds) * 1e-9);
         renderView.particleDeltaSeconds = renderView.post.deltaSeconds;
 
         frameArena->reset(); // everything allocated from the arena last frame is gone now
@@ -1281,17 +1514,22 @@ int main(int argc, char **argv) {
             }
         }
         menu.rebindEndedThisFrame = false;
-        if (actionMap && !menu.rebindAction.empty()) { // the next key or mouse button of the settings menu's "press a key"; Escape cancels
+        if (actionMap &&
+            !menu.rebindAction.empty()) { // the next key or mouse button of the settings menu's
+                                          // "press a key"; Escape cancels
             std::optional<stok::ActionBinding> picked;
             bool cancel = input.pressed(stok::Key::Escape);
             for (int i = 0; i < stok::KEY_COUNT && !cancel && !picked; ++i) {
                 if (input.pressed(static_cast<stok::Key>(i))) {
-                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::Key, .key = static_cast<stok::Key>(i)};
+                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::Key,
+                                                 .key = static_cast<stok::Key>(i)};
                 }
             }
-            for (const stok::MouseButton button : {stok::MouseButton::Left, stok::MouseButton::Right, stok::MouseButton::Middle}) {
+            for (const stok::MouseButton button :
+                 {stok::MouseButton::Left, stok::MouseButton::Right, stok::MouseButton::Middle}) {
                 if (!cancel && !picked && input.pressed(button)) {
-                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::MouseButton, .mouseButton = button};
+                    picked = stok::ActionBinding{.kind = stok::ActionBinding::Kind::MouseButton,
+                                                 .mouseButton = button};
                 }
             }
             if (picked || cancel) {
@@ -1305,12 +1543,14 @@ int main(int argc, char **argv) {
                 menu.rebindEndedThisFrame = true;
             }
         }
-        if (actionState) { // the actions of this frame, from the input the scripted events just changed
+        if (actionState) { // the actions of this frame, from the input the scripted events just
+                           // changed
             actionState->update(input);
             player->setSettings(stok::readPlayerSettings(cvars));
         }
         audio->setVolumes(stok::readAudioVolumes(cvars));
-        if (renderSettingsDirty) { // Task 11.11: the graphics settings that need no new GPU objects apply at once
+        if (renderSettingsDirty) { // Task 11.11: the graphics settings that need no new GPU objects
+                                   // apply at once
             renderSettingsDirty = false;
             auto flag = [&](const char *name) { return std::get<bool>(cvars.info(name)->value); };
             renderView.taa = flag("render.taa");
@@ -1322,26 +1562,34 @@ int main(int argc, char **argv) {
             renderView.decals = flag("render.decals");
             renderView.particles = flag("render.particles");
             renderView.clustered = flag("render.clustered");
-            renderView.renderScale = static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
-            renderView.post.bloomStrength = static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
-            renderView.shadow.pcfRadius = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value));
-            renderView.shadow.atlasBudget = static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value));
+            renderView.renderScale =
+                static_cast<float>(std::get<double>(cvars.info("render.scale")->value));
+            renderView.post.bloomStrength =
+                static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
+            renderView.shadow.pcfRadius =
+                static_cast<int>(std::get<int64_t>(cvars.info("render.shadow.pcf")->value));
+            renderView.shadow.atlasBudget = static_cast<int>(
+                std::get<int64_t>(cvars.info("render.shadow.atlas_budget")->value));
         }
         stok::FrameStep step = clock.advance(deltaNanoseconds);
         if (menu.paused) {
-            step.ticks = 0; // a menu is open: the simulation waits, Presentation systems (the menu itself) still run
+            step.ticks = 0; // a menu is open: the simulation waits, Presentation systems (the menu
+                            // itself) still run
         }
-        if (gameHotReload && typeRegistry && gameHost->changed()) { // between frames, before any stage runs
+        if (gameHotReload && typeRegistry &&
+            gameHost->changed()) { // between frames, before any stage runs
             std::string reloadError;
             if (gameplay) {
-                gameplay->clearCallbacks(); // timers and handlers are code of the module that is about to go away
+                gameplay->clearCallbacks(); // timers and handlers are code of the module that is
+                                            // about to go away
             }
             if (dataFiles) {
                 dataFiles->suspend(); // the module's data structs go away with it
             }
             gameHost->reload(*typeRegistry, world, &reloadError);
             if (dataFiles) {
-                dataFiles->resume(); // success or not: whatever struct is registered now reads its files again
+                dataFiles->resume(); // success or not: whatever struct is registered now reads its
+                                     // files again
             }
             ++moduleReloadAttempts;
         }
@@ -1349,7 +1597,9 @@ int main(int argc, char **argv) {
             dataFiles->poll();
         }
         if (particleLibrary && (particleLibrary->version() == 0 || particleHotReload) &&
-            particleLibrary->poll(particleLibrary->version() == 0)) { // the first look is at once, later ones only with data.hot_reload
+            particleLibrary->poll(
+                particleLibrary->version() ==
+                0)) { // the first look is at once, later ones only with data.hot_reload
             std::vector<stok::ParticleEffect> table;
             std::vector<std::string> names;
             for (const stok::ParticleLibrary::Effect &effect : particleLibrary->effects()) {
@@ -1388,8 +1638,9 @@ int main(int argc, char **argv) {
             STOK_PROFILE_ZONE("frame");
             for (int tick = 0; tick < step.ticks; ++tick) {
                 STOK_PROFILE_ZONE("tick");
-                // Only the first tick after an edge sees it (later ticks of the frame see none), and an edge
-                // that happens in a frame without a tick waits for the next frame's first tick.
+                // Only the first tick after an edge sees it (later ticks of the frame see none),
+                // and an edge that happens in a frame without a tick waits for the next frame's
+                // first tick.
                 const stok::TickInput edges = input.consumeForTick();
                 if (inputTrace) {
                     inputTrace->recordTick(edges);
@@ -1398,22 +1649,28 @@ int main(int argc, char **argv) {
                 world.runFixedTick(clock.tickSeconds()); // PreSimulation, Physics, PostSimulation
             }
             if (sceneRuntime) {
-                sceneRuntime->setAspect(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
+                sceneRuntime->setAspect(static_cast<float>(renderer->width()) /
+                                        static_cast<float>(renderer->height()));
             }
-            world.runFrame(static_cast<double>(deltaNanoseconds) * 1e-9, step.alpha); // Presentation (fly camera), Extraction (render list)
+            world.runFrame(static_cast<double>(deltaNanoseconds) * 1e-9,
+                           step.alpha); // Presentation (fly camera), Extraction (render list)
             if (!audio->hasDevice()) {
-                audio->renderOffline(static_cast<double>(deltaNanoseconds) * 1e-9); // headless or dumping: the stream follows the frame clock
+                audio->renderOffline(
+                    static_cast<double>(deltaNanoseconds) *
+                    1e-9); // headless or dumping: the stream follows the frame clock
             }
             if (assets) {
                 if (watcher) {
                     watcher->poll(*assets);
                 }
-                assets->update(); // GPU uploads of what the load jobs finished, within asset.upload_budget_kb
+                assets->update(); // GPU uploads of what the load jobs finished, within
+                                  // asset.upload_budget_kb
             }
             {
                 STOK_PROFILE_ZONE("present");
                 if (renderer && !testMeshes.empty()) {
-                    stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()),
+                    stok::makeTestCubeViewProjection(static_cast<float>(renderer->width()) /
+                                                         static_cast<float>(renderer->height()),
                                                      renderView.list.camera.viewProjection);
                     renderView.list.draws = testMeshes;
                     renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
@@ -1423,15 +1680,22 @@ int main(int argc, char **argv) {
                     if (sceneLightmaps) {
                         renderView.lightmapTextures = sceneLightmaps->textures();
                     }
-                    renderView.probeBakeAllowed = !(assets && assets->busy()); // Task 11.8a: bake once the scene's assets are in
-                    if (renderView.list.lights.empty()) { // no light entities yet (Task 5.3): the player's default sun
+                    renderView.probeBakeAllowed =
+                        !(assets &&
+                          assets->busy()); // Task 11.8a: bake once the scene's assets are in
+                    if (renderView.list.lights.empty()) { // no light entities yet (Task 5.3): the
+                                                          // player's default sun
                         renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
                     }
-                } else if (renderer && debugModel) { // render.model_materials=false: the palette model, no entities
+                } else if (renderer && debugModel) { // render.model_materials=false: the palette
+                                                     // model, no entities
                     const glm::mat4 viewProjection = stok::cameraViewProjection(
-                        debugCamera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
-                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
-                    std::copy(&debugCamera.position[0], &debugCamera.position[0] + 3, renderView.list.camera.position);
+                        debugCamera, static_cast<float>(renderer->width()) /
+                                         static_cast<float>(renderer->height()));
+                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0],
+                                sizeof(renderView.list.camera.viewProjection));
+                    std::copy(&debugCamera.position[0], &debugCamera.position[0] + 3,
+                              renderView.list.camera.position);
                     renderView.list.draws = debugModel->draws;
                     renderView.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
                 }
@@ -1440,16 +1704,25 @@ int main(int argc, char **argv) {
                     renderView.quads = std::span<const stok::QuadDraw>(&debugQuad, 1);
                 }
                 if (renderer && testScene) {
-                    const float aspect = static_cast<float>(renderer->width()) / static_cast<float>(renderer->height());
-                    const glm::mat4 viewProjection = stok::cameraViewProjection(testScene->camera, aspect);
-                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0], sizeof(renderView.list.camera.viewProjection));
-                    // Task 11.1: the motion vectors need last frame's camera; a scene may fix it (`motion`), otherwise the fly camera's last frame counts
-                    const glm::mat4 previousViewProjection = testScene->previousCamera ? stok::cameraViewProjection(*testScene->previousCamera, aspect)
-                                                                                       : (testSceneFrames > 0 ? testScenePrevious : viewProjection);
-                    std::memcpy(renderView.list.camera.previousViewProjection, &previousViewProjection[0][0], sizeof(renderView.list.camera.previousViewProjection));
+                    const float aspect = static_cast<float>(renderer->width()) /
+                                         static_cast<float>(renderer->height());
+                    const glm::mat4 viewProjection =
+                        stok::cameraViewProjection(testScene->camera, aspect);
+                    std::memcpy(renderView.list.camera.viewProjection, &viewProjection[0][0],
+                                sizeof(renderView.list.camera.viewProjection));
+                    // Task 11.1: the motion vectors need last frame's camera; a scene may fix it
+                    // (`motion`), otherwise the fly camera's last frame counts
+                    const glm::mat4 previousViewProjection =
+                        testScene->previousCamera
+                            ? stok::cameraViewProjection(*testScene->previousCamera, aspect)
+                            : (testSceneFrames > 0 ? testScenePrevious : viewProjection);
+                    std::memcpy(renderView.list.camera.previousViewProjection,
+                                &previousViewProjection[0][0],
+                                sizeof(renderView.list.camera.previousViewProjection));
                     testScenePrevious = viewProjection;
                     ++testSceneFrames;
-                    std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3, renderView.list.camera.position);
+                    std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3,
+                              renderView.list.camera.position);
                     renderView.list.draws = testScene->draws;
                     renderView.list.decals = testScene->decals;
                     renderView.list.particles = testScene->particles;
@@ -1462,29 +1735,41 @@ int main(int argc, char **argv) {
                             viewModelCamera.fovY = testScene->viewModelFovY;
                         }
                         const glm::mat4 viewModelProjection = stok::cameraViewProjection(
-                            viewModelCamera, static_cast<float>(renderer->width()) / static_cast<float>(renderer->height()));
-                        std::memcpy(renderView.list.viewModel.viewProjection, &viewModelProjection[0][0], sizeof(renderView.list.viewModel.viewProjection));
-                        std::memcpy(renderView.list.viewModel.previousViewProjection, &viewModelProjection[0][0], sizeof(renderView.list.viewModel.viewProjection));
+                            viewModelCamera, static_cast<float>(renderer->width()) /
+                                                 static_cast<float>(renderer->height()));
+                        std::memcpy(renderView.list.viewModel.viewProjection,
+                                    &viewModelProjection[0][0],
+                                    sizeof(renderView.list.viewModel.viewProjection));
+                        std::memcpy(renderView.list.viewModel.previousViewProjection,
+                                    &viewModelProjection[0][0],
+                                    sizeof(renderView.list.viewModel.viewProjection));
                     }
                     renderView.quads = testScene->quads;
-                    renderView.list.lights = testScene->ownLighting ? std::span<const stok::RenderLight>(testScene->lights)
-                                                                    : std::span<const stok::RenderLight>(&defaultSun, 1);
+                    renderView.list.lights =
+                        testScene->ownLighting
+                            ? std::span<const stok::RenderLight>(testScene->lights)
+                            : std::span<const stok::RenderLight>(&defaultSun, 1);
                 }
                 if (renderer) {
-                    const float *sceneAmbient = testScene && testScene->ownLighting ? testScene->ambient : ambient;
+                    const float *sceneAmbient =
+                        testScene && testScene->ownLighting ? testScene->ambient : ambient;
                     std::copy(sceneAmbient, sceneAmbient + 3, renderView.list.ambient);
                 }
                 if (ui) {
                     const stok::WindowState &uiWindow = window->state();
-                    const float pointerScale = uiWindow.width > 0 ? static_cast<float>(renderer->width()) / static_cast<float>(uiWindow.width) : 1.0f;
+                    const float pointerScale = uiWindow.width > 0
+                                                   ? static_cast<float>(renderer->width()) /
+                                                         static_cast<float>(uiWindow.width)
+                                                   : 1.0f;
                     ui->update(&input, pointerScale, static_cast<double>(deltaNanoseconds) * 1e-9);
                     renderView.uiLayer = &ui->layer();
                 }
-                if (renderer) { // with --screenshot every frame is copied out, so the last one is what ends up in the file
+                if (renderer) { // with --screenshot every frame is copied out, so the last one is
+                                // what ends up in the file
                     renderer->renderFrame(renderView, options.screenshot.has_value());
                 }
-                // presentation goes here, drawing with step.alpha (Phase 2): animation, camera (reads the mouse
-                // motion once per frame, never inside a tick), render
+                // presentation goes here, drawing with step.alpha (Phase 2): animation, camera
+                // (reads the mouse motion once per frame, never inside a tick), render
             }
         }
         if (inputTrace) {
@@ -1492,7 +1777,8 @@ int main(int argc, char **argv) {
         }
         input.endFrame(); // pressed/released and the mouse motion belong to this frame only
         STOK_PROFILE_FRAME();
-        const double frameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+        const double frameMs =
+            std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
         stats.addFrame(frameMs);
         {
             STOK_PROFILE_ZONE("perf record");
@@ -1517,8 +1803,10 @@ int main(int argc, char **argv) {
             perf.clear(); // the results cover the frames after the warmup
         }
 
-        // Task 10.10: render.max_fps holds a real-time run to a frame period. The deadline moves by whole periods (no drift); after a long frame it
-        // restarts from now instead of racing to catch up. Sleep until 1.5 ms before the deadline (Windows sleeps are coarse), spin the rest.
+        // Task 10.10: render.max_fps holds a real-time run to a frame period. The deadline moves by
+        // whole periods (no drift); after a long frame it restarts from now instead of racing to
+        // catch up. Sleep until 1.5 ms before the deadline (Windows sleeps are coarse), spin the
+        // rest.
         const double maxFps = std::get<double>(cvars.info("render.max_fps")->value);
         const bool limited = fixedDtNanoseconds == 0 && maxFps > 0.0;
         if (limited) {
@@ -1537,37 +1825,48 @@ int main(int argc, char **argv) {
                 }
             }
             const auto released = std::chrono::steady_clock::now();
-            limiterIntervalsUs.push_back(std::chrono::duration<double, std::micro>(released - lastRelease).count());
+            limiterIntervalsUs.push_back(
+                std::chrono::duration<double, std::micro>(released - lastRelease).count());
             lastRelease = released;
         }
-        // A run that does not present has no vsync to wait for, so do not spin a whole core; a fixed-dt run goes as fast as it can.
-        if (fixedDtNanoseconds == 0 && !presenting && !limited) { // a presenting run is paced by the present mode (vsync with fifo)
+        // A run that does not present has no vsync to wait for, so do not spin a whole core; a
+        // fixed-dt run goes as fast as it can.
+        if (fixedDtNanoseconds == 0 && !presenting &&
+            !limited) { // a presenting run is paced by the present mode (vsync with fifo)
             if (const int64_t sleepMs = intCVar("app.frame_sleep_ms"); sleepMs > 0) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
             }
         }
     }
 
-    // For checking the timing by hand: in a real-time run the simulated time must follow the wall clock of the loop
-    // (it lags by the last frame's sleep), and ticks must be exactly floor(simulated seconds x tick rate).
-    const int64_t loopWallNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - loopStart).count();
+    // For checking the timing by hand: in a real-time run the simulated time must follow the wall
+    // clock of the loop (it lags by the last frame's sleep), and ticks must be exactly
+    // floor(simulated seconds x tick rate).
+    const int64_t loopWallNanoseconds =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - loopStart).count();
     const stok::FrameClock::Totals &simulated = clock.totals();
     perf.publishStats(stats);
     if (benchmark) {
         std::string benchError;
-        const fs::path benchOut = options.benchOut ? *options.benchOut : fs::path("bench_" + benchmark->name + ".json");
-        if (!stok::writeBenchmarkResult(benchOut, *benchmark, perf, gpu ? gpu->info().name : std::string(),
-                                        renderer ? renderer->width() : 0, renderer ? renderer->height() : 0, &benchError)) {
+        const fs::path benchOut =
+            options.benchOut ? *options.benchOut : fs::path("bench_" + benchmark->name + ".json");
+        if (!stok::writeBenchmarkResult(
+                benchOut, *benchmark, perf, gpu ? gpu->info().name : std::string(),
+                renderer ? renderer->width() : 0, renderer ? renderer->height() : 0, &benchError)) {
             STOK_LOG_ERROR(Player, "cannot write the benchmark result: {}", benchError);
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        std::printf("benchmark %s: %lld frames, cpu p50 %.3f ms, gpu p50 %.3f ms -> %s\n", benchmark->name.c_str(), static_cast<long long>(perf.size()),
-                    perf.cpu().p50, perf.gpu().p50, benchOut.string().c_str());
+        std::printf("benchmark %s: %lld frames, cpu p50 %.3f ms, gpu p50 %.3f ms -> %s\n",
+                    benchmark->name.c_str(), static_cast<long long>(perf.size()), perf.cpu().p50,
+                    perf.gpu().p50, benchOut.string().c_str());
     }
     if (limiterIntervalsUs.size() > 2) { // Task 10.10: the first interval includes the start-up
         limiterIntervalsUs.erase(limiterIntervalsUs.begin());
         std::sort(limiterIntervalsUs.begin(), limiterIntervalsUs.end());
-        const auto at = [&](double q) { return static_cast<int64_t>(limiterIntervalsUs[static_cast<size_t>(q * static_cast<double>(limiterIntervalsUs.size() - 1))]); };
+        const auto at = [&](double q) {
+            return static_cast<int64_t>(limiterIntervalsUs[static_cast<size_t>(
+                q * static_cast<double>(limiterIntervalsUs.size() - 1))]);
+        };
         stats.setCounter("render.limiter.p50Us", at(0.5));
         stats.setCounter("render.limiter.p95Us", at(0.95));
         stats.setCounter("render.limiter.maxUs", at(1.0));
@@ -1583,12 +1882,15 @@ int main(int argc, char **argv) {
     stats.setCounter("input.eventsApplied", input.eventsApplied());
     stats.setCounter("input.gamepads", input.connectedGamepads());
     if (script) {
-        const int64_t unplayed = std::count_if(script->events().begin(), script->events().end(),
-                                               [&](const stok::ScriptedEvent &e) { return e.frame >= renderedFrames; });
+        const int64_t unplayed =
+            std::count_if(script->events().begin(), script->events().end(),
+                          [&](const stok::ScriptedEvent &e) { return e.frame >= renderedFrames; });
         stats.setCounter("input.scriptEventsUnplayed", unplayed);
         if (unplayed > 0) {
-            STOK_LOG_WARN(Player, "{} scripted input event(s) were never played: the run ended after {} frame(s)", unplayed,
-                          renderedFrames);
+            STOK_LOG_WARN(
+                Player,
+                "{} scripted input event(s) were never played: the run ended after {} frame(s)",
+                unplayed, renderedFrames);
         }
     }
     if (inputTrace) {
@@ -1607,14 +1909,17 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Player, "cannot take a screenshot: no frame was rendered");
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        if (!shotPath || !renderer->readLastCapture(&picture, &error) || !stok::writePng(*shotPath, picture, &error)) {
+        if (!shotPath || !renderer->readLastCapture(&picture, &error) ||
+            !stok::writePng(*shotPath, picture, &error)) {
             STOK_LOG_ERROR(Player, "cannot save the screenshot: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        STOK_LOG_INFO(Player, "screenshot {}x{} saved to {}", picture.width, picture.height, shotPath->string());
+        STOK_LOG_INFO(Player, "screenshot {}x{} saved to {}", picture.width, picture.height,
+                      shotPath->string());
     }
-    std::printf("stok_player: ran %lld frame(s), %lld tick(s) at %d Hz\n", static_cast<long long>(renderedFrames),
-                static_cast<long long>(simulated.ticks), clock.tickRate());
+    std::printf("stok_player: ran %lld frame(s), %lld tick(s) at %d Hz\n",
+                static_cast<long long>(renderedFrames), static_cast<long long>(simulated.ticks),
+                clock.tickRate());
 
     if (options.saveConfig) {
         std::string error;

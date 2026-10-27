@@ -1,7 +1,6 @@
 #include "scene_panels.hpp"
 
 #include "gizmo.hpp"
-
 #include "stok/core/guid.hpp"
 #include "stok/core/profile.hpp"
 
@@ -18,7 +17,9 @@ namespace {
 
 constexpr const char *ENTITY_PAYLOAD = "stok.entity";
 
-ImVec4 errorColor() { return ImVec4(1.0f, 0.45f, 0.4f, 1.0f); }
+ImVec4 errorColor() {
+    return ImVec4(1.0f, 0.45f, 0.4f, 1.0f);
+}
 
 } // namespace
 
@@ -51,18 +52,22 @@ void ScenePanels::drawHierarchy() {
                 ImGui::SetKeyboardFocusHere();
                 renameFocus_ = false;
             }
-            const bool done = ImGui::InputText("##rename", renameText_, sizeof(renameText_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            const bool done = ImGui::InputText("##rename", renameText_, sizeof(renameText_),
+                                               ImGuiInputTextFlags_EnterReturnsTrue |
+                                                   ImGuiInputTextFlags_AutoSelectAll);
             if (done || (!ImGui::IsItemActive() && !renameFocus_ && ImGui::IsItemDeactivated())) {
                 if (renameText_[0] != '\0' && editing_.label(row.entity) != renameText_) {
                     std::string renameError;
-                    editing_.setField(row.entity, "Name", "value", FieldValue{std::string(renameText_)}, &renameError);
+                    editing_.setField(row.entity, "Name", "value",
+                                      FieldValue{std::string(renameText_)}, &renameError);
                     editing_.endGesture();
                 }
                 renaming_ = entt::null;
             } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                 renaming_ = entt::null;
             }
-        } else if (ImGui::Selectable(row.label.c_str(), editing_.selected() == row.entity, ImGuiSelectableFlags_AllowDoubleClick)) {
+        } else if (ImGui::Selectable(row.label.c_str(), editing_.selected() == row.entity,
+                                     ImGuiSelectableFlags_AllowDoubleClick)) {
             editing_.select(row.entity);
             if (ImGui::IsMouseDoubleClicked(0)) {
                 beginRename(row.entity);
@@ -103,7 +108,8 @@ void ScenePanels::drawHierarchy() {
         ImGui::TextDisabled("The scene is empty.");
     }
     // dropping on the empty space below the rows makes the entity a root
-    ImGui::InvisibleButton("##drop_root", ImVec2(-1.0f, std::max(ImGui::GetContentRegionAvail().y, 8.0f)));
+    ImGui::InvisibleButton("##drop_root",
+                           ImVec2(-1.0f, std::max(ImGui::GetContentRegionAvail().y, 8.0f)));
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(ENTITY_PAYLOAD)) {
             reparent = {*static_cast<const Entity *>(payload->Data), entt::null};
@@ -147,7 +153,8 @@ void ScenePanels::drawAddEntityItems() {
         editing_.select(editing_.createEntity("New Entity"));
     }
     for (const PrimitiveKind kind : ALL_PRIMITIVES) {
-        if (ImGui::MenuItem(primitiveName(kind), nullptr, false, static_cast<bool>(addPrimitive_))) {
+        if (ImGui::MenuItem(primitiveName(kind), nullptr, false,
+                            static_cast<bool>(addPrimitive_))) {
             addPrimitive_(kind);
         }
     }
@@ -157,7 +164,8 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     if (field.hidden) {
         return;
     }
-    const std::optional<FieldValue> current = editing_.types().getField(editing_.world().registry(), entity, component.name, field.name, nullptr);
+    const std::optional<FieldValue> current = editing_.types().getField(
+        editing_.world().registry(), entity, component.name, field.name, nullptr);
     if (!current) {
         return;
     }
@@ -170,7 +178,8 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     const std::string widgetLabel = std::string("##") + field.name;
 
     std::optional<FieldValue> edited;
-    const float min = field.min ? static_cast<float>(*field.min) : 0.0f, max = field.max ? static_cast<float>(*field.max) : 0.0f;
+    const float min = field.min ? static_cast<float>(*field.min) : 0.0f,
+                max = field.max ? static_cast<float>(*field.max) : 0.0f;
     const float speed = field.step > 0.0 ? static_cast<float>(field.step) : 0.01f;
     switch (field.type) {
     case FieldType::Bool: {
@@ -182,7 +191,8 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::Int: {
         int64_t value = std::get<int64_t>(*current);
-        const int64_t low = field.min ? static_cast<int64_t>(*field.min) : INT64_MIN / 2, high = field.max ? static_cast<int64_t>(*field.max) : INT64_MAX / 2;
+        const int64_t low = field.min ? static_cast<int64_t>(*field.min) : INT64_MIN / 2,
+                      high = field.max ? static_cast<int64_t>(*field.max) : INT64_MAX / 2;
         if (ImGui::DragScalar(widgetLabel.c_str(), ImGuiDataType_S64, &value, 1.0f, &low, &high)) {
             edited = value;
         }
@@ -197,18 +207,24 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::Vec3: {
         glm::vec3 value = std::get<glm::vec3>(*current);
-        const bool changed = field.isColor ? ImGui::ColorEdit3(widgetLabel.c_str(), &value.x) : ImGui::DragFloat3(widgetLabel.c_str(), &value.x, speed);
+        const bool changed = field.isColor
+                                 ? ImGui::ColorEdit3(widgetLabel.c_str(), &value.x)
+                                 : ImGui::DragFloat3(widgetLabel.c_str(), &value.x, speed);
         if (changed) {
             const bool isScale = component.name == "Transform" && field.name == "scale";
-            edited = isScale && scaleLocked_ ? lockedUniformScale(std::get<glm::vec3>(*current), value) : value;
+            edited = isScale && scaleLocked_
+                         ? lockedUniformScale(std::get<glm::vec3>(*current), value)
+                         : value;
         }
         break;
     }
     case FieldType::Quat: {
-        // shown as Euler angles in degrees; while one is dragged the angles are kept as typed (the round trip through the quaternion would jump)
+        // shown as Euler angles in degrees; while one is dragged the angles are kept as typed (the
+        // round trip through the quaternion would jump)
         const glm::quat rotation = std::get<glm::quat>(*current);
         auto cached = eulerEdits_.find(widgetId);
-        glm::vec3 degrees = cached != eulerEdits_.end() ? cached->second : glm::degrees(glm::eulerAngles(rotation));
+        glm::vec3 degrees =
+            cached != eulerEdits_.end() ? cached->second : glm::degrees(glm::eulerAngles(rotation));
         if (ImGui::DragFloat3(widgetLabel.c_str(), &degrees.x, 0.5f, 0.0f, 0.0f, "%.1f")) {
             eulerEdits_[widgetId] = degrees;
             edited = glm::normalize(glm::quat(glm::radians(degrees)));
@@ -219,8 +235,11 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::Color: {
         glm::vec4 value = std::get<glm::vec4>(*current);
-        // a read-only vec4 is numbers (MeshRenderer::lightmapScaleOffset, decision 107), not a colour swatch
-        const bool changed = field.readOnly ? ImGui::DragFloat4(widgetLabel.c_str(), &value.x, speed, 0.0f, 0.0f, "%.3f") : ImGui::ColorEdit4(widgetLabel.c_str(), &value.x);
+        // a read-only vec4 is numbers (MeshRenderer::lightmapScaleOffset, decision 107), not a
+        // colour swatch
+        const bool changed = field.readOnly ? ImGui::DragFloat4(widgetLabel.c_str(), &value.x,
+                                                                speed, 0.0f, 0.0f, "%.3f")
+                                            : ImGui::ColorEdit4(widgetLabel.c_str(), &value.x);
         if (changed) {
             edited = value;
         }
@@ -236,11 +255,17 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
         break;
     }
     case FieldType::Guid: {
-        // typed text is a GUID only when it parses: it is applied with Enter, and the box falls back to the real value when left
+        // typed text is a GUID only when it parses: it is applied with Enter, and the box falls
+        // back to the real value when left
         auto typed = textEdits_.find(widgetId);
         char buffer[64];
-        std::snprintf(buffer, sizeof(buffer), "%s", (typed != textEdits_.end() ? typed->second : std::get<Guid>(*current).toString()).c_str());
-        if (ImGui::InputText(widgetLabel.c_str(), buffer, sizeof(buffer), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
+        std::snprintf(
+            buffer, sizeof(buffer), "%s",
+            (typed != textEdits_.end() ? typed->second : std::get<Guid>(*current).toString())
+                .c_str());
+        if (ImGui::InputText(widgetLabel.c_str(), buffer, sizeof(buffer),
+                             ImGuiInputTextFlags_EnterReturnsTrue |
+                                 ImGuiInputTextFlags_AutoSelectAll)) {
             if (const std::optional<Guid> parsed = Guid::parse(buffer)) {
                 edited = *parsed;
                 textEdits_.erase(widgetId);
@@ -267,16 +292,20 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     case FieldType::EntityRef: {
         const Entity target = std::get<Entity>(*current);
-        const std::string text = target != entt::null && editing_.world().valid(target) ? editing_.label(target) : "(none)";
+        const std::string text = target != entt::null && editing_.world().valid(target)
+                                     ? editing_.label(target)
+                                     : "(none)";
         ImGui::TextDisabled("%s", text.c_str());
         break;
     }
     case FieldType::Enum: {
         int64_t index = std::get<int64_t>(*current);
         const bool known = index >= 0 && index < static_cast<int64_t>(field.enumNames.size());
-        if (ImGui::BeginCombo(widgetLabel.c_str(), known ? field.enumNames[static_cast<size_t>(index)].c_str() : "?")) {
+        if (ImGui::BeginCombo(widgetLabel.c_str(),
+                              known ? field.enumNames[static_cast<size_t>(index)].c_str() : "?")) {
             for (size_t i = 0; i < field.enumNames.size(); ++i) {
-                if (ImGui::Selectable(field.enumNames[i].c_str(), static_cast<int64_t>(i) == index)) {
+                if (ImGui::Selectable(field.enumNames[i].c_str(),
+                                      static_cast<int64_t>(i) == index)) {
                     edited = static_cast<int64_t>(i);
                 }
             }
@@ -284,7 +313,8 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
         }
         break;
     }
-    case FieldType::Count_: break;
+    case FieldType::Count_:
+        break;
     }
     if (ImGui::IsItemDeactivated()) {
         editing_.endGesture(); // the drag or the typing is over: the next edit is a new undo step
@@ -295,10 +325,13 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(label);
-    if (component.name == "Transform" && field.name == "scale") { // uniform scale: editing one number scales the other two by the same ratio
+    if (component.name == "Transform" &&
+        field.name ==
+            "scale") { // uniform scale: editing one number scales the other two by the same ratio
         ImGui::SameLine();
         ImGui::Checkbox("lock##scale_lock", &scaleLocked_);
-        ImGui::SetItemTooltip("Keep the proportions: changing one axis scales the other two by the same ratio");
+        ImGui::SetItemTooltip(
+            "Keep the proportions: changing one axis scales the other two by the same ratio");
     }
     if (edited) {
         std::string error;
@@ -312,17 +345,23 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
 }
 
 void ScenePanels::drawEditMenu() {
-    // the shortcuts work from every panel, but not while text is being typed (the text field has its own undo)
+    // the shortcuts work from every panel, but not while text is being typed (the text field has
+    // its own undo)
     const bool typing = ImGui::GetIO().WantTextInput;
-    bool doUndo = !typing && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal);
-    bool doRedo = !typing && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteGlobal) ||
-                              ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal));
+    bool doUndo =
+        !typing && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal);
+    bool doRedo =
+        !typing &&
+        (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteGlobal) ||
+         ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal));
     if (ImGui::BeginMenu("Edit")) {
         doUndo |= ImGui::MenuItem("Undo", "Ctrl+Z", false, editing_.canUndo());
         doRedo |= ImGui::MenuItem("Redo", "Ctrl+Y", false, editing_.canRedo());
         ImGui::EndMenu();
     }
-    const bool doDuplicate = !typing && editing_.selected() != entt::null && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal);
+    const bool doDuplicate =
+        !typing && editing_.selected() != entt::null &&
+        ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal);
     if (ImGui::BeginMenu("Entity")) {
         if (ImGui::BeginMenu("Add")) {
             drawAddEntityItems();
@@ -366,7 +405,8 @@ void ScenePanels::drawInspector() {
             continue;
         }
         ImGui::PushID(component->name.c_str());
-        const bool open = ImGui::CollapsingHeader(component->name.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+        const bool open =
+            ImGui::CollapsingHeader(component->name.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
         if (component->name != "Id" && ImGui::BeginPopupContextItem("component_menu")) {
             if (ImGui::MenuItem("Remove Component")) {
                 removeComponent = component->name;

@@ -31,7 +31,8 @@ std::wstring widen(const std::string &text) {
     if (text.empty()) {
         return {};
     }
-    const int size = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    const int size =
+        MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
     std::wstring out(static_cast<size_t>(size), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), out.data(), size);
     return out;
@@ -55,7 +56,8 @@ bool PlayerProcess::running() {
     return WaitForSingleObject(impl_->process, 0) == WAIT_TIMEOUT;
 }
 
-bool PlayerProcess::start(const std::filesystem::path &exe, const std::vector<std::string> &arguments, std::string *error) {
+bool PlayerProcess::start(const std::filesystem::path &exe,
+                          const std::vector<std::string> &arguments, std::string *error) {
     STOK_PROFILE_ZONE("player process start");
     if (running()) {
         if (error) {
@@ -89,12 +91,14 @@ bool PlayerProcess::start(const std::filesystem::path &exe, const std::vector<st
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION info{};
     const std::wstring directory = exe.parent_path().wstring();
-    const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup, &info);
+    const BOOL ok = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, directory.c_str(), &startup, &info);
     CloseHandle(write);
     if (!ok) {
         CloseHandle(read);
         if (error) {
-            *error = "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";
+            *error =
+                "cannot start " + exe.string() + " (error " + std::to_string(GetLastError()) + ")";
         }
         return false;
     }
@@ -115,11 +119,13 @@ void PlayerProcess::poll() {
     char buffer[4096];
     for (;;) {
         DWORD available = 0;
-        if (!PeekNamedPipe(impl_->readPipe, nullptr, 0, nullptr, &available, nullptr) || available == 0) {
+        if (!PeekNamedPipe(impl_->readPipe, nullptr, 0, nullptr, &available, nullptr) ||
+            available == 0) {
             break;
         }
         DWORD got = 0;
-        if (!ReadFile(impl_->readPipe, buffer, static_cast<DWORD>(sizeof(buffer)), &got, nullptr) || got == 0) {
+        if (!ReadFile(impl_->readPipe, buffer, static_cast<DWORD>(sizeof(buffer)), &got, nullptr) ||
+            got == 0) {
             break;
         }
         impl_->partial.append(buffer, got);
@@ -133,7 +139,8 @@ void PlayerProcess::poll() {
         }
         if (!line.empty()) {
             ++lines_;
-            if (line.find("[error]") != std::string::npos || line.find("[critical]") != std::string::npos) {
+            if (line.find("[error]") != std::string::npos ||
+                line.find("[critical]") != std::string::npos) {
                 STOK_LOG_ERROR(PlayerProc, "{}", line);
             } else if (line.find("[warn") != std::string::npos) {
                 STOK_LOG_WARN(PlayerProc, "{}", line);
@@ -174,7 +181,8 @@ PlayerProcess::~PlayerProcess() = default;
 bool PlayerProcess::running() {
     return false;
 }
-bool PlayerProcess::start(const std::filesystem::path &, const std::vector<std::string> &, std::string *error) {
+bool PlayerProcess::start(const std::filesystem::path &, const std::vector<std::string> &,
+                          std::string *error) {
     if (error) {
         *error = "Play in Player is only available on Windows";
     }

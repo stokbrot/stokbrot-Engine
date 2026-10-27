@@ -1,10 +1,9 @@
 #include "project_settings.hpp"
 
+#include "scene_files.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
-
-#include "scene_files.hpp"
 
 #include <imgui.h>
 
@@ -28,7 +27,8 @@ void ProjectSettings::draw(Project *project) {
     ImGui::SetNextWindowSize(ImVec2(520.0f, 380.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Project Settings", &open_, ImGuiWindowFlags_NoDocking)) {
         ImGui::Text("Project: %s", project->name().c_str());
-        ImGui::TextDisabled("engine %s   %s", project->engineVersion().c_str(), project->projectFile().string().c_str());
+        ImGui::TextDisabled("engine %s   %s", project->engineVersion().c_str(),
+                            project->projectFile().string().c_str());
         ImGui::Separator();
 
         // Task 13.2: a list of the project's .scene files, not a text field
@@ -44,7 +44,8 @@ void ProjectSettings::draw(Project *project) {
         ImGui::Spacing();
         ImGui::TextUnformatted("Settings");
         std::string removed;
-        if (ImGui::BeginTable("##settings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        if (ImGui::BeginTable("##settings", 3,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 2.0f);
             ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch, 3.0f);
             ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 60.0f);
@@ -97,9 +98,10 @@ void ProjectSettings::draw(Project *project) {
         const std::string key = newKey_;
         ImGui::BeginDisabled(key.empty() || settings_.contains(key));
         if (ImGui::SmallButton("Add")) {
-            settings_[key] = newType_ == 0 ? Project::SettingValue(false) : newType_ == 1 ? Project::SettingValue(int64_t{0})
-                                                                         : newType_ == 2 ? Project::SettingValue(0.0)
-                                                                                         : Project::SettingValue(std::string());
+            settings_[key] = newType_ == 0   ? Project::SettingValue(false)
+                             : newType_ == 1 ? Project::SettingValue(int64_t{0})
+                             : newType_ == 2 ? Project::SettingValue(0.0)
+                                             : Project::SettingValue(std::string());
             newKey_[0] = '\0';
         }
         ImGui::EndDisabled();
@@ -124,7 +126,8 @@ void ProjectSettings::draw(Project *project) {
                     message_ = "Saved " + project->projectFile().filename().string();
                     messageIsError_ = false;
                     ++saves_;
-                    STOK_LOG_INFO(Editor, "project settings saved to {}", project->projectFile().string());
+                    STOK_LOG_INFO(Editor, "project settings saved to {}",
+                                  project->projectFile().string());
                 } else {
                     message_ = error;
                     messageIsError_ = true;
@@ -139,7 +142,9 @@ void ProjectSettings::draw(Project *project) {
         }
         if (!message_.empty()) {
             ImGui::SameLine();
-            ImGui::TextColored(messageIsError_ ? ImVec4(1.0f, 0.5f, 0.45f, 1.0f) : ImVec4(0.55f, 0.85f, 0.55f, 1.0f), "%s", message_.c_str());
+            ImGui::TextColored(messageIsError_ ? ImVec4(1.0f, 0.5f, 0.45f, 1.0f)
+                                               : ImVec4(0.55f, 0.85f, 0.55f, 1.0f),
+                               "%s", message_.c_str());
         }
     }
     ImGui::End();

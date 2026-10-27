@@ -10,16 +10,19 @@
 
 namespace stok::editor {
 
-// Task 13.2 and 13.3: which scene file is open, File > New Scene / Open Scene / Save As, and the "unsaved changes" question that comes before anything
-// that would throw the open scene away (New, Open, Close Project, Exit, the window's close button).
+// Task 13.2 and 13.3: which scene file is open, File > New Scene / Open Scene / Save As, and the
+// "unsaved changes" question that comes before anything that would throw the open scene away (New,
+// Open, Close Project, Exit, the window's close button).
 //
-//   files.setHooks(hooks);                 // what dirty means, how to save and what the confirmed action does
-//   files.request(SceneFiles::Action::NewScene);   // asks first when the scene is dirty, otherwise runs at once
-//   files.draw();                          // every frame, with the ImGui context current: the three small windows
+//   files.setHooks(hooks);                 // what dirty means, how to save and what the confirmed
+//   action does files.request(SceneFiles::Action::NewScene);   // asks first when the scene is
+//   dirty, otherwise runs at once files.draw();                          // every frame, with the
+//   ImGui context current: the three small windows
 //
-// Everything a person can click has a function here as well (answerUnsaved, saveAs, pick), which is what the headless tests call.
+// Everything a person can click has a function here as well (answerUnsaved, saveAs, pick), which is
+// what the headless tests call.
 class SceneFiles {
-  public:
+public:
     enum class Action { None, NewScene, OpenScene, Quit, CloseProject };
     enum class Answer { Save, Discard, Cancel };
 
@@ -27,7 +30,8 @@ class SceneFiles {
         std::function<bool()> dirty;
         // Writes the open scene to the project-relative file; false and a message on failure.
         std::function<bool(const std::string &relative, std::string *error)> save;
-        // Runs a confirmed action (the caller does the real work; for OpenScene `arg` is the project-relative file).
+        // Runs a confirmed action (the caller does the real work; for OpenScene `arg` is the
+        // project-relative file).
         std::function<void(Action action, const std::string &arg)> perform;
         // The question was answered with Cancel (the window's close request must be taken back).
         std::function<void()> cancelled;
@@ -42,7 +46,8 @@ class SceneFiles {
 
     // Runs `action` now, or after the unsaved-changes question when the scene is dirty.
     void request(Action action, std::string arg = {});
-    // File > Save Scene and Ctrl+S: saves to the open file, or asks for a name when the scene is untitled.
+    // File > Save Scene and Ctrl+S: saves to the open file, or asks for a name when the scene is
+    // untitled.
     void saveCurrentOrAsk();
     void openSaveAs();
     void openPicker();
@@ -55,13 +60,14 @@ class SceneFiles {
     bool saveAs(std::string name, std::string *error);
     void pick(const std::string &relative);
     bool asking() const { return pending_.action != Action::None; }
-    // "scenes/a b.scene" -> checked, normalised name ("" and an error for a name that is not usable).
+    // "scenes/a b.scene" -> checked, normalised name ("" and an error for a name that is not
+    // usable).
     std::string validateName(std::string name, std::string *error) const;
     static std::vector<std::string> listScenes(const std::filesystem::path &root);
 
     void publishStats(FrameStats &stats) const;
 
-  private:
+private:
     struct Pending {
         Action action = Action::None;
         std::string arg;
@@ -76,7 +82,8 @@ class SceneFiles {
     bool wantSaveAsPopup_ = false;
     bool wantPickerPopup_ = false;
     bool saveAsDone_ = false;
-    bool saveAsForPending_ = false; // Save As was opened from the unsaved-changes window: after it succeeds the pending action runs
+    bool saveAsForPending_ = false; // Save As was opened from the unsaved-changes window: after it
+                                    // succeeds the pending action runs
     std::string nameText_;
     std::string nameError_;
     std::vector<std::string> scenes_;

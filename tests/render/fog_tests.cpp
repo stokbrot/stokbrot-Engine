@@ -1,5 +1,6 @@
-// Volumetric fog (Task 11.10, decision 106): fog on changes the picture and runs the two passes, fog off creates and runs nothing, zero density without
-// volumes is the old picture bit for bit, the debug view shows the hidden share, and the fog colour cvar parses.
+// Volumetric fog (Task 11.10, decision 106): fog on changes the picture and runs the two passes,
+// fog off creates and runs nothing, zero density without volumes is the old picture bit for bit,
+// the debug view shows the hidden share, and the fog colour cvar parses.
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/image.hpp"
 #include "stok/core/vfs.hpp"
@@ -42,8 +43,9 @@ struct TempDir {
     fs::path path;
     TempDir() {
         static std::atomic<int> counter{0};
-        path = fs::temp_directory_path() / ("stok_fog_test_" + std::to_string(counter++) + "_" +
-                                            std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
+        path = fs::temp_directory_path() /
+               ("stok_fog_test_" + std::to_string(counter++) + "_" +
+                std::to_string(fs::file_time_type::clock::now().time_since_epoch().count()));
         fs::create_directories(path);
     }
     ~TempDir() {
@@ -62,11 +64,13 @@ struct Scene {
     std::unique_ptr<Renderer> renderer;
     Scene() {
         std::string error;
-        REQUIRE_MESSAGE(vfs.mountFolder("engine", STOK_TEST_ENGINE_ASSETS, 0, false, &error), error);
+        REQUIRE_MESSAGE(vfs.mountFolder("engine", STOK_TEST_ENGINE_ASSETS, 0, false, &error),
+                        error);
         REQUIRE_MESSAGE(vfs.mountFolder("cache", cache.path, 0, true, &error), error);
         device = GpuDevice::create({}, &error);
         REQUIRE_MESSAGE(device != nullptr, error);
-        renderer = Renderer::create(*device, {.width = WIDTH, .height = HEIGHT, .vfs = &vfs}, &error);
+        renderer =
+            Renderer::create(*device, {.width = WIDTH, .height = HEIGHT, .vfs = &vfs}, &error);
         REQUIRE_MESSAGE(renderer != nullptr, error);
     }
     ImageRgba8 capture() {
@@ -86,9 +90,11 @@ struct Scene {
     }
 };
 
-RenderView viewOf(const TestScene &test, bool fog, float density, DebugView debug, bool withVolumes) {
+RenderView viewOf(const TestScene &test, bool fog, float density, DebugView debug,
+                  bool withVolumes) {
     RenderView view{.clearColor = {0.0f, 0.0f, 0.0f, 1.0f}};
-    const glm::mat4 viewProjection = cameraViewProjection(test.camera, static_cast<float>(WIDTH) / HEIGHT);
+    const glm::mat4 viewProjection =
+        cameraViewProjection(test.camera, static_cast<float>(WIDTH) / HEIGHT);
     std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], 16 * sizeof(float));
     std::copy(&test.camera.position[0], &test.camera.position[0] + 3, view.list.camera.position);
     std::copy(test.ambient, test.ambient + 3, view.list.ambient);
@@ -107,7 +113,8 @@ int maxDifference(const ImageRgba8 &a, const ImageRgba8 &b) {
     REQUIRE(a.pixels.size() == b.pixels.size());
     int worst = 0;
     for (size_t i = 0; i < a.pixels.size(); ++i) {
-        worst = std::max(worst, std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])));
+        worst = std::max(worst,
+                         std::abs(static_cast<int>(a.pixels[i]) - static_cast<int>(b.pixels[i])));
     }
     return worst;
 }
@@ -134,7 +141,8 @@ TEST_CASE("Fog: on changes the picture and runs both passes, off creates nothing
     CHECK(counters["render.fog.volumes"] == 1);
     CHECK(counters["render.fog.bytes"] > 0);
     CHECK(maxDifference(off, on) > 10);
-    // a frame without fog in between must leave no stale history behind: the next fog frame matches a fresh run of it
+    // a frame without fog in between must leave no stale history behind: the next fog frame matches
+    // a fresh run of it
     scene.renderer->renderFrame(viewOf(test, false, 0.08f, DebugView::None, true), true);
     CHECK(maxDifference(off, scene.capture()) == 0);
 }

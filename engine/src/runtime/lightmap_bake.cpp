@@ -2,9 +2,9 @@
 
 #include "stok/asset/cooker_process.hpp"
 #include "stok/asset/material_asset.hpp"
+#include "stok/asset/material_loader.hpp"
 #include "stok/asset/model_asset.hpp"
 #include "stok/asset/model_loader.hpp"
-#include "stok/asset/material_loader.hpp"
 #include "stok/asset/texture_loader.hpp"
 #include "stok/core/guid.hpp"
 #include "stok/core/log.hpp"
@@ -14,7 +14,6 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
-
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -79,7 +78,10 @@ struct MaterialCache {
             result = static_cast<int32_t>(input.textures.size() - 1);
         }
         if (result < 0) {
-            STOK_LOG_WARN(LightmapRuntimeLog, "base colour texture {} cannot be read ({}): its surfaces bake as their colour factor", guid.toString(), error);
+            STOK_LOG_WARN(LightmapRuntimeLog,
+                          "base colour texture {} cannot be read ({}): its surfaces bake as their "
+                          "colour factor",
+                          guid.toString(), error);
         }
         textureIndex[guid] = result;
         return result;
@@ -100,7 +102,8 @@ struct MaterialCache {
                     result.baseColor[c] = data.baseColorFactor[c];
                     result.emissive[c] = data.emissiveFactor[c];
                 }
-                result.texture = texture(data.textures[static_cast<size_t>(MaterialTexture::BaseColor)]);
+                result.texture =
+                    texture(data.textures[static_cast<size_t>(MaterialTexture::BaseColor)]);
             }
         }
         input.materials.push_back(result);
@@ -110,7 +113,8 @@ struct MaterialCache {
     }
 };
 
-bool runCooker(const SceneLightmapBakeOptions &options, const std::vector<std::string> &extra, const char *what, std::string *error) {
+bool runCooker(const SceneLightmapBakeOptions &options, const std::vector<std::string> &extra,
+               const char *what, std::string *error) {
     if (options.cookerPath.empty()) {
         return true;
     }
@@ -119,10 +123,12 @@ bool runCooker(const SceneLightmapBakeOptions &options, const std::vector<std::s
     int exitCode = -1;
     std::string output;
     if (!runCookerProcess(options.cookerPath, arguments, &exitCode, &output)) {
-        return fail(error, std::format("cannot start the cooker {} ({})", options.cookerPath.string(), what));
+        return fail(error, std::format("cannot start the cooker {} ({})",
+                                       options.cookerPath.string(), what));
     }
     if (exitCode != 0) {
-        return fail(error, std::format("the cooker failed ({}), exit code {}: {}", what, exitCode, output));
+        return fail(
+            error, std::format("the cooker failed ({}), exit code {}: {}", what, exitCode, output));
     }
     return true;
 }
@@ -141,10 +147,12 @@ bool writeFile(const fs::path &path, const std::string &bytes, std::string *erro
 } // namespace
 
 std::string encodeRadianceHdr(uint32_t width, uint32_t height, const std::vector<float> &rgb) {
-    std::string out = std::format("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {} +X {}\n", height, width);
+    std::string out =
+        std::format("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {} +X {}\n", height, width);
     out.reserve(out.size() + 4ull * width * height);
     for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
-        const float r = std::max(0.0f, rgb[3 * i]), g = std::max(0.0f, rgb[3 * i + 1]), b = std::max(0.0f, rgb[3 * i + 2]);
+        const float r = std::max(0.0f, rgb[3 * i]), g = std::max(0.0f, rgb[3 * i + 1]),
+                    b = std::max(0.0f, rgb[3 * i + 2]);
         const float largest = std::max({r, g, b});
         uint8_t pixel[4] = {0, 0, 0, 0};
         if (largest > 1e-32f && std::isfinite(largest)) {
@@ -160,7 +168,8 @@ std::string encodeRadianceHdr(uint32_t width, uint32_t height, const std::vector
     return out;
 }
 
-bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLightmapBakeOptions &options, SceneLightmapBakeReport *report,
+bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world,
+                        const SceneLightmapBakeOptions &options, SceneLightmapBakeReport *report,
                         std::string *error) {
     STOK_PROFILE_ZONE("bake scene lightmaps");
     *report = {};
@@ -178,7 +187,8 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
     input.environment = options.environment;
     MaterialCache cache{vfs, input, {}, {}, {}};
 
-    // --- the static meshes ----------------------------------------------------------------------------------------------------------------
+    // --- the static meshes
+    // ----------------------------------------------------------------------------------------------------------------
     std::vector<Collected> receivers;
     std::unordered_map<Guid, std::shared_ptr<const ModelData>> models;
     auto modelOf = [&](Guid guid) -> std::shared_ptr<const ModelData> {
@@ -188,15 +198,18 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         std::string loadError;
         std::optional<ModelData> data = loadCookedModel(vfs, guid, &loadError);
         if (!data) {
-            STOK_LOG_WARN(LightmapRuntimeLog, "model {} is not usable for the bake: {}", guid.toString(), loadError);
+            STOK_LOG_WARN(LightmapRuntimeLog, "model {} is not usable for the bake: {}",
+                          guid.toString(), loadError);
         }
-        std::shared_ptr<const ModelData> shared = data ? std::make_shared<const ModelData>(std::move(*data)) : nullptr;
+        std::shared_ptr<const ModelData> shared =
+            data ? std::make_shared<const ModelData>(std::move(*data)) : nullptr;
         models[guid] = shared;
         return shared;
     };
     std::vector<Collected> collected;
     for (auto [entity, renderer, wt] : reg.view<MeshRenderer, WorldTransform>().each()) {
-        if (!reg.all_of<Static>(entity) || renderer.shadowOnly || renderer.ownerOnly || renderer.model.isNull()) {
+        if (!reg.all_of<Static>(entity) || renderer.shadowOnly || renderer.ownerOnly ||
+            renderer.model.isNull()) {
             continue;
         }
         const auto data = modelOf(renderer.model);
@@ -209,11 +222,18 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         item.world = wt.world;
         item.data = data;
         if (data->hasLightmapUvs() && data->lightmapWidth > 0 && data->lightmapHeight > 0) {
-            const float scale = (glm::length(glm::vec3(wt.world[0])) + glm::length(glm::vec3(wt.world[1])) + glm::length(glm::vec3(wt.world[2]))) / 3.0f;
+            const float scale =
+                (glm::length(glm::vec3(wt.world[0])) + glm::length(glm::vec3(wt.world[1])) +
+                 glm::length(glm::vec3(wt.world[2]))) /
+                3.0f;
             const float factor = std::max(0.01f, scale) * static_cast<float>(options.texelDensity);
             LightmapBakeInstance instance;
-            instance.width = std::max<uint32_t>(4, static_cast<uint32_t>(std::lround(static_cast<float>(data->lightmapWidth) * factor)));
-            instance.height = std::max<uint32_t>(4, static_cast<uint32_t>(std::lround(static_cast<float>(data->lightmapHeight) * factor)));
+            instance.width =
+                std::max<uint32_t>(4, static_cast<uint32_t>(std::lround(
+                                          static_cast<float>(data->lightmapWidth) * factor)));
+            instance.height =
+                std::max<uint32_t>(4, static_cast<uint32_t>(std::lround(
+                                          static_cast<float>(data->lightmapHeight) * factor)));
             input.instances.push_back(instance);
             item.instance = static_cast<int32_t>(input.instances.size() - 1);
         } else {
@@ -222,7 +242,8 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         collected.push_back(std::move(item));
     }
     if (input.instances.empty()) {
-        return fail(error, "no static MeshRenderer has a model with lightmap UVs: tag the entities Static and cook the models with lightmapTexelsPerMeter > 0");
+        return fail(error, "no static MeshRenderer has a model with lightmap UVs: tag the entities "
+                           "Static and cook the models with lightmapTexelsPerMeter > 0");
     }
     for (const Collected &item : collected) {
         const ModelData &model = *item.data;
@@ -247,8 +268,11 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
                 geometry.uv0.reserve(2ull * submesh.vertexCount);
                 for (uint32_t v = 0; v < submesh.vertexCount; ++v) {
                     const ModelVertex &vertex = model.vertices[submesh.vertexOffset + v];
-                    const glm::vec3 p = glm::vec3(world4 * glm::vec4(vertex.position[0], vertex.position[1], vertex.position[2], 1.0f));
-                    glm::vec3 n = normalMatrix * glm::vec3(vertex.normal[0], vertex.normal[1], vertex.normal[2]);
+                    const glm::vec3 p =
+                        glm::vec3(world4 * glm::vec4(vertex.position[0], vertex.position[1],
+                                                     vertex.position[2], 1.0f));
+                    glm::vec3 n = normalMatrix *
+                                  glm::vec3(vertex.normal[0], vertex.normal[1], vertex.normal[2]);
                     n = glm::dot(n, n) > 1e-20f ? glm::normalize(n) : glm::vec3(0, 1, 0);
                     geometry.positions.insert(geometry.positions.end(), {p.x, p.y, p.z});
                     geometry.normals.insert(geometry.normals.end(), {n.x, n.y, n.z});
@@ -258,16 +282,20 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
                         geometry.uv1.insert(geometry.uv1.end(), {uv.uv[0], uv.uv[1]});
                     }
                 }
-                geometry.indices.assign(model.indices.begin() + lod.firstIndex, model.indices.begin() + lod.firstIndex + lod.indexCount);
+                geometry.indices.assign(model.indices.begin() + lod.firstIndex,
+                                        model.indices.begin() + lod.firstIndex + lod.indexCount);
                 input.geometries.push_back(std::move(geometry));
             }
         }
     }
     for (auto [entity, component, wt] : reg.view<LightComponent, WorldTransform>().each()) {
         RenderLight light;
-        light.type = component.kind == LightKind::Directional ? LightType::Directional : component.kind == LightKind::Spot ? LightType::Spot : LightType::Point;
+        light.type = component.kind == LightKind::Directional ? LightType::Directional
+                     : component.kind == LightKind::Spot      ? LightType::Spot
+                                                              : LightType::Point;
         const glm::vec3 position(wt.world[3]);
-        const glm::vec3 direction = glm::normalize(glm::vec3(wt.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+        const glm::vec3 direction =
+            glm::normalize(glm::vec3(wt.world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
         std::memcpy(light.position, &position[0], sizeof(light.position));
         std::memcpy(light.direction, &direction[0], sizeof(light.direction));
         std::memcpy(light.color, &component.color[0], sizeof(light.color));
@@ -276,8 +304,11 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         input.lights.push_back(light);
     }
     report->lights = static_cast<int64_t>(input.lights.size());
-    STOK_LOG_INFO(LightmapRuntimeLog, "bake input: {} receiver(s), {} occluder(s), {} geometries, {} material(s), {} light(s)", input.instances.size(),
-                  report->occluders, input.geometries.size(), input.materials.size(), input.lights.size());
+    STOK_LOG_INFO(
+        LightmapRuntimeLog,
+        "bake input: {} receiver(s), {} occluder(s), {} geometries, {} material(s), {} light(s)",
+        input.instances.size(), report->occluders, input.geometries.size(), input.materials.size(),
+        input.lights.size());
 
     LightmapBakeResult result;
     if (!bakeLightmaps(device, vfs, input, &result, error)) {
@@ -285,7 +316,8 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
     }
     report->stats = result.stats;
 
-    // --- write the atlases as texture assets ---------------------------------------------------------------------------------------------------
+    // --- write the atlases as texture assets
+    // ---------------------------------------------------------------------------------------------------
     const std::string sceneName = options.scenePath.stem().string();
     const fs::path folder = options.projectRoot / "assets" / "lightmaps" / sceneName;
     std::error_code ec;
@@ -299,7 +331,8 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
     sidecar["bounces"] = options.settings.bounces;
     sidecar["seed"] = options.settings.seed;
     sidecar["atlases"] = nlohmann::json::array();
-    // the scene's own identity for the derived GUIDs: the name of the scene file (stable across rebakes)
+    // the scene's own identity for the derived GUIDs: the name of the scene file (stable across
+    // rebakes)
     const Guid sceneGuid = Guid::derive(Guid{0x4c4d4150u, 0x42414b45u}, sceneName, 0);
     std::vector<Guid> atlasGuids;
     for (size_t a = 0; a < result.atlases.size(); ++a) {
@@ -338,7 +371,8 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         return false;
     }
 
-    // --- the scene ---------------------------------------------------------------------------------------------------------------------------
+    // --- the scene
+    // ---------------------------------------------------------------------------------------------------------------------------
     for (const Collected &item : collected) {
         if (item.instance < 0) {
             continue;
@@ -346,7 +380,9 @@ bool bakeSceneLightmaps(GpuDevice &device, Vfs &vfs, World &world, const SceneLi
         const LightmapPlacement &placement = result.placements[static_cast<size_t>(item.instance)];
         MeshRenderer &renderer = reg.get<MeshRenderer>(item.entity);
         renderer.lightmap = placement.atlas;
-        renderer.lightmapScaleOffset = glm::vec4(placement.scaleOffset[0], placement.scaleOffset[1], placement.scaleOffset[2], placement.scaleOffset[3]);
+        renderer.lightmapScaleOffset =
+            glm::vec4(placement.scaleOffset[0], placement.scaleOffset[1], placement.scaleOffset[2],
+                      placement.scaleOffset[3]);
         ++report->bakedRenderers;
     }
     return true;

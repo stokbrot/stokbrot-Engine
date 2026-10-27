@@ -13,18 +13,22 @@ namespace stok::editor {
 
 namespace {
 
-constexpr float CLICK_SLOP = 4.0f; // pixels the pointer may move between press and release for it to still be a click
+constexpr float CLICK_SLOP =
+    4.0f; // pixels the pointer may move between press and release for it to still be a click
 
 ImU32 axisColor(int axis, bool highlighted) {
     if (highlighted) {
         return IM_COL32(255, 220, 60, 255);
     }
-    return axis == 0 ? IM_COL32(230, 70, 70, 255) : axis == 1 ? IM_COL32(90, 210, 90, 255) : IM_COL32(80, 130, 240, 255);
+    return axis == 0   ? IM_COL32(230, 70, 70, 255)
+           : axis == 1 ? IM_COL32(90, 210, 90, 255)
+                       : IM_COL32(80, 130, 240, 255);
 }
 
 } // namespace
 
-void ViewportTools::setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition, const glm::vec2 &targetSize) {
+void ViewportTools::setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition,
+                            const glm::vec2 &targetSize) {
     view_.viewProjection = viewProjection;
     view_.cameraPosition = cameraPosition;
     view_.targetSize = targetSize;
@@ -61,10 +65,16 @@ void ViewportTools::apply(const GizmoTarget &moved) {
     std::string error;
     switch (gizmo_.mode) {
     case GizmoMode::Translate:
-        editing_.setField(entity, "Transform", "position", glm::vec3(glm::inverse(parentWorld) * glm::vec4(moved.position, 1.0f)), &error);
+        editing_.setField(entity, "Transform", "position",
+                          glm::vec3(glm::inverse(parentWorld) * glm::vec4(moved.position, 1.0f)),
+                          &error);
         break;
     case GizmoMode::Rotate:
-        editing_.setField(entity, "Transform", "rotation", glm::normalize(glm::inverse(glm::normalize(fromMatrix(parentWorld).rotation)) * moved.rotation), &error);
+        editing_.setField(
+            entity, "Transform", "rotation",
+            glm::normalize(glm::inverse(glm::normalize(fromMatrix(parentWorld).rotation)) *
+                           moved.rotation),
+            &error);
         break;
     case GizmoMode::Scale:
         editing_.setField(entity, "Transform", "scale", moved.scale, &error);
@@ -79,12 +89,15 @@ void ViewportTools::draw() {
 
     // the toolbar
     bool toolbarHovered = false;
-    const ImVec2 origin = ImGui::GetCursorScreenPos(); // the panel has no padding: this is the picture's top left corner
+    const ImVec2 origin = ImGui::GetCursorScreenPos(); // the panel has no padding: this is the
+                                                       // picture's top left corner
     ImGui::SetCursorScreenPos(ImVec2(origin.x + 8.0f, origin.y + 8.0f));
     const struct {
         const char *label;
         GizmoMode mode;
-    } modes[] = {{"Move (W)", GizmoMode::Translate}, {"Rotate (E)", GizmoMode::Rotate}, {"Scale (R)", GizmoMode::Scale}};
+    } modes[] = {{"Move (W)", GizmoMode::Translate},
+                 {"Rotate (E)", GizmoMode::Rotate},
+                 {"Scale (R)", GizmoMode::Scale}};
     if (scenes_.sceneName) {
         ImGui::SetNextItemWidth(190.0f);
         if (ImGui::BeginCombo("##scene", scenes_.sceneName().c_str())) {
@@ -145,7 +158,8 @@ void ViewportTools::draw() {
     }
     ImGui::NewLine();
 
-    // while Play runs the picture belongs to the game: no gizmo, no picking, no editing shortcuts (RMB held there drives the game's look)
+    // while Play runs the picture belongs to the game: no gizmo, no picking, no editing shortcuts
+    // (RMB held there drives the game's look)
     const bool playing = play_.state && play_.state() != 0;
     const bool flying = playing || io.MouseDown[1] || io.MouseDown[2] || io.KeyAlt;
     if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
@@ -162,8 +176,11 @@ void ViewportTools::draw() {
     const bool haveTarget = viewSet_ && !playing && currentTarget(&target);
     if (windowHovered && !flying && !io.WantTextInput && !gizmo_.dragging()) {
         if (haveTarget && ImGui::IsKeyPressed(ImGuiKey_F, false)) { // look at the selected entity
-            focusRequest_ = FocusRequest{target.position, 3.0f + 2.0f * std::max({target.scale.x, target.scale.y, target.scale.z})};
-        } else if (editing_.selected() != entt::null && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) { // as in the Hierarchy
+            focusRequest_ = FocusRequest{
+                target.position,
+                3.0f + 2.0f * std::max({target.scale.x, target.scale.y, target.scale.z})};
+        } else if (editing_.selected() != entt::null &&
+                   ImGui::IsKeyPressed(ImGuiKey_Delete, false)) { // as in the Hierarchy
             editing_.destroyEntity(editing_.selected());
             return;
         }
@@ -188,7 +205,8 @@ void ViewportTools::draw() {
     }
 
     // a press: grabs a handle, or may turn out to be a click on the picture
-    if (windowHovered && !toolbarHovered && !flying && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (windowHovered && !toolbarHovered && !flying &&
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         if (hoveredAxis_ >= 0 && gizmo_.begin(view_, target, mouse)) {
             ++drags_;
         } else {
@@ -207,7 +225,8 @@ void ViewportTools::draw() {
     if (haveTarget) {
         ImDrawList *list = ImGui::GetWindowDrawList();
         for (int axis = 0; axis < 3; ++axis) {
-            const bool highlighted = gizmo_.dragging() ? gizmo_.activeAxis() == axis : hoveredAxis_ == axis;
+            const bool highlighted =
+                gizmo_.dragging() ? gizmo_.activeAxis() == axis : hoveredAxis_ == axis;
             if (gizmo_.dragging() && !highlighted) {
                 continue; // while one is dragged the others get out of the way
             }
@@ -221,19 +240,26 @@ void ViewportTools::draw() {
             if (points.size() < 2) {
                 continue;
             }
-            list->AddPolyline(points.data(), static_cast<int>(points.size()), color, ImDrawFlags_None, highlighted ? 3.5f : 2.5f);
+            list->AddPolyline(points.data(), static_cast<int>(points.size()), color,
+                              ImDrawFlags_None, highlighted ? 3.5f : 2.5f);
             if (gizmo_.mode == GizmoMode::Translate) {
                 list->AddCircleFilled(points.back(), 5.0f, color);
             } else if (gizmo_.mode == GizmoMode::Scale) {
-                list->AddRectFilled(ImVec2(points.back().x - 4.0f, points.back().y - 4.0f), ImVec2(points.back().x + 4.0f, points.back().y + 4.0f), color);
+                list->AddRectFilled(ImVec2(points.back().x - 4.0f, points.back().y - 4.0f),
+                                    ImVec2(points.back().x + 4.0f, points.back().y + 4.0f), color);
             }
         }
-        if (gizmo_.mode == GizmoMode::Scale) { // the centre box: all three axes together (drag right or up to grow, left or down to shrink)
+        if (gizmo_.mode == GizmoMode::Scale) { // the centre box: all three axes together (drag
+                                               // right or up to grow, left or down to shrink)
             if (const std::optional<glm::vec2> center = projectToPixel(view_, target.position)) {
-                const bool highlighted = gizmo_.dragging() ? gizmo_.activeAxis() == Gizmo::UNIFORM_HANDLE : hoveredAxis_ == Gizmo::UNIFORM_HANDLE;
+                const bool highlighted = gizmo_.dragging()
+                                             ? gizmo_.activeAxis() == Gizmo::UNIFORM_HANDLE
+                                             : hoveredAxis_ == Gizmo::UNIFORM_HANDLE;
                 const float half = gizmo_.centerHalfSize * (highlighted ? 1.0f : 0.8f);
-                list->AddRectFilled(ImVec2(center->x - half, center->y - half), ImVec2(center->x + half, center->y + half),
-                                    highlighted ? IM_COL32(255, 255, 255, 255) : IM_COL32(200, 200, 200, 220));
+                list->AddRectFilled(ImVec2(center->x - half, center->y - half),
+                                    ImVec2(center->x + half, center->y + half),
+                                    highlighted ? IM_COL32(255, 255, 255, 255)
+                                                : IM_COL32(200, 200, 200, 220));
             }
         }
     }
@@ -263,7 +289,11 @@ void ViewportTools::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.pick.requests", pickRequests_);
     stats.setCounter("editor.pick.hits", pickHits_);
     const Entity selected = editing_.selected();
-    stats.setCounter("editor.selection", selected == entt::null ? 0 : static_cast<int64_t>(entt::entt_traits<Entity>::to_entity(selected)) + 1);
+    stats.setCounter("editor.selection",
+                     selected == entt::null
+                         ? 0
+                         : static_cast<int64_t>(entt::entt_traits<Entity>::to_entity(selected)) +
+                               1);
 }
 
 } // namespace stok::editor

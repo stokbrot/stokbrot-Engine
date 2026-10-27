@@ -5,14 +5,13 @@
 #include "editor_scene.hpp"
 #include "editor_shell.hpp"
 #include "exit_codes.hpp"
-#include "project_browser.hpp"
 #include "perf_panel.hpp"
 #include "player_process.hpp"
 #include "primitives.hpp"
+#include "project_browser.hpp"
 #include "project_settings.hpp"
-#include "scene_files.hpp"
 #include "project_templates.hpp"
-
+#include "scene_files.hpp"
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
 #include "stok/core/frame_stats.hpp"
@@ -62,7 +61,8 @@ namespace fs = std::filesystem;
 constexpr const char *LAYOUT_FILE = "user://editor_layout.ini";
 constexpr const char *RECENT_FILE = "user://recent_projects.txt";
 
-// Folder of the running executable; engine_assets/ and templates/ are copied next to it by the build.
+// Folder of the running executable; engine_assets/ and templates/ are copied next to it by the
+// build.
 fs::path executableDirectory(const char *argv0) {
 #if defined(_WIN32)
     wchar_t buffer[MAX_PATH * 4];
@@ -92,33 +92,43 @@ std::optional<std::string> environmentVariable(const char *name) {
 }
 
 // %APPDATA%/Stokbrot/editor: the editor's own settings (window layout, recent projects).
-fs::path defaultUserDirectory() { return fs::path(environmentVariable("APPDATA").value_or(fs::temp_directory_path().string())) / "Stokbrot" / "editor"; }
+fs::path defaultUserDirectory() {
+    return fs::path(environmentVariable("APPDATA").value_or(fs::temp_directory_path().string())) /
+           "Stokbrot" / "editor";
+}
 
 // Where the project browser puts a new project unless told otherwise: Documents/Stokbrot Projects.
 fs::path defaultProjectsDirectory() {
-    const fs::path home = environmentVariable("USERPROFILE").value_or(environmentVariable("HOME").value_or("."));
+    const fs::path home =
+        environmentVariable("USERPROFILE").value_or(environmentVariable("HOME").value_or("."));
     return home / "Documents" / "Stokbrot Projects";
 }
 
 // --list-templates and --new-project: no window, no GPU.
 int runTemplateJob(const stok::editor::CommandLine &options, const char *argv0) {
     using namespace stok::editor;
-    const fs::path root = options.templatesDir ? *options.templatesDir : executableDirectory(argv0) / "templates";
+    const fs::path root =
+        options.templatesDir ? *options.templatesDir : executableDirectory(argv0) / "templates";
     const std::vector<TemplateInfo> templates = listTemplates(root);
     if (options.listTemplates) {
         for (const TemplateInfo &info : templates) {
-            std::printf("%s\t%s\t%s\n", info.id.c_str(), info.name.c_str(), info.description.c_str());
+            std::printf("%s\t%s\t%s\n", info.id.c_str(), info.name.c_str(),
+                        info.description.c_str());
         }
         if (!options.newProject) {
             return templates.empty() ? EXIT_INPUT_FILE : EXIT_OK;
         }
     }
-    const auto found = std::find_if(templates.begin(), templates.end(), [&](const TemplateInfo &info) { return info.id == options.templateId; });
+    const auto found =
+        std::find_if(templates.begin(), templates.end(),
+                     [&](const TemplateInfo &info) { return info.id == options.templateId; });
     if (found == templates.end()) {
-        std::fprintf(stderr, "stok_editor: no template '%s' in %s\n", options.templateId.c_str(), root.string().c_str());
+        std::fprintf(stderr, "stok_editor: no template '%s' in %s\n", options.templateId.c_str(),
+                     root.string().c_str());
         return EXIT_INPUT_FILE;
     }
-    const CreateProjectResult created = createProjectFromTemplate(*found, options.directory.value_or(fs::current_path()), *options.newProject);
+    const CreateProjectResult created = createProjectFromTemplate(
+        *found, options.directory.value_or(fs::current_path()), *options.newProject);
     if (!created.projectFile) {
         std::fprintf(stderr, "stok_editor: cannot create the project: %s\n", created.error.c_str());
         return created.badArguments ? EXIT_USAGE : EXIT_RUNTIME_FAILURE;
@@ -135,15 +145,22 @@ void registerEditorCameraCVars(stok::CVarRegistry &registry) {
     const auto range = [](double low, double high) {
         return [low, high](const stok::CVarValue &value) -> std::string {
             const double v = std::get<double>(value);
-            return (v >= low && v <= high) ? std::string() : "must be between " + std::to_string(low) + " and " + std::to_string(high);
+            return (v >= low && v <= high)
+                       ? std::string()
+                       : "must be between " + std::to_string(low) + " and " + std::to_string(high);
         };
     };
-    registry.add<double>("editor.camera.fly_speed", 4.0, "Viewport camera fly speed in metres per second (Task 6.2; LeftShift is 4x, the wheel scales it)",
+    registry.add<double>("editor.camera.fly_speed", 4.0,
+                         "Viewport camera fly speed in metres per second (Task 6.2; LeftShift is "
+                         "4x, the wheel scales it)",
                          stok::CVAR_NONE, range(0.01, 1000.0));
-    registry.add<bool>("editor.auto_cook", true, "Cook the project's assets in the background when a project opens and when files in assets/ change (Task 12.1, decision 099)",
+    registry.add<bool>("editor.auto_cook", true,
+                       "Cook the project's assets in the background when a project opens and when "
+                       "files in assets/ change (Task 12.1, decision 099)",
                        stok::CVAR_NONE);
-    registry.add<double>("editor.camera.look_sensitivity", 0.003, "Viewport camera mouse look in radians per raw mouse count (Task 6.2)", stok::CVAR_NONE,
-                         range(0.00001, 0.1));
+    registry.add<double>("editor.camera.look_sensitivity", 0.003,
+                         "Viewport camera mouse look in radians per raw mouse count (Task 6.2)",
+                         stok::CVAR_NONE, range(0.00001, 0.1));
 }
 
 } // namespace
@@ -185,10 +202,14 @@ int main(int argc, char **argv) {
     std::unique_ptr<stok::Window> window;
     std::unique_ptr<stok::GpuDevice> gpu;
     std::unique_ptr<stok::Renderer> renderer; // destroyed before the device
-    std::unique_ptr<EditorScene> scene; // the open project's start scene; destroyed before the renderer
-    std::unique_ptr<stok::GameModule> gameModule; // Task 8.2: the open project's module; one per process, a library is never unloaded
+    std::unique_ptr<EditorScene>
+        scene; // the open project's start scene; destroyed before the renderer
+    std::unique_ptr<stok::GameModule> gameModule; // Task 8.2: the open project's module; one per
+                                                  // process, a library is never unloaded
     EditorCamera editorCamera;
-    stok::RenderLight defaultSun = {.type = stok::LightType::Directional, .direction = {0.35f, -0.55f, -0.75f}, .intensity = 3.0f}; // a scene with no light
+    stok::RenderLight defaultSun = {.type = stok::LightType::Directional,
+                                    .direction = {0.35f, -0.55f, -0.75f},
+                                    .intensity = 3.0f}; // a scene with no light
     const fs::path userDir = options.userDir ? *options.userDir : defaultUserDirectory();
     EditorShell shell;
     ProjectBrowser browser;
@@ -196,19 +217,23 @@ int main(int argc, char **argv) {
     ConsolePanel console(cvars, options.headless ? stok::LogLevel::Warn : stok::LogLevel::Info);
     ProjectSettings projectSettings;
     // Task 10.0: the Performance panel; the player and the benchmarks sit next to the editor
-    std::optional<AutoCooker> autoCooker; // Task 12.1: cooks the open project's assets in the background (declared after the scene: stops first)
+    std::optional<AutoCooker> autoCooker; // Task 12.1: cooks the open project's assets in the
+                                          // background (declared after the scene: stops first)
     int64_t cookRunsSeen = 0;
     std::string saveNotice; // File > Save Scene: shown in the status bar for a few seconds
     bool saveNoticeIsError = false;
     bool sceneDirtyShown = false; // whether the project name shows the unsaved-changes star
     std::string sceneLabelShown;  // the scene name in the title
-    SceneFiles sceneFiles;        // Task 13.2 / 13.3: which scene is open, New / Open / Save As and the unsaved-changes question
-    PlayerProcess playerProcess;  // Task 13.1: "Play in Player"
-    bool quitConfirmed = false;   // the close request was answered (nothing unsaved, Save or Discard)
+    SceneFiles sceneFiles; // Task 13.2 / 13.3: which scene is open, New / Open / Save As and the
+                           // unsaved-changes question
+    PlayerProcess playerProcess; // Task 13.1: "Play in Player"
+    bool quitConfirmed = false; // the close request was answered (nothing unsaved, Save or Discard)
     bool testCloseRequested = false;
-    bool playCaptured = false;    // Play: the viewport holds the mouse (a click starts it, Esc ends it)
+    bool playCaptured =
+        false; // Play: the viewport holds the mouse (a click starts it, Esc ends it)
     std::chrono::steady_clock::time_point saveNoticeTime;
-    PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe", executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
+    PerfPanel perfPanel(executableDirectory(argv[0]) / "stok_player.exe",
+                        executableDirectory(argv[0]) / "engine_assets" / "bench", userDir / "perf");
     int64_t perfDrawCalls = 0;
     int64_t perfTriangles = 0;
     std::vector<fs::path> recentProjects;
@@ -276,13 +301,16 @@ int main(int argc, char **argv) {
 
     {
         std::string error;
-        if (!vfs.mountFolder("engine", executableDirectory(argv[0]) / "engine_assets", 0, false, &error) ||
-            !vfs.mountFolder("user", userDir, 0, true, &error) || !vfs.mountFolder("cache", userDir / "cache", 0, true, &error)) {
+        if (!vfs.mountFolder("engine", executableDirectory(argv[0]) / "engine_assets", 0, false,
+                             &error) ||
+            !vfs.mountFolder("user", userDir, 0, true, &error) ||
+            !vfs.mountFolder("cache", userDir / "cache", 0, true, &error)) {
             STOK_LOG_WARN(Editor, "{}", error);
         }
     }
 
-    // Task 6.8: the Console panel (log, cvars, stats) and the Project Settings window belong to the editor, not to a project
+    // Task 6.8: the Console panel (log, cvars, stats) and the Project Settings window belong to the
+    // editor, not to a project
     console.setStatsSource([&](stok::FrameStats &live) {
         shell.publishStats(live);
         editorCamera.publishStats(live);
@@ -296,7 +324,8 @@ int main(int argc, char **argv) {
         }
     });
     shell.setPanelContent("Console", [&] { console.draw(); });
-    shell.setPanelContent("Performance", [&] { perfPanel.draw(project ? project->rootDirectory() : fs::path()); });
+    shell.setPanelContent("Performance",
+                          [&] { perfPanel.draw(project ? project->rootDirectory() : fs::path()); });
     if (options.perfPanel) {
         shell.openPanel("Performance");
     }
@@ -307,7 +336,8 @@ int main(int argc, char **argv) {
         }
     });
 
-    // Task 13.4: Entity > Cube / Plane: the shape's files are written into the project the first time, then the entity is one undo step
+    // Task 13.4: Entity > Cube / Plane: the shape's files are written into the project the first
+    // time, then the entity is one undo step
     const auto addPrimitive = [&](PrimitiveKind kind) {
         if (!scene || !project || scene->playState() != EditorScene::PlayState::Stopped) {
             return;
@@ -322,12 +352,15 @@ int main(int argc, char **argv) {
             return;
         }
         if (written && autoCooker) {
-            autoCooker->requestCook(); // the cook turns the new .glb into the model the MeshRenderer names
+            autoCooker->requestCook(); // the cook turns the new .glb into the model the
+                                       // MeshRenderer names
         }
-        scene->editing().select(scene->editing().createPrimitive(primitiveName(kind), primitiveGuid(kind)));
+        scene->editing().select(
+            scene->editing().createPrimitive(primitiveName(kind), primitiveGuid(kind)));
     };
 
-    // Task 13.1: "Play in Player": save the open scene, then run stok_player.exe on it in a window of its own
+    // Task 13.1: "Play in Player": save the open scene, then run stok_player.exe on it in a window
+    // of its own
     const auto launchPlayer = [&] {
         if (!scene || !project) {
             return;
@@ -351,7 +384,8 @@ int main(int argc, char **argv) {
             return;
         }
         std::string error;
-        if (scene->dirty() && !scene->save(project->rootDirectory() / sceneFiles.current(), &error)) {
+        if (scene->dirty() &&
+            !scene->save(project->rootDirectory() / sceneFiles.current(), &error)) {
             notice("Save failed: " + error, true);
             return;
         }
@@ -361,7 +395,9 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Editor, "play in player: {} does not exist", exe.string());
             return;
         }
-        std::vector<std::string> arguments = {"--project", project->projectFile().string(), "--scene", (project->rootDirectory() / sceneFiles.current()).string()};
+        std::vector<std::string> arguments = {
+            "--project", project->projectFile().string(), "--scene",
+            (project->rootDirectory() / sceneFiles.current()).string()};
         if (options.headless) { // tests: no window
             arguments.insert(arguments.end(), {"--headless", "--frames", "90"});
         }
@@ -373,25 +409,29 @@ int main(int argc, char **argv) {
         notice("Started the player on " + sceneFiles.current(), false);
     };
 
-    // The viewport's scene: the project's start scene in a world of its own, seen from the scene's camera until the editor camera moves.
+    // The viewport's scene: the project's start scene in a world of its own, seen from the scene's
+    // camera until the editor camera moves.
     const auto startScene = [&] {
         shell.setEditMenu(nullptr);
         shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
         shell.setPanelContent("Viewport", nullptr);
-        shell.setPanelContent("Hierarchy", nullptr); // the panels hold the scene: let go before it is destroyed
+        shell.setPanelContent("Hierarchy",
+                              nullptr); // the panels hold the scene: let go before it is destroyed
         shell.setPanelContent("Inspector", nullptr);
         scene.reset();
         if (!renderer || !project) {
             return;
         }
         scene = std::make_unique<EditorScene>(*renderer, vfs);
-        scene->setAudioDevice(!options.headless); // Task 13.1: Play makes sound only in a shown editor
+        scene->setAudioDevice(
+            !options.headless); // Task 13.1: Play makes sound only in a shown editor
         std::string error;
-        // the project's game module: its components must be known before the scene file is read. A module that is missing or does not match is
-        // a logged error; the project opens without it.
-        const fs::path moduleFile = stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
+        // the project's game module: its components must be known before the scene file is read. A
+        // module that is missing or does not match is a logged error; the project opens without it.
+        const fs::path moduleFile =
+            stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
         if (!moduleFile.empty()) {
             if (!gameModule || gameModule->path() != moduleFile) {
                 gameModule = stok::GameModule::open(moduleFile, &error);
@@ -419,7 +459,10 @@ int main(int argc, char **argv) {
         });
         shell.setSaveHandler([&] { sceneFiles.saveCurrentOrAsk(); });
         ViewportTools::SceneControls sceneControls;
-        sceneControls.sceneName = [&]() -> std::string { return (sceneFiles.current().empty() ? "Untitled" : sceneFiles.current()) + (scene->dirty() ? " *" : ""); };
+        sceneControls.sceneName = [&]() -> std::string {
+            return (sceneFiles.current().empty() ? "Untitled" : sceneFiles.current()) +
+                   (scene->dirty() ? " *" : "");
+        };
         sceneControls.listScenes = [&] { return SceneFiles::listScenes(project->rootDirectory()); };
         sceneControls.openScene = [&](const std::string &file) {
             if (file != sceneFiles.current()) {
@@ -439,11 +482,13 @@ int main(int argc, char **argv) {
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
         const std::optional<stok::Camera> &pose = scene->sceneCamera();
-        editorCamera.reset(pose ? pose->position : glm::vec3(0.0f, 3.0f, 8.0f), pose ? pose->target : glm::vec3(0.0f));
+        editorCamera.reset(pose ? pose->position : glm::vec3(0.0f, 3.0f, 8.0f),
+                           pose ? pose->target : glm::vec3(0.0f));
     };
 
-    // Opens a project: mounts project:// (replacing the previous project's mount), names the window and moves the project to the top of the
-    // recent list. On failure nothing changes and the message says why.
+    // Opens a project: mounts project:// (replacing the previous project's mount), names the window
+    // and moves the project to the top of the recent list. On failure nothing changes and the
+    // message says why.
     const auto openProject = [&](const fs::path &fileOrFolder, std::string *error) {
         stok::ProjectLoadResult loaded = stok::Project::load(fileOrFolder);
         if (!loaded.project) {
@@ -463,22 +508,28 @@ int main(int argc, char **argv) {
         if (!vfs.mountFolder("project", project->rootDirectory(), 0, false, error)) {
             STOK_LOG_WARN(Editor, "{}", *error);
         }
-        // the cooked assets of a project live in its .cache, where stok_cooker and the player put and look for them (Task 6.6)
+        // the cooked assets of a project live in its .cache, where stok_cooker and the player put
+        // and look for them (Task 6.6)
         std::error_code cacheError;
         fs::create_directories(project->rootDirectory() / ".cache", cacheError);
         std::string cacheMountError;
-        if (!vfs.mountFolder("cache", project->rootDirectory() / ".cache", 0, true, &cacheMountError)) {
+        if (!vfs.mountFolder("cache", project->rootDirectory() / ".cache", 0, true,
+                             &cacheMountError)) {
             STOK_LOG_WARN(Editor, "{}", cacheMountError);
         }
-        // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar and the Assets panel show how it goes
+        // Task 12.1 (decision 099): cook what is not cooked yet, in the background; the status bar
+        // and the Assets panel show how it goes
         if (std::get<bool>(cvars.info("editor.auto_cook")->value)) {
             const fs::path cookerExe = executableDirectory(argv[0]) / "stok_cooker.exe";
-            AutoCooker::Config cookConfig{.cookerExe = cookerExe, .projectFolder = project->rootDirectory()};
+            AutoCooker::Config cookConfig{.cookerExe = cookerExe,
+                                          .projectFolder = project->rootDirectory()};
             { // tests: a slow cook of a small project
                 char *delay = nullptr;
                 size_t delayLength = 0;
-                if (_dupenv_s(&delay, &delayLength, "STOK_TEST_COOK_DELAY_MS") == 0 && delay != nullptr) {
-                    cookConfig.testDelayMs = static_cast<uint32_t>(std::strtoul(delay, nullptr, 10));
+                if (_dupenv_s(&delay, &delayLength, "STOK_TEST_COOK_DELAY_MS") == 0 &&
+                    delay != nullptr) {
+                    cookConfig.testDelayMs =
+                        static_cast<uint32_t>(std::strtoul(delay, nullptr, 10));
                     std::free(delay);
                 }
             }
@@ -487,7 +538,8 @@ int main(int argc, char **argv) {
         }
         saveNotice.clear();
         shell.setStatusProvider([&]() -> std::pair<std::string, bool> {
-            if (!saveNotice.empty() && std::chrono::steady_clock::now() - saveNoticeTime < std::chrono::seconds(5)) {
+            if (!saveNotice.empty() &&
+                std::chrono::steady_clock::now() - saveNoticeTime < std::chrono::seconds(5)) {
                 return {saveNotice, saveNoticeIsError};
             }
             if (!autoCooker) {
@@ -498,7 +550,9 @@ int main(int argc, char **argv) {
                 return {status.progress, false};
             }
             if (status.text.empty() && scene && scene->assetBrowser().pendingCook() != 0) {
-                return {"Cooking " + std::to_string(scene->assetBrowser().pendingCook()) + " asset(s)...", false};
+                return {"Cooking " + std::to_string(scene->assetBrowser().pendingCook()) +
+                            " asset(s)...",
+                        false};
             }
             return {status.text, status.error};
         });
@@ -516,7 +570,8 @@ int main(int argc, char **argv) {
         browser.setRecent(recentProjects);
         ++projectsOpened;
         startScene();
-        STOK_LOG_INFO(Editor, "opened project '{}' ({})", project->name(), project->projectFile().string());
+        STOK_LOG_INFO(Editor, "opened project '{}' ({})", project->name(),
+                      project->projectFile().string());
         return true;
     };
     const auto closeProject = [&] {
@@ -581,8 +636,11 @@ int main(int argc, char **argv) {
             shell.cancelClose();
             testCloseRequested = false;
         };
-        // a confirmed action runs after the frame was drawn (the panels hold the scene while the UI is built)
-        hooks.perform = [&](SceneFiles::Action action, const std::string &argument) { queuedActions.emplace_back(action, argument); };
+        // a confirmed action runs after the frame was drawn (the panels hold the scene while the UI
+        // is built)
+        hooks.perform = [&](SceneFiles::Action action, const std::string &argument) {
+            queuedActions.emplace_back(action, argument);
+        };
         performNow = [&](SceneFiles::Action action, const std::string &argument) {
             std::string error;
             switch (action) {
@@ -599,7 +657,8 @@ int main(int argc, char **argv) {
                 if (scene && scene->openScene(project->rootDirectory() / argument, &error)) {
                     sceneFiles.setCurrent(argument);
                     const std::optional<stok::Camera> &pose = scene->sceneCamera();
-                    editorCamera.reset(pose ? pose->position : glm::vec3(0.0f, 3.0f, 8.0f), pose ? pose->target : glm::vec3(0.0f));
+                    editorCamera.reset(pose ? pose->position : glm::vec3(0.0f, 3.0f, 8.0f),
+                                       pose ? pose->target : glm::vec3(0.0f));
                 } else {
                     saveNotice = "Cannot open " + argument + ": " + error;
                     saveNoticeIsError = true;
@@ -621,11 +680,15 @@ int main(int argc, char **argv) {
     }
 
     {
-        const std::optional<std::string> saved = vfs.exists(RECENT_FILE) ? vfs.readText(RECENT_FILE, nullptr) : std::nullopt;
+        const std::optional<std::string> saved =
+            vfs.exists(RECENT_FILE) ? vfs.readText(RECENT_FILE, nullptr) : std::nullopt;
         recentProjects = parseRecentProjects(saved.value_or(std::string()));
         browser.setRecent(recentProjects);
-        browser.setTemplates(listTemplates(options.templatesDir ? *options.templatesDir : executableDirectory(argv[0]) / "templates"));
-        browser.setDefaultParent(options.directory ? *options.directory : defaultProjectsDirectory());
+        browser.setTemplates(listTemplates(options.templatesDir
+                                               ? *options.templatesDir
+                                               : executableDirectory(argv[0]) / "templates"));
+        browser.setDefaultParent(options.directory ? *options.directory
+                                                   : defaultProjectsDirectory());
     }
     if (options.project) {
         std::string error;
@@ -638,37 +701,41 @@ int main(int argc, char **argv) {
 
     {
         std::string error;
-        window = stok::Window::create({.title = project ? "Stokbrot Editor - " + project->name() : "Stokbrot Editor",
-                                       .width = options.width,
-                                       .height = options.height,
-                                       .resizable = true,
-                                       .headless = options.headless,
-                                       .vulkan = !options.headless,
-                                       .textInput = true},
-                                      &error);
+        window = stok::Window::create(
+            {.title = project ? "Stokbrot Editor - " + project->name() : "Stokbrot Editor",
+             .width = options.width,
+             .height = options.height,
+             .resizable = true,
+             .headless = options.headless,
+             .vulkan = !options.headless,
+             .textInput = true},
+            &error);
         if (!window) {
             STOK_LOG_ERROR(Editor, "{}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
         stats.setRunValue("videoDriver", window->videoDriver());
 
-        gpu = stok::GpuDevice::create({.appName = "Stokbrot Editor",
-                                       .validation = std::get<bool>(cvars.info("gpu.validation")->value),
-                                       .syncValidation = std::get<bool>(cvars.info("gpu.sync_validation")->value),
-                                       .window = options.headless ? nullptr : window.get()},
-                                      &error);
+        gpu = stok::GpuDevice::create(
+            {.appName = "Stokbrot Editor",
+             .validation = std::get<bool>(cvars.info("gpu.validation")->value),
+             .syncValidation = std::get<bool>(cvars.info("gpu.sync_validation")->value),
+             .window = options.headless ? nullptr : window.get()},
+            &error);
         if (!gpu) {
             STOK_LOG_ERROR(Editor, "cannot create the GPU device: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
         stats.setRunValue("gpu.device", gpu->info().name);
 
-        // the target has the size of the window in pixels; the window resizing does not resize it yet (Task 6.2 gives the viewport its own target)
+        // the target has the size of the window in pixels; the window resizing does not resize it
+        // yet (Task 6.2 gives the viewport its own target)
         const stok::WindowState &size = window->state();
         renderer = stok::Renderer::create(
             *gpu,
             {.width = static_cast<uint32_t>(size.pixelWidth > 0 ? size.pixelWidth : options.width),
-             .height = static_cast<uint32_t>(size.pixelHeight > 0 ? size.pixelHeight : options.height),
+             .height =
+                 static_cast<uint32_t>(size.pixelHeight > 0 ? size.pixelHeight : options.height),
              .vfs = &vfs,
              .ui = true},
             &error);
@@ -680,7 +747,8 @@ int main(int argc, char **argv) {
     startScene(); // a project given on the command line was opened before there was a renderer
 
     {
-        const std::optional<std::string> saved = vfs.exists(LAYOUT_FILE) ? vfs.readText(LAYOUT_FILE, nullptr) : std::nullopt;
+        const std::optional<std::string> saved =
+            vfs.exists(LAYOUT_FILE) ? vfs.readText(LAYOUT_FILE, nullptr) : std::nullopt;
         shell.init(saved.value_or(std::string()), options.resetLayout);
     }
 
@@ -698,10 +766,12 @@ int main(int argc, char **argv) {
         }
     };
     view.uiInput = &input;
-    // the lit view with a procedural sky and the tonemapper: what the player shows for a scene, without the cvars
+    // the lit view with a procedural sky and the tonemapper: what the player shows for a scene,
+    // without the cvars
     view.environment.mode = stok::EnvironmentMode::Sky;
     view.post.enabled = true;
-    view.post.exposureEv = 1.5f; // scenes come in physical units (the sun of the template is 3 lux): a fixed exposure keeps pictures reproducible
+    view.post.exposureEv = 1.5f; // scenes come in physical units (the sun of the template is 3
+                                 // lux): a fixed exposure keeps pictures reproducible
 
     std::optional<stok::InputScript> script;
     if (options.inputScript) {
@@ -730,7 +800,8 @@ int main(int argc, char **argv) {
         }
     };
 
-    // --wait-for-cook (tests): after the requested frames, run on until the background cook has finished and its result was shown (at most 120 s)
+    // --wait-for-cook (tests): after the requested frames, run on until the background cook has
+    // finished and its result was shown (at most 120 s)
     int64_t framesSinceCookDone = 0;
     const auto cookStillBusy = [&] {
         if (!options.waitForCook || !autoCooker) {
@@ -739,9 +810,11 @@ int main(int argc, char **argv) {
         return framesSinceCookDone < 10 && Clock::now() - runStart < std::chrono::seconds(120);
     };
     while (!options.frames || renderedFrames < *options.frames || cookStillBusy()) {
-        stok::Window::pollEvents(script ? nullptr : &input); // a scripted run ignores the real devices
+        stok::Window::pollEvents(script ? nullptr
+                                        : &input); // a scripted run ignores the real devices
         const stok::WindowState &state = window->state();
-        if ((state.closeRequested || shell.closeRequested() || testCloseRequested) && !sceneFiles.asking()) {
+        if ((state.closeRequested || shell.closeRequested() || testCloseRequested) &&
+            !sceneFiles.asking()) {
             // Task 13.3: unsaved scene changes are asked about first; Cancel takes the request back
             window->cancelClose();
             shell.cancelClose();
@@ -751,11 +824,13 @@ int main(int argc, char **argv) {
             window->cancelClose(); // the question is open already
             shell.cancelClose();
         }
-        if (quitConfirmed || (!queuedActions.empty() && queuedActions.front().first == SceneFiles::Action::Quit)) {
+        if (quitConfirmed ||
+            (!queuedActions.empty() && queuedActions.front().first == SceneFiles::Action::Quit)) {
             STOK_LOG_INFO(Editor, "closing");
             break;
         }
-        if (state.minimized || (!options.headless && !state.focused)) { // do not render what nobody looks at
+        if (state.minimized ||
+            (!options.headless && !state.focused)) { // do not render what nobody looks at
             ++skippedFrames;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             lastFrame = Clock::now();
@@ -774,37 +849,51 @@ int main(int argc, char **argv) {
             }
         }
         if (scene) {
-            // the viewport panel's rectangle is the one of the previous frame (the UI is built inside renderFrame); it is the whole target before the first
-            const float targetWidth = static_cast<float>(renderer->width()), targetHeight = static_cast<float>(renderer->height());
+            // the viewport panel's rectangle is the one of the previous frame (the UI is built
+            // inside renderFrame); it is the whole target before the first
+            const float targetWidth = static_cast<float>(renderer->width()),
+                        targetHeight = static_cast<float>(renderer->height());
             const EditorShell::ViewportRect &rect = shell.viewportRect();
             const float x = rect.valid() ? rect.x : 0.0f, y = rect.valid() ? rect.y : 0.0f;
-            const float width = rect.valid() ? rect.width : targetWidth, height = rect.valid() ? rect.height : targetHeight;
+            const float width = rect.valid() ? rect.width : targetWidth,
+                        height = rect.valid() ? rect.height : targetHeight;
 
             EditorCameraSettings cameraSettings;
-            cameraSettings.flySpeed = static_cast<float>(std::get<double>(cvars.info("editor.camera.fly_speed")->value));
-            cameraSettings.lookSensitivity = static_cast<float>(std::get<double>(cvars.info("editor.camera.look_sensitivity")->value));
+            cameraSettings.flySpeed =
+                static_cast<float>(std::get<double>(cvars.info("editor.camera.fly_speed")->value));
+            cameraSettings.lookSensitivity = static_cast<float>(
+                std::get<double>(cvars.info("editor.camera.look_sensitivity")->value));
             const bool playing = scene->playState() != EditorScene::PlayState::Stopped;
-            editorCamera.update(input, shell.viewportHovered() && !playing, view.deltaSeconds, cameraSettings);
+            editorCamera.update(input, shell.viewportHovered() && !playing, view.deltaSeconds,
+                                cameraSettings);
             if (const auto focus = scene->tools().takeFocusRequest()) { // F over the viewport
                 editorCamera.focus(focus->center, focus->distance);
             }
-            // Task 13.1: during Play the game gets the keys and the mouse while the pointer is over the Viewport; holding the right mouse button
-            // captures the pointer for mouse look (as in the player), releasing it gives the pointer back
-            // (Task 13.1, round 2) a click in the Viewport while playing captures the mouse for the game, Esc gives it back (and so does Stop or Pause)
-            if (!playing || scene->playState() != EditorScene::PlayState::Playing || input.pressed(stok::Key::Escape)) {
+            // Task 13.1: during Play the game gets the keys and the mouse while the pointer is over
+            // the Viewport; holding the right mouse button captures the pointer for mouse look (as
+            // in the player), releasing it gives the pointer back (Task 13.1, round 2) a click in
+            // the Viewport while playing captures the mouse for the game, Esc gives it back (and so
+            // does Stop or Pause)
+            if (!playing || scene->playState() != EditorScene::PlayState::Playing ||
+                input.pressed(stok::Key::Escape)) {
                 playCaptured = false;
             } else if (shell.viewportHovered() && input.pressed(stok::MouseButton::Left)) {
                 playCaptured = true;
             }
-            const bool gameInput = playing && scene->playState() == EditorScene::PlayState::Playing && (shell.viewportHovered() || playCaptured);
-            const bool wantCapture = playing ? (gameInput && (playCaptured || input.down(stok::MouseButton::Right))) : editorCamera.grabbing();
+            const bool gameInput = playing &&
+                                   scene->playState() == EditorScene::PlayState::Playing &&
+                                   (shell.viewportHovered() || playCaptured);
+            const bool wantCapture =
+                playing ? (gameInput && (playCaptured || input.down(stok::MouseButton::Right)))
+                        : editorCamera.grabbing();
             if (!options.headless && wantCapture != pointerCaptured) {
                 pointerCaptured = wantCapture;
                 window->setRelativeMouseMode(pointerCaptured);
             }
 
             if (autoCooker) {
-                // Task 12.1: what the background cooker finished replaces the fallback cube without a restart
+                // Task 12.1: what the background cooker finished replaces the fallback cube without
+                // a restart
                 for (const stok::Guid &guid : autoCooker->poll()) {
                     scene->reloadAsset(guid);
                 }
@@ -815,23 +904,32 @@ int main(int argc, char **argv) {
                 }
                 scene->assetBrowser().setCookStatus(cook.running, cook.text, cook.error);
                 scene->assetBrowser().setCookProgress(cook.progress, cook.fraction);
-                scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); }, [&] { autoCooker->requestCook(); });
+                scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); },
+                                                     [&] { autoCooker->requestCook(); });
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height, gameInput ? &input : nullptr);
-            // the open scene's name and a * after it (status bar and window title) while the scene differs from the file
-            if (project && (scene->dirty() != sceneDirtyShown || sceneFiles.current() != sceneLabelShown)) {
+            // the open scene's name and a * after it (status bar and window title) while the scene
+            // differs from the file
+            if (project &&
+                (scene->dirty() != sceneDirtyShown || sceneFiles.current() != sceneLabelShown)) {
                 sceneDirtyShown = scene->dirty();
                 sceneLabelShown = sceneFiles.current();
-                const std::string label = project->name() + " - " + (sceneLabelShown.empty() ? "Untitled" : sceneLabelShown) + (sceneDirtyShown ? " *" : "");
+                const std::string label = project->name() + " - " +
+                                          (sceneLabelShown.empty() ? "Untitled" : sceneLabelShown) +
+                                          (sceneDirtyShown ? " *" : "");
                 shell.setProjectName(label);
                 window->setTitle("Stokbrot Editor - " + label);
             }
             view.list = scene->renderList();
-            const stok::Camera &shownCamera = scene->playCamera() ? *scene->playCamera() : editorCamera.camera();
-            const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(shownCamera, targetWidth, targetHeight, x, y, width, height);
-            std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0], sizeof(view.list.camera.viewProjection));
-            std::memcpy(view.list.camera.previousViewProjection, &previousViewProjection[0][0], sizeof(view.list.camera.previousViewProjection));
+            const stok::Camera &shownCamera =
+                scene->playCamera() ? *scene->playCamera() : editorCamera.camera();
+            const glm::mat4 viewProjection = stok::cameraViewProjectionInRect(
+                shownCamera, targetWidth, targetHeight, x, y, width, height);
+            std::memcpy(view.list.camera.viewProjection, &viewProjection[0][0],
+                        sizeof(view.list.camera.viewProjection));
+            std::memcpy(view.list.camera.previousViewProjection, &previousViewProjection[0][0],
+                        sizeof(view.list.camera.previousViewProjection));
             previousViewProjection = viewProjection;
             const glm::vec3 eye = shownCamera.position;
             view.list.camera.position[0] = eye.x;
@@ -841,7 +939,8 @@ int main(int argc, char **argv) {
             if (view.list.lights.empty()) {
                 view.list.lights = std::span<const stok::RenderLight>(&defaultSun, 1);
             }
-            for (const stok::RenderLight &light : view.list.lights) { // the sky's sun follows the first directional light
+            for (const stok::RenderLight &light :
+                 view.list.lights) { // the sky's sun follows the first directional light
                 if (light.type == stok::LightType::Directional) {
                     for (int axis = 0; axis < 3; ++axis) {
                         view.environment.sunDirection[axis] = -light.direction[axis];
@@ -855,7 +954,8 @@ int main(int argc, char **argv) {
         }
         if (scene) {
             if (const std::optional<glm::ivec2> request = scene->tools().takePickRequest()) {
-                // Task 6.5: the click of the last frame: draw the scene as entity ids (never shown) and read the pixel that was clicked
+                // Task 6.5: the click of the last frame: draw the scene as entity ids (never shown)
+                // and read the pixel that was clicked
                 stok::RenderView pickView = view;
                 pickView.debugView = stok::DebugView::EntityId;
                 pickView.offscreen = true;
@@ -870,9 +970,15 @@ int main(int argc, char **argv) {
                 stok::Entity hit = entt::null;
                 if (!renderer->readLastCapture(&picture, &error)) {
                     STOK_LOG_ERROR(Editor, "cannot read the pick picture: {}", error);
-                } else if (request->x >= 0 && request->y >= 0 && static_cast<uint32_t>(request->x) < picture.width && static_cast<uint32_t>(request->y) < picture.height) {
-                    const uint8_t *pixel = picture.pixel(static_cast<uint32_t>(request->x), static_cast<uint32_t>(request->y));
-                    hit = stok::entityFromPickId(scene->world(), static_cast<uint32_t>(pixel[0]) | (static_cast<uint32_t>(pixel[1]) << 8) | (static_cast<uint32_t>(pixel[2]) << 16));
+                } else if (request->x >= 0 && request->y >= 0 &&
+                           static_cast<uint32_t>(request->x) < picture.width &&
+                           static_cast<uint32_t>(request->y) < picture.height) {
+                    const uint8_t *pixel = picture.pixel(static_cast<uint32_t>(request->x),
+                                                         static_cast<uint32_t>(request->y));
+                    hit = stok::entityFromPickId(scene->world(),
+                                                 static_cast<uint32_t>(pixel[0]) |
+                                                     (static_cast<uint32_t>(pixel[1]) << 8) |
+                                                     (static_cast<uint32_t>(pixel[2]) << 16));
                 }
                 scene->tools().pickResolved(hit);
             }
@@ -888,12 +994,19 @@ int main(int argc, char **argv) {
                 browser.setMessage("Cannot open the project: " + error, true);
             }
         } else if (browserAction.kind == BrowserAction::Kind::Create) {
-            const std::vector<TemplateInfo> templates = listTemplates(options.templatesDir ? *options.templatesDir : executableDirectory(argv[0]) / "templates");
-            const auto chosen = std::find_if(templates.begin(), templates.end(), [&](const TemplateInfo &info) { return info.id == browserAction.templateId; });
+            const std::vector<TemplateInfo> templates =
+                listTemplates(options.templatesDir ? *options.templatesDir
+                                                   : executableDirectory(argv[0]) / "templates");
+            const auto chosen =
+                std::find_if(templates.begin(), templates.end(), [&](const TemplateInfo &info) {
+                    return info.id == browserAction.templateId;
+                });
             std::string error;
             if (chosen == templates.end()) {
-                browser.setMessage("The template '" + browserAction.templateId + "' is gone.", true);
-            } else if (const CreateProjectResult created = createProjectFromTemplate(*chosen, browserAction.parent, browserAction.name);
+                browser.setMessage("The template '" + browserAction.templateId + "' is gone.",
+                                   true);
+            } else if (const CreateProjectResult created = createProjectFromTemplate(
+                           *chosen, browserAction.parent, browserAction.name);
                        !created.projectFile) {
                 browser.setMessage("Cannot create the project: " + created.error, true);
             } else if (openProject(*created.projectFile, &error)) {
@@ -907,7 +1020,8 @@ int main(int argc, char **argv) {
             projectSettings.open();
         }
         if (shell.takeCloseProjectRequest()) {
-            sceneFiles.request(SceneFiles::Action::CloseProject); // asks first when the scene has unsaved changes
+            sceneFiles.request(
+                SceneFiles::Action::CloseProject); // asks first when the scene has unsaved changes
         }
         // tests (--test-do FRAME:ACTION[:ARG]): what a person would click or press, at a frame
         for (const CommandLine::TestAction &test : options.testActions) {
@@ -962,11 +1076,14 @@ int main(int argc, char **argv) {
         for (auto &queued : std::exchange(queuedActions, {})) {
             performNow(queued.first, queued.second);
         }
-        // tests: what a person would click, at a frame (the Cancel button, File > Close Project, opening another project from the start screen)
-        if (options.testCancelCookFrame && renderedFrames == *options.testCancelCookFrame && autoCooker) {
+        // tests: what a person would click, at a frame (the Cancel button, File > Close Project,
+        // opening another project from the start screen)
+        if (options.testCancelCookFrame && renderedFrames == *options.testCancelCookFrame &&
+            autoCooker) {
             autoCooker->cancel();
         }
-        if (options.testCloseProjectFrame && renderedFrames == *options.testCloseProjectFrame && project) {
+        if (options.testCloseProjectFrame && renderedFrames == *options.testCloseProjectFrame &&
+            project) {
             if (options.testSwitchProject) {
                 std::string error;
                 if (!openProject(*options.testSwitchProject, &error)) {
@@ -978,7 +1095,8 @@ int main(int argc, char **argv) {
         }
         input.endFrame();
         STOK_PROFILE_FRAME();
-        const double frameMs = std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
+        const double frameMs =
+            std::chrono::duration<double, std::milli>(Clock::now() - frameStart).count();
         stats.addFrame(frameMs);
         console.recordFrame(frameMs);
         {
@@ -1014,11 +1132,13 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Editor, "cannot take a screenshot: no frame was rendered");
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        if (!renderer->readLastCapture(&picture, &error) || !stok::writePng(*options.screenshot, picture, &error)) {
+        if (!renderer->readLastCapture(&picture, &error) ||
+            !stok::writePng(*options.screenshot, picture, &error)) {
             STOK_LOG_ERROR(Editor, "cannot save the screenshot: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
-        STOK_LOG_INFO(Editor, "screenshot {}x{} saved to {}", picture.width, picture.height, options.screenshot->string());
+        STOK_LOG_INFO(Editor, "screenshot {}x{} saved to {}", picture.width, picture.height,
+                      options.screenshot->string());
     }
     std::printf("stok_editor: ran %lld frame(s)\n", static_cast<long long>(renderedFrames));
     return finish(EXIT_OK);

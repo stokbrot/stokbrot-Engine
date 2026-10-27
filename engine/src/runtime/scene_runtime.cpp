@@ -15,7 +15,9 @@ STOK_DEFINE_LOG_CATEGORY(Runtime, "runtime")
 
 namespace stok {
 
-uint32_t pickIdOf(Entity entity) { return static_cast<uint32_t>(entt::entt_traits<Entity>::to_entity(entity)) + 1u; }
+uint32_t pickIdOf(Entity entity) {
+    return static_cast<uint32_t>(entt::entt_traits<Entity>::to_entity(entity)) + 1u;
+}
 
 Entity entityFromPickId(const World &world, uint32_t pickId) {
     if (pickId == 0) {
@@ -31,7 +33,8 @@ Entity entityFromPickId(const World &world, uint32_t pickId) {
 
 namespace {
 
-// The runtime side of a MeshRenderer: the handle that keeps the model loaded. Lives in the registry next to the MeshRenderer.
+// The runtime side of a MeshRenderer: the handle that keeps the model loaded. Lives in the registry
+// next to the MeshRenderer.
 struct ModelBinding {
     Guid guid;
     ModelRef ref;
@@ -42,15 +45,16 @@ void copyMatrix(const glm::mat4 &m, float out[16]) {
 }
 
 uint32_t drawFlags(const MeshRenderer &r) {
-    return (r.castsShadow ? DRAW_CASTS_SHADOW : 0u) | (r.shadowOnly ? DRAW_SHADOW_ONLY : 0u) | (r.ownerOnly ? DRAW_OWNER_ONLY : 0u) |
-           (r.hiddenFromOwner ? DRAW_HIDDEN_FROM_OWNER : 0u);
+    return (r.castsShadow ? DRAW_CASTS_SHADOW : 0u) | (r.shadowOnly ? DRAW_SHADOW_ONLY : 0u) |
+           (r.ownerOnly ? DRAW_OWNER_ONLY : 0u) | (r.hiddenFromOwner ? DRAW_HIDDEN_FROM_OWNER : 0u);
 }
 
 } // namespace
 
 SceneRuntime::SceneRuntime(World &world, AssetManager &assets) : world_(world), assets_(assets) {
     std::fill(std::begin(lastViewProjection_), std::end(lastViewProjection_), 0.0f);
-    std::fill(std::begin(lastViewModelViewProjection_), std::end(lastViewModelViewProjection_), 0.0f);
+    std::fill(std::begin(lastViewModelViewProjection_), std::end(lastViewModelViewProjection_),
+              0.0f);
 }
 
 SceneRuntime::~SceneRuntime() {
@@ -63,8 +67,11 @@ void SceneRuntime::install() {
     }
     installed_ = true;
     registerTransformSystems(world_);
-    world_.addSystem(Stage::Presentation, "resolve_models", [this](World &, const StageContext &) { resolveModels(); });
-    world_.addSystem(Stage::Extraction, "build_render_list", [this](World &, const StageContext &context) { buildRenderList(context.alpha); });
+    world_.addSystem(Stage::Presentation, "resolve_models",
+                     [this](World &, const StageContext &) { resolveModels(); });
+    world_.addSystem(
+        Stage::Extraction, "build_render_list",
+        [this](World &, const StageContext &context) { buildRenderList(context.alpha); });
 }
 
 void SceneRuntime::resolveModels() {
@@ -101,11 +108,13 @@ void SceneRuntime::buildRenderList(double alpha) {
     draws_.clear();
     lights_.clear();
     int64_t renderers = 0;
-    for (auto [entity, renderer, binding, wt] : reg.view<MeshRenderer, ModelBinding, WorldTransform>().each()) {
+    for (auto [entity, renderer, binding, wt] :
+         reg.view<MeshRenderer, ModelBinding, WorldTransform>().each()) {
         ++renderers;
         const glm::mat4 world = interpolateWorld(wt, a);
         const uint32_t flags = drawFlags(renderer);
-        const SkinPose *pose = reg.try_get<SkinPose>(entity); // Task 9.4: the animation runtime's skin matrices of this entity
+        const SkinPose *pose = reg.try_get<SkinPose>(
+            entity); // Task 9.4: the animation runtime's skin matrices of this entity
         const bool skinned = pose && pose->matrices && !pose->matrices->empty();
         for (const MeshDraw &source : binding.ref.draws()) {
             MeshDraw draw = source;
@@ -117,7 +126,8 @@ void SceneRuntime::buildRenderList(double alpha) {
             draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
             draw.pickId = pickIdOf(entity);
             draw.lightmap = renderer.lightmap;
-            std::memcpy(draw.lightmapScaleOffset, &renderer.lightmapScaleOffset[0], sizeof(draw.lightmapScaleOffset));
+            std::memcpy(draw.lightmapScaleOffset, &renderer.lightmapScaleOffset[0],
+                        sizeof(draw.lightmapScaleOffset));
             if (skinned) {
                 draw.skinMatrices = &(*pose->matrices)[0][0][0];
                 draw.skinJointCount = static_cast<uint32_t>(pose->matrices->size());
@@ -134,29 +144,41 @@ void SceneRuntime::buildRenderList(double alpha) {
         if (!component.active) {
             continue;
         }
-        // the view is the inverse of the camera's rigid transform; a scale on the camera would only distort the picture
+        // the view is the inverse of the camera's rigid transform; a scale on the camera would only
+        // distort the picture
         const Transform rigid = fromMatrix(wt.world);
-        const glm::mat4 view = glm::inverse(toMatrix({.position = rigid.position, .rotation = rigid.rotation, .scale = glm::vec3(1.0f)}));
-        const glm::mat4 viewProjection = makePerspective(component.fovY, aspect_, component.nearPlane, component.farPlane) * view;
+        const glm::mat4 view = glm::inverse(toMatrix(
+            {.position = rigid.position, .rotation = rigid.rotation, .scale = glm::vec3(1.0f)}));
+        const glm::mat4 viewProjection =
+            makePerspective(component.fovY, aspect_, component.nearPlane, component.farPlane) *
+            view;
         copyMatrix(viewProjection, camera.viewProjection);
         std::memcpy(camera.position, &rigid.position[0], sizeof(camera.position));
         // Task 5.9: the view-model pass sees the same view through its own field of view
-        const float viewModelFov = component.viewModelFovY > 0.0f ? component.viewModelFovY : component.fovY;
-        copyMatrix(makePerspective(viewModelFov, aspect_, component.nearPlane, component.farPlane) * view, viewModel.viewProjection);
+        const float viewModelFov =
+            component.viewModelFovY > 0.0f ? component.viewModelFovY : component.fovY;
+        copyMatrix(makePerspective(viewModelFov, aspect_, component.nearPlane, component.farPlane) *
+                       view,
+                   viewModel.viewProjection);
         owner = static_cast<uint32_t>(std::max(component.owner, 0));
         haveCamera = true;
         break;
     }
     if (haveCamera && haveLast_) {
-        std::memcpy(camera.previousViewProjection, lastViewProjection_, sizeof(lastViewProjection_));
-        std::memcpy(viewModel.previousViewProjection, lastViewModelViewProjection_, sizeof(lastViewModelViewProjection_));
+        std::memcpy(camera.previousViewProjection, lastViewProjection_,
+                    sizeof(lastViewProjection_));
+        std::memcpy(viewModel.previousViewProjection, lastViewModelViewProjection_,
+                    sizeof(lastViewModelViewProjection_));
     } else if (haveCamera) {
-        std::memcpy(camera.previousViewProjection, camera.viewProjection, sizeof(camera.viewProjection));
-        std::memcpy(viewModel.previousViewProjection, viewModel.viewProjection, sizeof(viewModel.viewProjection));
+        std::memcpy(camera.previousViewProjection, camera.viewProjection,
+                    sizeof(camera.viewProjection));
+        std::memcpy(viewModel.previousViewProjection, viewModel.viewProjection,
+                    sizeof(viewModel.viewProjection));
     }
     if (haveCamera) {
         std::memcpy(lastViewProjection_, camera.viewProjection, sizeof(lastViewProjection_));
-        std::memcpy(lastViewModelViewProjection_, viewModel.viewProjection, sizeof(lastViewModelViewProjection_));
+        std::memcpy(lastViewModelViewProjection_, viewModel.viewProjection,
+                    sizeof(lastViewModelViewProjection_));
         haveLast_ = true;
     }
 
@@ -167,7 +189,8 @@ void SceneRuntime::buildRenderList(double alpha) {
                      : component.kind == LightKind::Spot      ? LightType::Spot
                                                               : LightType::Point;
         const glm::vec3 position(world[3]);
-        const glm::vec3 direction = glm::normalize(glm::vec3(world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
+        const glm::vec3 direction =
+            glm::normalize(glm::vec3(world * glm::vec4(0.0f, 0.0f, -1.0f, 0.0f)));
         std::memcpy(light.position, &position[0], sizeof(light.position));
         std::memcpy(light.direction, &direction[0], sizeof(light.direction));
         std::memcpy(light.color, &component.color[0], sizeof(light.color));
@@ -177,8 +200,9 @@ void SceneRuntime::buildRenderList(double alpha) {
         lights_.push_back(light);
     }
 
-    // Task 11.5: the decals, oldest first (spawn serial, then entity id); a material that is not ready yet draws as the built-in bullet hole
-    // until it is. The renderer keeps the newest `render.decals.max` of them.
+    // Task 11.5: the decals, oldest first (spawn serial, then entity id); a material that is not
+    // ready yet draws as the built-in bullet hole until it is. The renderer keeps the newest
+    // `render.decals.max` of them.
     decals_.clear();
     {
         struct Item {
@@ -190,7 +214,9 @@ void SceneRuntime::buildRenderList(double alpha) {
             items.push_back({component.serial, entity});
         }
         std::sort(items.begin(), items.end(), [](const Item &x, const Item &y) {
-            return x.serial != y.serial ? x.serial < y.serial : static_cast<uint32_t>(entt::to_integral(x.entity)) < static_cast<uint32_t>(entt::to_integral(y.entity));
+            return x.serial != y.serial ? x.serial < y.serial
+                                        : static_cast<uint32_t>(entt::to_integral(x.entity)) <
+                                              static_cast<uint32_t>(entt::to_integral(y.entity));
         });
         decalMaterials_.clear();
         decalMaterialGuids_.clear();
@@ -198,10 +224,12 @@ void SceneRuntime::buildRenderList(double alpha) {
             const Decal &component = reg.get<Decal>(item.entity);
             const WorldTransform &wt = reg.get<WorldTransform>(item.entity);
             RenderDecal decal;
-            const glm::mat4 model = wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.001f)));
+            const glm::mat4 model =
+                wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.001f)));
             copyMatrix(model, decal.model);
             if (!component.material.isNull()) {
-                const auto known = std::find(decalMaterialGuids_.begin(), decalMaterialGuids_.end(), component.material);
+                const auto known = std::find(decalMaterialGuids_.begin(), decalMaterialGuids_.end(),
+                                             component.material);
                 size_t index = static_cast<size_t>(known - decalMaterialGuids_.begin());
                 if (known == decalMaterialGuids_.end()) {
                     decalMaterialGuids_.push_back(component.material);
@@ -218,8 +246,8 @@ void SceneRuntime::buildRenderList(double alpha) {
         }
     }
 
-    // Task 11.8a: the reflection probes (the first MAX_REFLECTION_PROBES, by entity id). The version is a hash of the fields: the renderer bakes the
-    // probe again when it changes.
+    // Task 11.8a: the reflection probes (the first MAX_REFLECTION_PROBES, by entity id). The
+    // version is a hash of the fields: the renderer bakes the probe again when it changes.
     reflectionProbes_.clear();
     for (auto [entity, component, wt] : reg.view<ReflectionProbe, WorldTransform>().each()) {
         RenderReflectionProbe probe;
@@ -248,19 +276,24 @@ void SceneRuntime::buildRenderList(double alpha) {
         probe.importance = component.importance;
         reflectionProbes_.push_back(probe);
     }
-    std::sort(reflectionProbes_.begin(), reflectionProbes_.end(), [](const RenderReflectionProbe &a, const RenderReflectionProbe &b) { return a.id < b.id; });
+    std::sort(
+        reflectionProbes_.begin(), reflectionProbes_.end(),
+        [](const RenderReflectionProbe &a, const RenderReflectionProbe &b) { return a.id < b.id; });
     if (reflectionProbes_.size() > MAX_REFLECTION_PROBES) {
         reflectionProbes_.resize(MAX_REFLECTION_PROBES);
     }
 
-    // Task 11.10: the fog volumes (the first MAX_FOG_VOLUMES, by entity id): the unit cube of the model is the box
+    // Task 11.10: the fog volumes (the first MAX_FOG_VOLUMES, by entity id): the unit cube of the
+    // model is the box
     fogVolumes_.clear();
     for (auto [entity, component, wt] : reg.view<FogVolume, WorldTransform>().each()) {
         if (fogVolumes_.size() >= MAX_FOG_VOLUMES) {
             break;
         }
         RenderFogVolume volume;
-        copyMatrix(wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.01f))), volume.model);
+        copyMatrix(wt.world *
+                       glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.01f))),
+                   volume.model);
         volume.color[0] = component.color.x;
         volume.color[1] = component.color.y;
         volume.color[2] = component.color.z;
@@ -269,23 +302,28 @@ void SceneRuntime::buildRenderList(double alpha) {
         fogVolumes_.push_back(volume);
     }
 
-    // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned effect has its own serial (bit 31 clear), any other
-    // emitter takes the entity (bit 31 set), so an entity slot that is reused never looks like the emitter that was there before.
+    // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned
+    // effect has its own serial (bit 31 clear), any other emitter takes the entity (bit 31 set), so
+    // an entity slot that is reused never looks like the emitter that was there before.
     particles_.clear();
     for (auto [entity, component, wt] : reg.view<ParticleEmitter, WorldTransform>().each()) {
-        const auto found = std::find(particleNames_.begin(), particleNames_.end(), component.effect);
+        const auto found =
+            std::find(particleNames_.begin(), particleNames_.end(), component.effect);
         if (found == particleNames_.end() || particles_.size() >= MAX_PARTICLE_EMITTERS) {
             continue;
         }
         RenderParticleEmitter emitter;
-        emitter.id = component.serial > 0 ? static_cast<uint32_t>(component.serial) & 0x7fffffffu
-                                          : (static_cast<uint32_t>(entt::to_integral(entity)) | 0x80000000u);
+        emitter.id = component.serial > 0
+                         ? static_cast<uint32_t>(component.serial) & 0x7fffffffu
+                         : (static_cast<uint32_t>(entt::to_integral(entity)) | 0x80000000u);
         emitter.effect = static_cast<uint32_t>(found - particleNames_.begin());
         copyMatrix(wt.world, emitter.model);
         emitter.rateScale = component.rateScale;
         particles_.push_back(emitter);
     }
-    std::sort(particles_.begin(), particles_.end(), [](const RenderParticleEmitter &a, const RenderParticleEmitter &b) { return a.id < b.id; });
+    std::sort(
+        particles_.begin(), particles_.end(),
+        [](const RenderParticleEmitter &a, const RenderParticleEmitter &b) { return a.id < b.id; });
 
     list_.camera = camera;
     list_.viewModel = viewModel;
@@ -303,8 +341,9 @@ void SceneRuntime::buildRenderList(double alpha) {
     stats_.draws = static_cast<int64_t>(draws_.size());
     stats_.lights = static_cast<int64_t>(lights_.size());
     stats_.renderers = renderers;
-    stats_.extractMicroseconds +=
-        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started).count();
+    stats_.extractMicroseconds += std::chrono::duration_cast<std::chrono::microseconds>(
+                                      std::chrono::steady_clock::now() - started)
+                                      .count();
 }
 
 void SceneRuntime::publishStats(FrameStats &out) const {

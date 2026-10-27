@@ -3,9 +3,10 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
+#include <imgui.h>
+
 #include <algorithm>
 #include <cstdio>
-#include <imgui.h>
 #include <system_error>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
@@ -54,7 +55,8 @@ std::string SceneFiles::validateName(std::string name, std::string *error) const
     if (name.size() < 6 || name.substr(name.size() - 6) != ".scene") {
         name += ".scene";
     }
-    if (name.find(':') != std::string::npos || name.front() == '/' || name.find("..") != std::string::npos) {
+    if (name.find(':') != std::string::npos || name.front() == '/' ||
+        name.find("..") != std::string::npos) {
         return fail("The name must be a path inside the project (no drive letter, no ..).");
     }
     if (name.find("//") != std::string::npos || name.back() == '/' || name == ".scene") {
@@ -78,10 +80,11 @@ void SceneFiles::request(Action action, std::string arg) {
     }
     ++prompts_;
     wantUnsavedPopup_ = true;
-    STOK_LOG_INFO(Editor, "unsaved changes: asking before {}", action == Action::NewScene       ? "New Scene"
-                                                               : action == Action::OpenScene    ? "Open Scene"
-                                                               : action == Action::CloseProject ? "Close Project"
-                                                                                                : "closing");
+    STOK_LOG_INFO(Editor, "unsaved changes: asking before {}",
+                  action == Action::NewScene       ? "New Scene"
+                  : action == Action::OpenScene    ? "Open Scene"
+                  : action == Action::CloseProject ? "Close Project"
+                                                   : "closing");
 }
 
 void SceneFiles::finishPending() {
@@ -124,7 +127,8 @@ void SceneFiles::answerUnsaved(Answer answer) {
             }
             finishPending();
         } else if (hooks_.notify) {
-            hooks_.notify("Save failed: " + error, true); // stays in the question: nothing was thrown away
+            hooks_.notify("Save failed: " + error,
+                          true); // stays in the question: nothing was thrown away
         }
     }
 }
@@ -143,10 +147,13 @@ void SceneFiles::saveCurrentOrAsk() {
 
 void SceneFiles::openSaveAs() {
     nameText_ = current_;
-    if (current_.empty()) { // a name that is free: scenes/untitled.scene, scenes/untitled2.scene, ...
+    if (current_
+            .empty()) { // a name that is free: scenes/untitled.scene, scenes/untitled2.scene, ...
         nameText_ = "scenes/untitled.scene";
         std::error_code ec;
-        for (int i = 2; hooks_.projectRoot && fs::exists(hooks_.projectRoot() / nameText_, ec) && i < 1000; ++i) {
+        for (int i = 2;
+             hooks_.projectRoot && fs::exists(hooks_.projectRoot() / nameText_, ec) && i < 1000;
+             ++i) {
             nameText_ = "scenes/untitled" + std::to_string(i) + ".scene";
         }
     }
@@ -217,9 +224,11 @@ void SceneFiles::draw() {
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (!asking()) {
-            ImGui::CloseCurrentPopup(); // answered through a function (a test) while the window was up
+            ImGui::CloseCurrentPopup(); // answered through a function (a test) while the window was
+                                        // up
         } else {
-            ImGui::Text("The scene \"%s\" has changes that are not saved.", current_.empty() ? "Untitled" : current_.c_str());
+            ImGui::Text("The scene \"%s\" has changes that are not saved.",
+                        current_.empty() ? "Untitled" : current_.c_str());
             ImGui::Spacing();
             if (ImGui::Button("Save", ImVec2(100, 0))) {
                 answerUnsaved(Answer::Save);
@@ -284,9 +293,12 @@ void SceneFiles::draw() {
             ImGui::TextDisabled("This project has no .scene files yet.");
         }
         std::string chosen;
-        if (!scenes_.empty() && ImGui::BeginChild("##scenes", ImVec2(420, 220), ImGuiChildFlags_Borders)) {
+        if (!scenes_.empty() &&
+            ImGui::BeginChild("##scenes", ImVec2(420, 220), ImGuiChildFlags_Borders)) {
             for (const std::string &scene : scenes_) {
-                if (ImGui::Selectable(scene.c_str(), scene == current_, ImGuiSelectableFlags_AllowDoubleClick) && ImGui::IsMouseDoubleClicked(0)) {
+                if (ImGui::Selectable(scene.c_str(), scene == current_,
+                                      ImGuiSelectableFlags_AllowDoubleClick) &&
+                    ImGui::IsMouseDoubleClicked(0)) {
                     chosen = scene;
                 }
             }

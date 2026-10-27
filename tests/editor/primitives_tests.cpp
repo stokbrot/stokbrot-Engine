@@ -1,7 +1,7 @@
-// Entity > Cube / Plane (editor round 2): the generated .glb and .meta, and the entity edits that use them. No window and no GPU.
+// Entity > Cube / Plane (editor round 2): the generated .glb and .meta, and the entity edits that
+// use them. No window and no GPU.
 #include "primitives.hpp"
 #include "scene_editing.hpp"
-
 #include "stok/scene/components.hpp"
 
 #include <doctest/doctest.h>
@@ -45,7 +45,8 @@ TEST_CASE("Primitives: the generated glb has a valid header and the meta names i
 }
 
 TEST_CASE("Primitives: ensurePrimitiveAssets writes once and leaves existing files alone") {
-    const std::filesystem::path root = std::filesystem::temp_directory_path() / "stok_primitives_test";
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / "stok_primitives_test";
     std::filesystem::remove_all(root);
     std::string error;
     bool written = false;
@@ -58,7 +59,8 @@ TEST_CASE("Primitives: ensurePrimitiveAssets writes once and leaves existing fil
     std::filesystem::remove_all(root);
 }
 
-TEST_CASE("Primitives: creating one is a single undo step, duplicating copies it, clearAll empties the scene") {
+TEST_CASE("Primitives: creating one is a single undo step, duplicating copies it, clearAll empties "
+          "the scene") {
     Fixture f;
     SceneEditing editing(f.world, f.types);
     editing.clearHistory();

@@ -22,7 +22,9 @@ void EditorShell::init(const std::string &savedLayout, bool forceDefault) {
     ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable | ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigDockingWithShift = false; // dock by dragging a tab, not by holding Shift
-    if (!forceDefault && savedLayout.find("DockSpace ") != std::string::npos) { // a saved dockspace node: the file holds a real layout
+    if (!forceDefault &&
+        savedLayout.find("DockSpace ") !=
+            std::string::npos) { // a saved dockspace node: the file holds a real layout
         ImGui::LoadIniSettingsFromMemory(savedLayout.c_str(), savedLayout.size());
         layoutPending_ = false;
         ++layoutsLoaded_;
@@ -33,14 +35,18 @@ void EditorShell::init(const std::string &savedLayout, bool forceDefault) {
 }
 
 void EditorShell::buildDefaultLayout(uint32_t dockSpaceId, float width, float height) {
-    // left: hierarchy; right: inspector; bottom: assets and console as tabs; the viewport keeps the middle
+    // left: hierarchy; right: inspector; bottom: assets and console as tabs; the viewport keeps the
+    // middle
     ImGui::DockBuilderRemoveNode(dockSpaceId);
     ImGui::DockBuilderAddNode(dockSpaceId, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockSpaceId, ImVec2(width, height));
     ImGuiID center = dockSpaceId;
-    const ImGuiID left = ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, nullptr, &center);
-    const ImGuiID right = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, nullptr, &center);
-    const ImGuiID bottom = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.28f, nullptr, &center);
+    const ImGuiID left =
+        ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, nullptr, &center);
+    const ImGuiID right =
+        ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, nullptr, &center);
+    const ImGuiID bottom =
+        ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.28f, nullptr, &center);
     ImGui::DockBuilderDockWindow("Hierarchy", left);
     ImGui::DockBuilderDockWindow("Inspector", right);
     ImGui::DockBuilderDockWindow("Assets", bottom);
@@ -53,9 +59,13 @@ void EditorShell::buildDefaultLayout(uint32_t dockSpaceId, float width, float he
 }
 
 void EditorShell::drawViewportPanel(Panel &panel) {
-    // no background, no padding: the whole content area is the picture, which the renderer drew behind the UI
+    // no background, no padding: the whole content area is the picture, which the renderer drew
+    // behind the UI
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    panel.drawnLastFrame = ImGui::Begin(panel.title, &panel.open, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    panel.drawnLastFrame =
+        ImGui::Begin(panel.title, &panel.open,
+                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar |
+                         ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar();
     if (panel.drawnLastFrame) {
         const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -81,11 +91,13 @@ void EditorShell::drawPanel(Panel &panel) {
     if (std::exchange(panel.focusPending, false)) {
         ImGui::SetNextWindowFocus();
     }
-    // opaque: the 6 % the default alpha lets through would show the scene behind the panels now that the dockspace paints no background
+    // opaque: the 6 % the default alpha lets through would show the scene behind the panels now
+    // that the dockspace paints no background
     ImVec4 background = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
     background.w = 1.0f;
     ImGui::PushStyleColor(ImGuiCol_WindowBg, background);
-    panel.drawnLastFrame = ImGui::Begin(panel.title, &panel.open); // false: collapsed, or a tab behind another
+    panel.drawnLastFrame =
+        ImGui::Begin(panel.title, &panel.open); // false: collapsed, or a tab behind another
     ImGui::PopStyleColor();
     if (panel.drawnLastFrame) {
         if (panel.content) {
@@ -123,7 +135,9 @@ void EditorShell::drawMenuBar() {
     if (!ImGui::BeginMainMenuBar()) {
         return;
     }
-    const bool savePressed = saveHandler_ && !ImGui::GetIO().WantTextInput && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, ImGuiInputFlags_RouteGlobal);
+    const bool savePressed =
+        saveHandler_ && !ImGui::GetIO().WantTextInput &&
+        ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, ImGuiInputFlags_RouteGlobal);
     if (savePressed) {
         saveHandler_();
     }
@@ -173,9 +187,11 @@ void EditorShell::drawMenuBar() {
 }
 
 void EditorShell::drawStatusBar() {
-    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
+    const ImGuiWindowFlags flags =
+        ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_MenuBar;
     const float height = ImGui::GetFrameHeight();
-    if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, height, flags)) {
+    if (ImGui::BeginViewportSideBar("##StatusBar", ImGui::GetMainViewport(), ImGuiDir_Down, height,
+                                    flags)) {
         if (ImGui::BeginMenuBar()) {
             ImGui::TextUnformatted(projectName_.empty() ? "No project open" : projectName_.c_str());
             if (statusProvider_) {
@@ -191,8 +207,11 @@ void EditorShell::drawStatusBar() {
                     }
                 }
             }
-            const std::string right = std::string("Stokbrot Engine ") + engineVersion(); // frame times belong to the stats panel (Task 6.8)
-            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right.c_str()).x - ImGui::GetStyle().WindowPadding.x * 2.0f);
+            const std::string right =
+                std::string("Stokbrot Engine ") +
+                engineVersion(); // frame times belong to the stats panel (Task 6.8)
+            ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::CalcTextSize(right.c_str()).x -
+                            ImGui::GetStyle().WindowPadding.x * 2.0f);
             ImGui::TextDisabled("%s", right.c_str());
             ImGui::EndMenuBar();
         }
@@ -208,9 +227,11 @@ void EditorShell::draw() {
 
     ImGuiViewport *viewport = ImGui::GetMainViewport();
     const ImGuiID dockSpaceId = ImGui::GetID(DOCK_SPACE_NAME);
-    // The middle stays see-through for the scene. PassthruCentralNode only does that while the central node is EMPTY: the Viewport panel is docked
-    // there, so the dockspace would paint ImGuiCol_WindowBg (alpha 0.94) over the whole picture and the scene looked like a ghost behind a gray
-    // veil. Every docked panel draws its own background, so the dockspace's own one is switched off.
+    // The middle stays see-through for the scene. PassthruCentralNode only does that while the
+    // central node is EMPTY: the Viewport panel is docked there, so the dockspace would paint
+    // ImGuiCol_WindowBg (alpha 0.94) over the whole picture and the scene looked like a ghost
+    // behind a gray veil. Every docked panel draws its own background, so the dockspace's own one
+    // is switched off.
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
     ImGui::DockSpaceOverViewport(dockSpaceId, viewport, ImGuiDockNodeFlags_PassthruCentralNode);
     ImGui::PopStyleColor();
@@ -232,7 +253,8 @@ void EditorShell::draw() {
     }
     if (showAbout_) {
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-        if (ImGui::Begin("About Stokbrot Editor", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking)) {
+        if (ImGui::Begin("About Stokbrot Editor", &showAbout_,
+                         ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoDocking)) {
             ImGui::Text("Stokbrot Engine %s", engineVersion());
             ImGui::TextDisabled("Vulkan 1.3, SDL3, EnTT, Dear ImGui (docking)");
         }
@@ -240,14 +262,17 @@ void EditorShell::draw() {
     }
 
     ImGuiIO &io = ImGui::GetIO();
-    if (io.WantSaveIniSettings) { // a window was moved, resized or docked; ImGui waits a few seconds after the last change
+    if (io.WantSaveIniSettings) { // a window was moved, resized or docked; ImGui waits a few
+                                  // seconds after the last change
         io.WantSaveIniSettings = false;
         layoutDirty_ = true;
     }
 }
 
 std::optional<std::string> EditorShell::takeLayoutToSave(bool force) {
-    if (frames_ == 0 || (!layoutDirty_ && !force)) { // a layout is only worth saving once the workspace was drawn (not while the project browser showed)
+    if (frames_ == 0 ||
+        (!layoutDirty_ && !force)) { // a layout is only worth saving once the workspace was drawn
+                                     // (not while the project browser showed)
         return std::nullopt;
     }
     layoutDirty_ = false;

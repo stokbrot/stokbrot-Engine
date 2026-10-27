@@ -31,21 +31,24 @@ MeshData cubeData() {
         float v[3]; // direction of the texture v axis
     };
     const Face faces[6] = {
-        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}},  {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}}, {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}},
-        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},  {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
+        {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}}, {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+        {{0, 1, 0}, {1, 0, 0}, {0, 0, -1}}, {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+        {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},  {{0, 0, -1}, {-1, 0, 0}, {0, 1, 0}},
     };
     const float corners[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
     for (int f = 0; f < 6; ++f) {
         const uint16_t base = static_cast<uint16_t>(m.positions.size() / 3);
         for (const auto &c : corners) {
             for (int a = 0; a < 3; ++a) {
-                m.positions.push_back(0.5f * (faces[f].n[a] + c[0] * faces[f].u[a] + c[1] * faces[f].v[a]));
+                m.positions.push_back(
+                    0.5f * (faces[f].n[a] + c[0] * faces[f].u[a] + c[1] * faces[f].v[a]));
                 m.normals.push_back(faces[f].n[a]);
             }
             m.uvs.push_back(c[0] * 0.5f + 0.5f);
             m.uvs.push_back(0.5f - c[1] * 0.5f);
         }
-        // counter-clockwise seen from outside: u x v must equal n (checked below by choosing the order)
+        // counter-clockwise seen from outside: u x v must equal n (checked below by choosing the
+        // order)
         const float *u = faces[f].u;
         const float *v = faces[f].v;
         const float *n = faces[f].n;
@@ -96,7 +99,8 @@ Guid primitiveGuid(PrimitiveKind kind) {
 }
 
 std::string primitiveSourcePath(PrimitiveKind kind) {
-    return kind == PrimitiveKind::Cube ? "assets/primitives/cube.glb" : "assets/primitives/plane.glb";
+    return kind == PrimitiveKind::Cube ? "assets/primitives/cube.glb"
+                                       : "assets/primitives/plane.glb";
 }
 
 std::string buildPrimitiveGlb(PrimitiveKind kind) {
@@ -115,25 +119,38 @@ std::string buildPrimitiveGlb(PrimitiveKind kind) {
     }
     const size_t vertexCount = m.positions.size() / 3;
     const float h = 0.5f;
-    const char *minMax = kind == PrimitiveKind::Cube ? "\"min\":[-0.5,-0.5,-0.5],\"max\":[0.5,0.5,0.5]" : "\"min\":[-0.5,0,-0.5],\"max\":[0.5,0,0.5]";
+    const char *minMax = kind == PrimitiveKind::Cube
+                             ? "\"min\":[-0.5,-0.5,-0.5],\"max\":[0.5,0.5,0.5]"
+                             : "\"min\":[-0.5,0,-0.5],\"max\":[0.5,0,0.5]";
     (void)h;
-    std::string json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Stokbrot editor primitives\"},"
-                       "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"";
+    std::string json =
+        "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Stokbrot editor primitives\"},"
+        "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0,\"name\":\"";
     json += primitiveName(kind);
     json += "\"}],\"meshes\":[{\"name\":\"";
     json += primitiveName(kind);
-    json += "\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},\"indices\":3,\"material\":0}]}],"
-            "\"materials\":[{\"name\":\"Default\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.8,0.8,1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}],";
+    json += "\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2},"
+            "\"indices\":3,\"material\":0}]}],"
+            "\"materials\":[{\"name\":\"Default\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0."
+            "8,0.8,0.8,1],\"metallicFactor\":0,\"roughnessFactor\":0.8}}],";
     json += "\"buffers\":[{\"byteLength\":" + std::to_string(bin.size()) + "}],";
-    json += "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + std::to_string(posBytes) + ",\"target\":34962},";
-    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes) + ",\"byteLength\":" + std::to_string(nrmBytes) + ",\"target\":34962},";
-    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes + nrmBytes) + ",\"byteLength\":" + std::to_string(uvBytes) + ",\"target\":34962},";
-    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes + nrmBytes + uvBytes) + ",\"byteLength\":" + std::to_string(idxBytes) +
-            ",\"target\":34963}],";
-    json += "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + std::to_string(vertexCount) + ",\"type\":\"VEC3\"," + minMax + "},";
-    json += "{\"bufferView\":1,\"componentType\":5126,\"count\":" + std::to_string(vertexCount) + ",\"type\":\"VEC3\"},";
-    json += "{\"bufferView\":2,\"componentType\":5126,\"count\":" + std::to_string(vertexCount) + ",\"type\":\"VEC2\"},";
-    json += "{\"bufferView\":3,\"componentType\":5123,\"count\":" + std::to_string(m.indices.size()) + ",\"type\":\"SCALAR\"}]}";
+    json += "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" +
+            std::to_string(posBytes) + ",\"target\":34962},";
+    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes) +
+            ",\"byteLength\":" + std::to_string(nrmBytes) + ",\"target\":34962},";
+    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes + nrmBytes) +
+            ",\"byteLength\":" + std::to_string(uvBytes) + ",\"target\":34962},";
+    json += "{\"buffer\":0,\"byteOffset\":" + std::to_string(posBytes + nrmBytes + uvBytes) +
+            ",\"byteLength\":" + std::to_string(idxBytes) + ",\"target\":34963}],";
+    json += "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" +
+            std::to_string(vertexCount) + ",\"type\":\"VEC3\"," + minMax + "},";
+    json += "{\"bufferView\":1,\"componentType\":5126,\"count\":" + std::to_string(vertexCount) +
+            ",\"type\":\"VEC3\"},";
+    json += "{\"bufferView\":2,\"componentType\":5126,\"count\":" + std::to_string(vertexCount) +
+            ",\"type\":\"VEC2\"},";
+    json +=
+        "{\"bufferView\":3,\"componentType\":5123,\"count\":" + std::to_string(m.indices.size()) +
+        ",\"type\":\"SCALAR\"}]}";
     while (json.size() % 4 != 0) {
         json.push_back(' ');
     }
@@ -152,10 +169,12 @@ std::string buildPrimitiveGlb(PrimitiveKind kind) {
 }
 
 std::string buildPrimitiveMeta(PrimitiveKind kind) {
-    return "{ \"guid\": \"" + primitiveGuid(kind).toString() + "\", \"importer\": \"model\", \"metaVersion\": 1, \"settings\": {} }\n";
+    return "{ \"guid\": \"" + primitiveGuid(kind).toString() +
+           "\", \"importer\": \"model\", \"metaVersion\": 1, \"settings\": {} }\n";
 }
 
-bool ensurePrimitiveAssets(const std::filesystem::path &projectRoot, PrimitiveKind kind, std::string *error, bool *written) {
+bool ensurePrimitiveAssets(const std::filesystem::path &projectRoot, PrimitiveKind kind,
+                           std::string *error, bool *written) {
     STOK_PROFILE_ZONE("primitive assets");
     if (written) {
         *written = false;

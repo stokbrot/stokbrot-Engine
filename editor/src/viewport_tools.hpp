@@ -16,25 +16,31 @@ class FrameStats;
 
 namespace stok::editor {
 
-// What happens in the Viewport panel besides the picture (Task 6.5): the Move / Rotate / Scale toolbar and the transform gizmo of the selected
-// entity (drawn with ImGui over the picture, dragged through SceneEditing so a drag is one undo step), and the click that asks for a pick.
-// A pick is answered by the renderer's entity id view: `main` renders the scene as ids, reads the pixel and selects the entity (the request is
-// served at the start of the next frame, so the picture the user clicked on is the one that is read).
+// What happens in the Viewport panel besides the picture (Task 6.5): the Move / Rotate / Scale
+// toolbar and the transform gizmo of the selected entity (drawn with ImGui over the picture,
+// dragged through SceneEditing so a drag is one undo step), and the click that asks for a pick. A
+// pick is answered by the renderer's entity id view: `main` renders the scene as ids, reads the
+// pixel and selects the entity (the request is served at the start of the next frame, so the
+// picture the user clicked on is the one that is read).
 //
 //   tools.setView(viewProjection, cameraPosition, targetSize);   // before the frame is built
 //   shell.setPanelContent("Viewport", [&] { tools.draw(); });    // inside the panel's ImGui window
 //   if (auto pixel = tools.takePickRequest()) ... select the entity under *pixel
 class ViewportTools {
-  public:
+public:
     explicit ViewportTools(SceneEditing &editing) : editing_(editing) {}
 
-    // The camera of this frame: world -> clip of the whole render target (cameraViewProjectionInRect), where the camera is, and the target size.
-    void setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition, const glm::vec2 &targetSize);
+    // The camera of this frame: world -> clip of the whole render target
+    // (cameraViewProjectionInRect), where the camera is, and the target size.
+    void setView(const glm::mat4 &viewProjection, const glm::vec3 &cameraPosition,
+                 const glm::vec2 &targetSize);
     // Runs inside the Viewport panel's ImGui window, every frame.
     void draw();
-    // The pixel of a click that was not on a gizmo and not a drag; empty if there was none since the last call.
+    // The pixel of a click that was not on a gizmo and not a drag; empty if there was none since
+    // the last call.
     std::optional<glm::ivec2> takePickRequest();
-    // F over the viewport with an entity selected: where to look (its world position) and how far back to stand (from its scale); empty if there was none.
+    // F over the viewport with an entity selected: where to look (its world position) and how far
+    // back to stand (from its scale); empty if there was none.
     struct FocusRequest {
         glm::vec3 center;
         float distance;
@@ -43,31 +49,37 @@ class ViewportTools {
     // The result of a pick: selects the entity (entt::null clears the selection).
     void pickResolved(Entity entity);
 
-    // Task 6.7: the Play / Pause / Stop buttons. `state` returns 0 stopped, 1 playing, 2 paused. Without it the buttons are not drawn.
+    // Task 6.7: the Play / Pause / Stop buttons. `state` returns 0 stopped, 1 playing, 2 paused.
+    // Without it the buttons are not drawn.
     struct PlayControls {
         std::function<int()> state;
         std::function<void()> play, pause, stop;
     };
     void setPlayControls(PlayControls controls) { play_ = std::move(controls); }
 
-    // Task 13.1 / 13.2: the scene list in the toolbar and the "Play in Player" button. Without `sceneName` the scene list is not drawn.
+    // Task 13.1 / 13.2: the scene list in the toolbar and the "Play in Player" button. Without
+    // `sceneName` the scene list is not drawn.
     struct SceneControls {
-        std::function<std::string()> sceneName;               // "Untitled" or the project-relative file, with a * when changed
+        std::function<std::string()>
+            sceneName; // "Untitled" or the project-relative file, with a * when changed
         std::function<std::vector<std::string>()> listScenes; // every .scene file of the project
-        std::function<void(const std::string &)> openScene;   // asks about unsaved changes, then opens
+        std::function<void(const std::string &)>
+            openScene; // asks about unsaved changes, then opens
         std::function<bool()> playerRunning;
         std::function<void()> playInPlayer;
     };
     void setSceneControls(SceneControls controls) { scenes_ = std::move(controls); }
 
     Gizmo &gizmo() { return gizmo_; }
-    // True while a handle is dragged or the pointer is over one (the editor camera and the click-to-select leave the pointer alone).
+    // True while a handle is dragged or the pointer is over one (the editor camera and the
+    // click-to-select leave the pointer alone).
     bool busy() const { return gizmo_.dragging(); }
 
-    // editor.gizmo.drags, editor.pick.requests, editor.pick.hits, editor.selection (registry index + 1 of the selected entity, 0 = none)
+    // editor.gizmo.drags, editor.pick.requests, editor.pick.hits, editor.selection (registry index
+    // + 1 of the selected entity, 0 = none)
     void publishStats(FrameStats &stats) const;
 
-  private:
+private:
     bool currentTarget(GizmoTarget *out) const;
     void apply(const GizmoTarget &moved);
 

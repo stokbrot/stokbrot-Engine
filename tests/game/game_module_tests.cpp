@@ -11,12 +11,19 @@
 #include <string>
 #include <thread>
 
-// Task 8.2 (decision 061): the checks a game module goes through before the engine runs any of its code, and the real fps_game module.
+// Task 8.2 (decision 061): the checks a game module goes through before the engine runs any of its
+// code, and the real fps_game module.
 
 namespace {
 
 stok::GameModuleApi goodApi() {
-    return {sizeof(stok::GameModuleApi), stok::GAME_MODULE_API_VERSION, "test_module", STOK_ENGINE_VERSION, STOK_MODULE_BUILD_CONFIG, nullptr, nullptr,
+    return {sizeof(stok::GameModuleApi),
+            stok::GAME_MODULE_API_VERSION,
+            "test_module",
+            STOK_ENGINE_VERSION,
+            STOK_MODULE_BUILD_CONFIG,
+            nullptr,
+            nullptr,
             nullptr};
 }
 
@@ -34,7 +41,8 @@ TEST_CASE("GameModule: a table built for this engine is accepted") {
     CHECK(std::strcmp(stok::engineBuildConfig(), STOK_MODULE_BUILD_CONFIG) == 0);
 }
 
-TEST_CASE("GameModule: a table from another API version, size or build is refused with the reason") {
+TEST_CASE(
+    "GameModule: a table from another API version, size or build is refused with the reason") {
     stok::GameModuleApi api = goodApi();
     api.apiVersion = stok::GAME_MODULE_API_VERSION + 1;
     CHECK(refusal(api).find("API version") != std::string::npos);
@@ -44,7 +52,8 @@ TEST_CASE("GameModule: a table from another API version, size or build is refuse
     CHECK(refusal(api).find("malformed") != std::string::npos);
 
     api = goodApi();
-    api.structSize = sizeof(stok::GameModuleApi) - 8; // an older, smaller table of the same API version
+    api.structSize =
+        sizeof(stok::GameModuleApi) - 8; // an older, smaller table of the same API version
     CHECK(refusal(api).find("too small") != std::string::npos);
 
     api = goodApi();
@@ -98,16 +107,21 @@ TEST_CASE("GameModule: the fps_game module registers its component and its syste
 
     stok::TypeRegistry types;
     CHECK(module->registerTypes(types, &error));
-    CHECK(module->componentCount() == 10); // Health, Door, Button, Trigger, Mover, RayProbe, Weapon, Enemy, Waypoint, CoverPoint
+    CHECK(
+        module->componentCount() ==
+        10); // Health, Door, Button, Trigger, Mover, RayProbe, Weapon, Enemy, Waypoint, CoverPoint
     CHECK(types.find("fps_game.Health") != nullptr);
 
     stok::World world;
     CHECK(module->registerSystems(world, &error));
-    REQUIRE(module->systemCount() == 12); // level_handlers, movers, triggers, doors, buttons, ray_probes, hud, menu, weapon, enemy_ai, objective, clamp_health
+    REQUIRE(module->systemCount() ==
+            12); // level_handlers, movers, triggers, doors, buttons, ray_probes, hud, menu, weapon,
+                 // enemy_ai, objective, clamp_health
     CHECK(module->systems().back().first == stok::Stage::PostSimulation);
     CHECK(module->systems().back().second == "fps_game.clamp_health");
 
-    // registering the same module into the same world again is refused (duplicate system name), not silently doubled
+    // registering the same module into the same world again is refused (duplicate system name), not
+    // silently doubled
     stok::GameModule::open(STOK_TEST_FPS_GAME_MODULE, &error)->registerSystems(world, &error);
     CHECK_FALSE(error.empty());
 }
@@ -118,7 +132,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// A scratch folder holding "reload_probe.dll", the file a build would overwrite; the host's copies go into a sibling folder.
+// A scratch folder holding "reload_probe.dll", the file a build would overwrite; the host's copies
+// go into a sibling folder.
 struct ReloadFixture {
     fs::path root;
     fs::path file;
@@ -126,16 +141,20 @@ struct ReloadFixture {
     stok::World world;
 
     ReloadFixture() {
-        root = fs::temp_directory_path() / ("stok_reload_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        root = fs::temp_directory_path() /
+               ("stok_reload_test_" +
+                std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         fs::create_directories(root);
         file = root / "reload_probe.dll";
         put(STOK_TEST_RELOAD_V1);
     }
     ~ReloadFixture() {
         std::error_code ec;
-        fs::remove_all(root, ec); // the loaded copies are locked by the process; what cannot go stays in temp
+        fs::remove_all(
+            root, ec); // the loaded copies are locked by the process; what cannot go stays in temp
     }
-    // what a build does: overwrite the module file (the original is never loaded, so this works while the module runs)
+    // what a build does: overwrite the module file (the original is never loaded, so this works
+    // while the module runs)
     void put(const char *source) {
         std::error_code ec;
         fs::copy_file(source, file, fs::copy_options::overwrite_existing, ec);
@@ -153,13 +172,15 @@ struct ReloadFixture {
         REQUIRE(info != nullptr);
         info->add(world.registry(), entity);
         std::string error;
-        CHECK(info->findField("value")->set(info->get(world.registry(), entity), stok::FieldValue{v}, &error));
+        CHECK(info->findField("value")->set(info->get(world.registry(), entity),
+                                            stok::FieldValue{v}, &error));
     }
 };
 
 } // namespace
 
-TEST_CASE("GameModuleHost: loads from a copy, and the original can be overwritten while the module runs") {
+TEST_CASE("GameModuleHost: loads from a copy, and the original can be overwritten while the module "
+          "runs") {
     ReloadFixture f;
     stok::GameModuleHost host(f.file, f.root / "shadow");
     std::string error;
@@ -195,10 +216,12 @@ TEST_CASE("GameModuleHost: reload keeps entities and component values and swaps 
     REQUIRE(info != nullptr);
     CHECK(info->findField("legacy") == nullptr); // the field the new build dropped is gone
     REQUIRE(info->findField("bonus") != nullptr);
-    CHECK(std::get<float>(info->findField("bonus")->get(info->getConst(f.world.registry(), e))) == doctest::Approx(5.0f)); // new field: default
+    CHECK(std::get<float>(info->findField("bonus")->get(info->getConst(f.world.registry(), e))) ==
+          doctest::Approx(5.0f)); // new field: default
 
     f.world.runFixedTick(0.01);
-    CHECK(f.value(e) == 18); // variant 2 adds 10, and only one system runs (the old one is removed, not doubled)
+    CHECK(f.value(e) ==
+          18); // variant 2 adds 10, and only one system runs (the old one is removed, not doubled)
     CHECK(f.world.systemNames(stok::Stage::PostSimulation).size() == 1);
 
     stok::FrameStats stats;
@@ -225,7 +248,8 @@ TEST_CASE("GameModuleHost: a reload to a file that is no module keeps the old mo
 #endif
 
 #if defined(STOK_TEST_RELOAD_V1) && defined(STOK_TEST_RELOAD_V2)
-TEST_CASE("GameModuleHost: changed waits for the file to settle and does not retry a failed version") {
+TEST_CASE(
+    "GameModuleHost: changed waits for the file to settle and does not retry a failed version") {
     ReloadFixture f;
     stok::GameModuleHost host(f.file, f.root / "shadow");
     std::string error;
@@ -237,7 +261,7 @@ TEST_CASE("GameModuleHost: changed waits for the file to settle and does not ret
     wait();
     CHECK_FALSE(host.changed()); // seen for the first time: it may still be being written
     wait();
-    CHECK(host.changed());       // the same signature twice in a row
+    CHECK(host.changed()); // the same signature twice in a row
     CHECK(host.reload(f.types, f.world, &error));
     wait();
     CHECK_FALSE(host.changed()); // loaded: equal again

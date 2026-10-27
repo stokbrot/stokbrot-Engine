@@ -1,5 +1,4 @@
 #include "fps_game/level.hpp"
-
 #include "stok/game/gameplay.hpp"
 
 #include <algorithm>
@@ -11,9 +10,10 @@
 #include <string>
 #include <vector>
 
-// The menus (Task 9.6): main menu, pause menu, settings and the end screen. The engine surface used is the gameplay façade only (ui*, setting,
-// setSetting, saveSettings, setMenuOpen, beginRebind, quitGame, actions). The documents are project://ui/*.rml; a button carries
-// data-event="name", the settings rows carry "dec:<cvar>", "inc:<cvar>", "cycle:<cvar>" and "rebind:<Action>".
+// The menus (Task 9.6): main menu, pause menu, settings and the end screen. The engine surface used
+// is the gameplay façade only (ui*, setting, setSetting, saveSettings, setMenuOpen, beginRebind,
+// quitGame, actions). The documents are project://ui/*.rml; a button carries data-event="name", the
+// settings rows carry "dec:<cvar>", "inc:<cvar>", "cycle:<cvar>" and "rebind:<Action>".
 
 namespace fps_game {
 
@@ -47,17 +47,23 @@ const Slider SLIDERS[] = {
 };
 
 struct Choice {
-    const char *cvar; // "window.resolution" is no cvar: it sets window.width and window.height together
+    const char
+        *cvar; // "window.resolution" is no cvar: it sets window.width and window.height together
     std::vector<const char *> values;
     std::vector<const char *> labels;
 };
 const std::vector<Choice> &choices() {
     static const std::vector<Choice> list = {
         {"input.invert_y", {"false", "true"}, {"Off", "On"}},
-        {"window.display_mode", {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}},
-        {"window.resolution", {"1280x720", "1600x900", "1920x1080", "2560x1440"}, {"1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"}},
+        {"window.display_mode",
+         {"windowed", "borderless", "fullscreen"},
+         {"Windowed", "Borderless", "Fullscreen"}},
+        {"window.resolution",
+         {"1280x720", "1600x900", "1920x1080", "2560x1440"},
+         {"1280 x 720", "1600 x 900", "1920 x 1080", "2560 x 1440"}},
         {"gpu.present_mode", {"fifo", "mailbox", "immediate"}, {"On", "Triple buffer", "Off"}},
-        // Task 11.11: graphics. render.quality is a backend special: picking a level sets its whole column of cvars, "custom" (shown only) means single cvars deviate
+        // Task 11.11: graphics. render.quality is a backend special: picking a level sets its whole
+        // column of cvars, "custom" (shown only) means single cvars deviate
         {"render.quality", {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}},
         {"render.taa", {"false", "true"}, {"Off", "On"}},
         {"render.gtao", {"false", "true"}, {"Off", "On"}},
@@ -93,11 +99,13 @@ std::string numberText(double value, const char *format) {
 void refreshSettings(stok::World &world) {
     for (const Slider &slider : SLIDERS) {
         const double value = std::strtod(game::setting(world, slider.cvar).c_str(), nullptr);
-        game::uiSetText(world, "settings", elementOf(slider.cvar), numberText(value * slider.display, slider.format));
+        game::uiSetText(world, "settings", elementOf(slider.cvar),
+                        numberText(value * slider.display, slider.format));
     }
     for (const Choice &choice : choices()) {
         const std::string now = currentValue(world, choice.cvar);
-        std::string label = now; // a value that is not in the list is shown as it is ("custom" becomes "Custom")
+        std::string label =
+            now; // a value that is not in the list is shown as it is ("custom" becomes "Custom")
         if (!label.empty()) {
             label[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(label[0])));
         }
@@ -108,11 +116,16 @@ void refreshSettings(stok::World &world) {
         }
         game::uiSetText(world, "settings", elementOf(choice.cvar), label);
     }
-    // some graphics settings (shadow map size, anisotropy, particle pool) are read only when the renderer is created
-    game::uiSetText(world, "settings", "restart_note", game::setting(world, "render.quality.restart") == "true" ? "Restart needed for some changes" : "");
+    // some graphics settings (shadow map size, anisotropy, particle pool) are read only when the
+    // renderer is created
+    game::uiSetText(world, "settings", "restart_note",
+                    game::setting(world, "render.quality.restart") == "true"
+                        ? "Restart needed for some changes"
+                        : "");
     for (const char *action : ACTIONS) {
         const bool waiting = g_state.rebindTarget == action && game::rebinding(world);
-        game::uiSetText(world, "settings", std::string("b_") + action, waiting ? "press a key..." : game::bindingName(world, action));
+        game::uiSetText(world, "settings", std::string("b_") + action,
+                        waiting ? "press a key..." : game::bindingName(world, action));
     }
 }
 
@@ -123,15 +136,24 @@ void open(stok::World &world, Screen screen) {
     g_state.screen = screen;
     g_state.rebindTarget.clear();
     switch (screen) {
-    case Screen::Main: game::uiShow(world, "main_menu"); break;
-    case Screen::Pause: game::uiShow(world, "pause"); break;
+    case Screen::Main:
+        game::uiShow(world, "main_menu");
+        break;
+    case Screen::Pause:
+        game::uiShow(world, "pause");
+        break;
     case Screen::Settings:
         refreshSettings(world);
         game::uiShow(world, "settings");
         break;
-    case Screen::End: game::uiShow(world, "end"); break;
-    case Screen::Dead: game::uiShow(world, "dead"); break;
-    case Screen::None: break;
+    case Screen::End:
+        game::uiShow(world, "end");
+        break;
+    case Screen::Dead:
+        game::uiShow(world, "dead");
+        break;
+    case Screen::None:
+        break;
     }
     game::setMenuOpen(world, screen != Screen::None, true);
 }
@@ -142,7 +164,8 @@ void adjust(stok::World &world, const std::string &cvar, int direction) {
             continue;
         }
         double value = std::strtod(game::setting(world, cvar).c_str(), nullptr);
-        value = std::round((value + direction * slider.step) / slider.step) * slider.step; // no drift from repeated 0.1 steps
+        value = std::round((value + direction * slider.step) / slider.step) *
+                slider.step; // no drift from repeated 0.1 steps
         value = std::clamp(value, slider.low, slider.high);
         char text[32];
         std::snprintf(text, sizeof text, "%.4g", value);
@@ -186,7 +209,8 @@ void continueGame(stok::World &world) {
 void handle(stok::World &world, const std::string &event) {
     const size_t colon = event.find(':');
     const std::string verb = event.substr(0, colon);
-    const std::string argument = colon == std::string::npos ? std::string() : event.substr(colon + 1);
+    const std::string argument =
+        colon == std::string::npos ? std::string() : event.substr(colon + 1);
     if (verb == "start") {
         open(world, Screen::None);
         game::emit(world, "game.start");
@@ -230,62 +254,72 @@ void handle(stok::World &world, const std::string &event) {
 
 void registerMenuSystems(stok::SystemRegistrar &systems) {
     // Presentation runs every frame, also while a menu pauses the fixed ticks
-    systems.add(stok::Stage::Presentation, "menu", [](stok::World &world, const stok::StageContext &) {
-        static uint32_t seen = UINT32_MAX;
-        if (game::callbacksStale(world, seen)) { // first frame and after a module reload
-            g_state = State{};
-            for (const char *document : DOCUMENTS) {
-                game::uiHide(world, document);
-            }
-            game::setMenuOpen(world, false, false);
-            game::onEvent(world, "game.end", [&world](game::EntityId) { open(world, Screen::End); });
-            game::onEvent(world, "entity.died", [&world](game::EntityId subject) {
-                if (subject != game::NO_ENTITY && subject == game::find(world, "player")) {
-                    open(world, Screen::Dead);
+    systems.add(
+        stok::Stage::Presentation, "menu", [](stok::World &world, const stok::StageContext &) {
+            static uint32_t seen = UINT32_MAX;
+            if (game::callbacksStale(world, seen)) { // first frame and after a module reload
+                g_state = State{};
+                for (const char *document : DOCUMENTS) {
+                    game::uiHide(world, document);
                 }
-            });
-            if (const std::string slot = game::setting(world, "game.load_slot"); !slot.empty()) {
-                game::loadGame(world, slot); // a refused file is logged by the player; the game starts fresh
-            } else if (game::setting(world, "game.start_menu") == "true" || game::find(world, "main_menu_marker") != game::NO_ENTITY) {
-                open(world, Screen::Main);
-                game::uiSetText(world, "main_menu", "continue", game::hasSave(world, "checkpoint") ? "Continue" : "No save yet");
+                game::setMenuOpen(world, false, false);
+                game::onEvent(world, "game.end",
+                              [&world](game::EntityId) { open(world, Screen::End); });
+                game::onEvent(world, "entity.died", [&world](game::EntityId subject) {
+                    if (subject != game::NO_ENTITY && subject == game::find(world, "player")) {
+                        open(world, Screen::Dead);
+                    }
+                });
+                if (const std::string slot = game::setting(world, "game.load_slot");
+                    !slot.empty()) {
+                    game::loadGame(
+                        world,
+                        slot); // a refused file is logged by the player; the game starts fresh
+                } else if (game::setting(world, "game.start_menu") == "true" ||
+                           game::find(world, "main_menu_marker") != game::NO_ENTITY) {
+                    open(world, Screen::Main);
+                    game::uiSetText(world, "main_menu", "continue",
+                                    game::hasSave(world, "checkpoint") ? "Continue"
+                                                                       : "No save yet");
+                }
             }
-        }
-        for (const std::string &event : game::uiEvents(world)) {
-            handle(world, event);
-        }
-        const bool waiting = game::rebinding(world);
-        if (!waiting && !g_state.rebindTarget.empty()) { // the key was taken (or Escape cancelled)
-            g_state.rebindTarget.clear();
-            refreshSettings(world);
-        } else if (waiting && g_state.screen == Screen::Settings) {
-            refreshSettings(world);
-        }
-        if (waiting) {
-            return; // Escape cancelled the capture this frame, not the menu
-        }
-        switch (g_state.screen) {
-        case Screen::None:
-            if (game::actionPressed(world, "Pause")) {
-                open(world, Screen::Pause);
+            for (const std::string &event : game::uiEvents(world)) {
+                handle(world, event);
             }
-            break;
-        case Screen::Pause:
-            if (game::actionPressed(world, "MenuBack")) {
-                open(world, Screen::None);
+            const bool waiting = game::rebinding(world);
+            if (!waiting &&
+                !g_state.rebindTarget.empty()) { // the key was taken (or Escape cancelled)
+                g_state.rebindTarget.clear();
+                refreshSettings(world);
+            } else if (waiting && g_state.screen == Screen::Settings) {
+                refreshSettings(world);
             }
-            break;
-        case Screen::Settings:
-            if (game::actionPressed(world, "MenuBack")) {
-                game::saveSettings(world);
-                open(world, g_state.settingsFrom);
+            if (waiting) {
+                return; // Escape cancelled the capture this frame, not the menu
             }
-            break;
-        case Screen::Main:
-        case Screen::End:
-        case Screen::Dead: break;
-        }
-    });
+            switch (g_state.screen) {
+            case Screen::None:
+                if (game::actionPressed(world, "Pause")) {
+                    open(world, Screen::Pause);
+                }
+                break;
+            case Screen::Pause:
+                if (game::actionPressed(world, "MenuBack")) {
+                    open(world, Screen::None);
+                }
+                break;
+            case Screen::Settings:
+                if (game::actionPressed(world, "MenuBack")) {
+                    game::saveSettings(world);
+                    open(world, g_state.settingsFrom);
+                }
+                break;
+            case Screen::Main:
+            case Screen::End:
+            case Screen::Dead:
+                break;
+            }
+        });
 }
 
 } // namespace fps_game
