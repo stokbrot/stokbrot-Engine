@@ -60,8 +60,9 @@ with tempfile.TemporaryDirectory(prefix="stok_game_module_") as tmp:
     check("the player runs with the module", r.returncode == 0, r.stdout[-500:] + r.stderr[-500:])
     counters = stats.get("counters", stats)
     flat = json.dumps(stats)
-    check("stats: the module is loaded with 9 components and 11 systems", '"game.module.loaded": 1' in flat and '"game.module.systems": 11' in flat
-          and '"game.module.components": 9' in flat, flat[-600:])
+    module_counters = {k: v for k, v in counters.items() if k.startswith("game.module.")}
+    check("stats: the module is loaded with 10 components and 12 systems", counters.get("game.module.loaded") == 1
+          and counters.get("game.module.systems") == 12 and counters.get("game.module.components") == 10, str(module_counters))
     check("the module's system clamped the health (250 of 100 -> 100, 90 of 80 -> 80)", saved.exists() and health(saved) == {"Target": 100.0, "Hurt": 80.0},
           saved.read_text() if saved.exists() else "no saved scene")
 
