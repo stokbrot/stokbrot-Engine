@@ -216,6 +216,7 @@ int main(int argc, char **argv) {
         return runLightmapBake(options, argv[0]);
     }
 
+    const auto startupBegin = std::chrono::steady_clock::now(); // player.startup_ms: process start to first frame
     stok::FrameStats stats;
     stok::PerfRecorder perf; // Task 10.0: the newest frames' CPU, GPU per pass, draws and triangles
     int64_t perfDrawCalls = 0;
@@ -869,7 +870,9 @@ int main(int argc, char **argv) {
              .height = static_cast<int>(intCVar("window.height")),
              .resizable = true,
              .headless = options.headless,
-             .vulkan = presenting},
+             .vulkan = presenting,
+             // hidden until the first frame is out: no grey "Not Responding" window during init
+             .hidden = presenting && !options.headless},
             &error);
         if (!window) {
             STOK_LOG_ERROR(Player, "{}", error);
@@ -1886,6 +1889,15 @@ int main(int argc, char **argv) {
             perf.addFrame(std::move(sample));
         }
         ++renderedFrames;
+        if (renderedFrames == 1) { // the first frame is out: now the window may appear
+            const double startupMs =
+                std::chrono::duration<double, std::milli>(Clock::now() - startupBegin).count();
+            stats.setRunValue("player.startup_ms", startupMs);
+            STOK_LOG_INFO(Player, "startup took {:.0f} ms", startupMs);
+            if (presenting && !options.headless) {
+                window->show();
+            }
+        }
         if (benchmark && renderedFrames == benchmark->warmup) {
             perf.clear(); // the results cover the frames after the warmup
         }

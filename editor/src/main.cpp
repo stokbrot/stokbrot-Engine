@@ -534,8 +534,11 @@ int main(int argc, char **argv) {
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
         shell.setFileMenu([&] {
             sceneFiles.drawMenuItems();
-            if (ImGui::MenuItem("Play in Player", nullptr, false, !playerProcess.running())) {
+            if (ImGui::MenuItem("Play Standalone", nullptr, false, !playerProcess.running())) {
                 launchPlayer();
+            }
+            if (ImGui::MenuItem("Stop Standalone", nullptr, false, playerProcess.running())) {
+                playerProcess.terminate();
             }
             if (ImGui::MenuItem("Export Game...", nullptr, false, !exportProcess.running())) {
                 if (exportFolder.empty()) {
@@ -559,6 +562,7 @@ int main(int argc, char **argv) {
             }
         };
         sceneControls.playerRunning = [&] { return playerProcess.running(); };
+        sceneControls.stopPlayer = [&] { playerProcess.terminate(); };
         sceneControls.playInPlayer = launchPlayer;
         scene->tools().setSceneControls(std::move(sceneControls));
         shell.setPanelContent("Viewport", [&] {

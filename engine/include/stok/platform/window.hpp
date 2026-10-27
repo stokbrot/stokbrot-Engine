@@ -94,6 +94,7 @@ public:
     // next close request sets it again.
     void cancelClose() { state_.closeRequested = false; }
     void setTitle(const std::string &title);
+    void show(); // shows a window created hidden (the player does it after the first frame)
     // The size of the window (in windowed mode) or the resolution asked of an exclusive mode; false
     // if the driver refuses (the dummy driver of a headless window accepts and reports the new
     // size). The next pollEvents() reports the change in state().resized.

@@ -144,12 +144,19 @@ void ViewportTools::draw() {
         if (scenes_.playInPlayer) {
             const bool running = scenes_.playerRunning && scenes_.playerRunning();
             ImGui::BeginDisabled(state != 0 || running);
-            if (ImGui::SmallButton(running ? "Player running" : "Play in Player")) {
+            if (ImGui::SmallButton(running ? "Standalone running" : "Play Standalone")) {
                 scenes_.playInPlayer();
             }
             ImGui::EndDisabled();
             toolbarHovered |= ImGui::IsItemHovered();
             ImGui::SameLine();
+            if (running && scenes_.stopPlayer) {
+                if (ImGui::SmallButton("Stop Standalone")) {
+                    scenes_.stopPlayer();
+                }
+                toolbarHovered |= ImGui::IsItemHovered();
+                ImGui::SameLine();
+            }
         }
         if (state != 0) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), state == 1 ? "PLAYING" : "PAUSED");

@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("stats: frames == 10", stats.get("frames") == 10, stats.get("frames"))
     check("stats: frameTimeMs has min/avg/max/p95",
           set(stats.get("frameTimeMs", {})) == {"min", "avg", "max", "p95"})
+    check("stats: run.player.startup_ms is a number",
+          isinstance(stats.get("run", {}).get("player.startup_ms"), (int, float)), stats.get("run"))
     check("stats: run.headless true, exitCode 0, framesRequested 10",
           stats.get("run", {}).get("headless") is True and stats["run"].get("exitCode") == 0
           and stats["run"].get("framesRequested") == 10, stats.get("run"))

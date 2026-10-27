@@ -67,6 +67,7 @@ public:
             openScene; // asks about unsaved changes, then opens
         std::function<bool()> playerRunning;
         std::function<void()> playInPlayer;
+        std::function<void()> stopPlayer; // terminates the standalone player
     };
     void setSceneControls(SceneControls controls) { scenes_ = std::move(controls); }
 

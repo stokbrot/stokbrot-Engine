@@ -124,6 +124,8 @@ bool Window::relativeMouseMode() const { return SDL_GetWindowRelativeMouseMode(w
 
 void Window::setTitle(const std::string &title) { SDL_SetWindowTitle(window_, title.c_str()); }
 
+void Window::show() { SDL_ShowWindow(window_); }
+
 const char *displayModeName(DisplayMode mode) {
     switch (mode) {
     case DisplayMode::Windowed: return "windowed";
