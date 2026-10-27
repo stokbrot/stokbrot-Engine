@@ -51,8 +51,8 @@ layout is saved between runs.
 8. **Play.** Press Play: the simulation runs in the editor world. Stop restores the scene exactly as it was; edits
    made during Play are not recorded and are lost.
 
-Next: **[TUTORIAL_DOOR.md](TUTORIAL_DOOR.md)** starts a new project from the SDK, adds a Door and a Button in C++ (code
-to copy) and builds a small room with a door that opens when the player presses a button and shows a popup. Components
+Next: **[TUTORIAL_DOOR_FULL.md](TUTORIAL_DOOR_FULL.md)** starts a new project from the SDK and teaches the editor step by step (player,
+scenes, a Door and a Button in C++ in three stages, export) and builds a small room with a door that opens when the player presses a button and shows a popup. Components
 defined by a game module are found in **Add Component**; after rebuilding the game restart the editor (it loads the
 module dll once).
 
