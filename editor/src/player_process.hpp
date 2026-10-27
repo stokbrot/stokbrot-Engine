@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace stok::editor {
@@ -18,7 +19,9 @@ namespace stok::editor {
 //   &error); } process.poll();   // every frame
 class PlayerProcess {
 public:
-    PlayerProcess() = default;
+    // `label` names the process in the log, `statPrefix` the stats (Task 12.2 reuses the class for `stok_cooker export`).
+    explicit PlayerProcess(std::string label = "the player", std::string statPrefix = "editor.player_process")
+        : label_(std::move(label)), statPrefix_(std::move(statPrefix)) {}
     ~PlayerProcess();
     PlayerProcess(const PlayerProcess &) = delete;
     PlayerProcess &operator=(const PlayerProcess &) = delete;
@@ -31,6 +34,7 @@ public:
     // code).
     void poll();
     void terminate();
+    int64_t lastExitCode() const { return lastExit_; }
 
     // editor.player_process.starts, .running, .lines, .last_exit_code
     void publishStats(FrameStats &stats) const;
@@ -38,6 +42,8 @@ public:
 private:
     struct Impl;
     Impl *impl_ = nullptr;
+    std::string label_;
+    std::string statPrefix_;
     int64_t starts_ = 0;
     int64_t lines_ = 0;
     int64_t lastExit_ = 0;

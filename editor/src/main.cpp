@@ -227,6 +227,15 @@ int main(int argc, char **argv) {
     SceneFiles sceneFiles; // Task 13.2 / 13.3: which scene is open, New / Open / Save As and the
                            // unsaved-changes question
     PlayerProcess playerProcess; // Task 13.1: "Play in Player"
+    // Task 12.2: File > Export runs `stok_cooker export --zip` as a child process
+    PlayerProcess exportProcess("the export", "editor.export_process");
+    std::function<bool(const std::string &)> startExport; // set below, once the project is known
+    bool wantExportPopup = false;
+    bool exportWasRunning = false;
+    std::string exportFolder;
+    std::string exportError;
+    int64_t exportStarts = 0;
+    int64_t exportFailures = 0;
     bool quitConfirmed = false; // the close request was answered (nothing unsaved, Save or Discard)
     bool testCloseRequested = false;
     bool playCaptured =
@@ -243,6 +252,11 @@ int main(int argc, char **argv) {
     int64_t openFailures = 0;
 
     const auto finish = [&](int exitCode) {
+        while (options.headless && exportProcess.running()) { // tests: end with the export's result
+            exportProcess.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        exportProcess.poll();
         stats.setRunValue("exitCode", static_cast<int64_t>(exitCode));
         stats.setCounter("editor.projects.opened", projectsOpened);
         stats.setCounter("editor.projects.created", projectsCreated);
@@ -259,6 +273,9 @@ int main(int argc, char **argv) {
         projectSettings.publishStats(stats);
         sceneFiles.publishStats(stats);
         playerProcess.publishStats(stats);
+        exportProcess.publishStats(stats);
+        stats.setCounter("editor.export.starts", exportStarts);
+        stats.setCounter("editor.export.failures", exportFailures);
         if (gameModule) {
             gameModule->publishStats(stats);
         }
@@ -333,6 +350,34 @@ int main(int argc, char **argv) {
         projectSettings.draw(project ? &*project : nullptr);
         if (project) {
             sceneFiles.draw();
+        }
+        if (wantExportPopup) {
+            ImGui::OpenPopup("Export Game");
+            wantExportPopup = false;
+        }
+        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal("Export Game", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Target folder (must not exist or be empty). A .zip is written next to it:");
+            ImGui::SetNextItemWidth(520.0f);
+            char buffer[512];
+            std::snprintf(buffer, sizeof(buffer), "%s", exportFolder.c_str());
+            if (ImGui::InputText("##exportFolder", buffer, sizeof(buffer))) {
+                exportFolder = buffer;
+            }
+            ImGui::Spacing();
+            if (ImGui::Button("Export", ImVec2(100, 0))) {
+                if (startExport && startExport(exportFolder)) {
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                ImGui::CloseCurrentPopup();
+            }
+            if (!exportError.empty()) {
+                ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", exportError.c_str());
+            }
+            ImGui::EndPopup();
         }
     });
 
@@ -409,6 +454,43 @@ int main(int argc, char **argv) {
         notice("Started the player on " + sceneFiles.current(), false);
     };
 
+    startExport = [&](const std::string &folder) {
+        exportError.clear();
+        if (!project) {
+            return false;
+        }
+        const auto fail = [&](std::string text) {
+            exportError = std::move(text);
+            ++exportFailures;
+            STOK_LOG_ERROR(Editor, "export: {}", exportError);
+            return false;
+        };
+        if (exportProcess.running()) {
+            return fail("An export is running already.");
+        }
+        if (folder.empty()) {
+            return fail("Give a target folder.");
+        }
+        const fs::path cooker = executableDirectory(argv[0]) / "stok_cooker.exe";
+        if (!fs::exists(cooker)) {
+            return fail("stok_cooker.exe is not next to the editor.");
+        }
+        std::string error;
+        if (!exportProcess.start(cooker,
+                                 {"export", "--project", project->rootDirectory().string(), "--out", folder, "--bin",
+                                  executableDirectory(argv[0]).string(), "--zip"},
+                                 &error)) {
+            return fail(error);
+        }
+        ++exportStarts;
+        exportWasRunning = true;
+        saveNotice = "Exporting to " + folder + " ...";
+        saveNoticeIsError = false;
+        saveNoticeTime = std::chrono::steady_clock::now();
+        STOK_LOG_INFO(Editor, "export started into {}", folder);
+        return true;
+    };
+
     // The viewport's scene: the project's start scene in a world of its own, seen from the scene's
     // camera until the editor camera moves.
     const auto startScene = [&] {
@@ -454,6 +536,13 @@ int main(int argc, char **argv) {
             sceneFiles.drawMenuItems();
             if (ImGui::MenuItem("Play in Player", nullptr, false, !playerProcess.running())) {
                 launchPlayer();
+            }
+            if (ImGui::MenuItem("Export Game...", nullptr, false, !exportProcess.running())) {
+                if (exportFolder.empty()) {
+                    exportFolder = (project->rootDirectory().parent_path() / (project->rootDirectory().filename().string() + "_export")).string();
+                }
+                exportError.clear();
+                wantExportPopup = true;
             }
             ImGui::Separator();
         });
@@ -1068,11 +1157,25 @@ int main(int argc, char **argv) {
                 scene->stop();
             } else if (what == "play_in_player") {
                 launchPlayer();
+            } else if (what == "export") {
+                startExport(test.arg);
             } else {
                 STOK_LOG_ERROR(Editor, "--test-do: unknown action '{}'", what);
             }
         }
         playerProcess.poll();
+        exportProcess.poll();
+        if (exportWasRunning && !exportProcess.running()) {
+            exportWasRunning = false;
+            const bool ok = exportProcess.lastExitCode() == 0;
+            if (!ok) {
+                ++exportFailures;
+            }
+            saveNotice = ok ? "Export finished: see the Console for the folder and the .zip"
+                            : "Export failed (exit code " + std::to_string(exportProcess.lastExitCode()) + "): see the Console";
+            saveNoticeIsError = !ok;
+            saveNoticeTime = std::chrono::steady_clock::now();
+        }
         for (auto &queued : std::exchange(queuedActions, {})) {
             performNow(queued.first, queued.second);
         }

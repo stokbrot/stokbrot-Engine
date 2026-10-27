@@ -337,11 +337,32 @@ int main(int argc, char **argv) {
             stok::registerBuiltinComponents(*typeRegistry);
         }
         std::string error;
+        if (isVirtualPath(path)) { // Task 12.1b: through the Vfs, so the scene can live inside a .stokpak
+            const std::string virtualPath = path.generic_string();
+            const std::optional<std::string> text = vfs.readText(virtualPath, &error);
+            if (!text || !stok::loadSceneFromString(world, *typeRegistry, *text, virtualPath, {}, nullptr, &error)) {
+                STOK_LOG_ERROR(Player, "cannot load the scene: {}", error);
+                return false;
+            }
+            return true;
+        }
         if (!stok::loadSceneFromFile(world, *typeRegistry, path, {}, nullptr, &error)) {
             STOK_LOG_ERROR(Player, "cannot load the scene: {}", error);
             return false;
         }
         return true;
+    };
+
+    // a scene argument: a virtual path stays virtual (it may be inside a .stokpak), a real path stays real
+    auto sceneSource = [&](const fs::path &argument, std::string *error) -> std::optional<fs::path> {
+        if (isVirtualPath(argument)) {
+            if (!vfs.exists(argument.generic_string())) {
+                *error = "'" + argument.generic_string() + "' does not exist";
+                return std::nullopt;
+            }
+            return argument;
+        }
+        return argument;
     };
 
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
@@ -577,6 +598,25 @@ int main(int argc, char **argv) {
         }
     }
     std::optional<stok::Project> project;
+    // Task 12.2: the user folder and the cache folder. A project folder that cannot be written to (an exported game in a read-only
+    // install) keeps its cache (cooked data written at run time, the module's private copy) under the user folder instead.
+    auto userDirectory = [&]() -> fs::path {
+        return options.userDir ? *options.userDir : defaultUserDirectory(project ? project->name() : "player");
+    };
+    auto cacheDirectory = [&]() -> fs::path {
+        if (!project) {
+            return userDirectory() / "cache";
+        }
+        const fs::path folder = project->rootDirectory() / ".cache";
+        std::error_code ec;
+        fs::create_directories(folder, ec);
+        const fs::path probe = folder / ".write_test";
+        std::ofstream file(probe, std::ios::binary | std::ios::trunc);
+        const bool writable = !ec && file.good();
+        file.close();
+        fs::remove(probe, ec);
+        return writable ? folder : userDirectory() / "cache";
+    };
     if (projectPath) {
         stok::ProjectLoadResult loaded = stok::Project::load(*projectPath);
         if (!loaded.project) {
@@ -609,7 +649,7 @@ int main(int argc, char **argv) {
             triggerForward = stok::forwardPhysicsTriggers(world, *gameplay);
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);
-            gameHost.emplace(moduleFile, project->rootDirectory() / ".cache" / "modules");
+            gameHost.emplace(moduleFile, cacheDirectory() / "modules");
             if (gameHost->load(*typeRegistry, world, &moduleError)) {
                 std::printf("stok_player: game module %s: %zu component type(s), %zu system(s)\n",
                             gameHost->module()->name().c_str(),
@@ -622,22 +662,45 @@ int main(int argc, char **argv) {
     // Mount the four schemes. A failed mount is a warning; whatever needs it fails later with a
     // clear message.
     {
-        const fs::path userDir = options.userDir
-                                     ? *options.userDir
-                                     : defaultUserDirectory(project ? project->name() : "player");
-        const fs::path cacheDir = project ? project->rootDirectory() / ".cache" : userDir / "cache";
+        const fs::path userDir = userDirectory();
+        const fs::path cacheDir = cacheDirectory();
         std::string error;
         auto mount = [&](std::string_view scheme, const fs::path &folder, bool writable) {
             if (!vfs.mountFolder(scheme, folder, 0, writable, &error)) {
                 STOK_LOG_WARN(Player, "{}", error);
             }
         };
-        mount("engine", executableDirectory(argv[0]) / "engine_assets", false);
+        std::error_code engineEc;
+        if (fs::is_directory(executableDirectory(argv[0]) / "engine_assets", engineEc)) { // an exported game has them inside its .stokpak
+            mount("engine", executableDirectory(argv[0]) / "engine_assets", false);
+        }
         if (project) {
             mount("project", project->rootDirectory(), false);
         }
         mount("user", userDir, true);
         mount("cache", cacheDir, true);
+        // Task 12.1b: archives. engine.stokpak next to the exe, every *.stokpak in the project folder (sorted: later wins).
+        // A loose folder at the same priority still wins, so a file next to the game patches it.
+        auto mountArchives = [&](const fs::path &folder, bool onlyEngine) {
+            std::error_code ec;
+            std::vector<fs::path> paks;
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+                if (it->is_regular_file(ec) && it->path().extension() == ".stokpak" &&
+                    (!onlyEngine || it->path().filename() == "engine.stokpak")) {
+                    paks.push_back(it->path());
+                }
+            }
+            std::sort(paks.begin(), paks.end());
+            for (const fs::path &pak : paks) {
+                if (!vfs.mountArchive(pak, 0, &error)) {
+                    STOK_LOG_ERROR(Player, "{}", error);
+                }
+            }
+        };
+        mountArchives(executableDirectory(argv[0]), true);
+        if (project) {
+            mountArchives(project->rootDirectory(), false);
+        }
         stok::setCrashDirectory(userDir / "crashes");
         if (!options.crashTest.empty()) {
             STOK_LOG_WARN(Player, "--crash-test {}: crashing on purpose", options.crashTest);
@@ -1287,7 +1350,7 @@ int main(int argc, char **argv) {
         std::optional<fs::path> scenePath;
         std::string sceneError;
         if (options.scene) {
-            scenePath = realPath(*options.scene, false, &sceneError);
+            scenePath = sceneSource(*options.scene, &sceneError);
             if (!scenePath) {
                 STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
                 return finish(EXIT_RUNTIME_FAILURE);
@@ -1295,9 +1358,8 @@ int main(int argc, char **argv) {
         } else if (project &&
                    std::get<std::string>(cvars.info("render.debug_model")->value).empty() &&
                    !testScene && testMeshes.empty() && !debugTextureRef.valid()) {
-            const fs::path start = project->rootDirectory() / project->startScene();
-            std::error_code ignored;
-            if (fs::exists(start, ignored)) {
+            const fs::path start = "project://" + project->startScene(); // Task 12.1b: loose or inside a .stokpak
+            if (vfs.exists(start.generic_string())) {
                 scenePath = start;
             }
         }
@@ -1327,11 +1389,13 @@ int main(int argc, char **argv) {
             if (renderer && std::get<bool>(cvars.info("render.lightmaps")->value)) {
                 const fs::path sidecar = stok::SceneLightmaps::sidecarPath(*scenePath);
                 std::error_code sidecarError;
-                if (fs::exists(sidecar, sidecarError)) {
+                const bool sidecarVirtual = isVirtualPath(sidecar);
+                if (sidecarVirtual ? vfs.exists(sidecar.generic_string()) : fs::exists(sidecar, sidecarError)) {
                     assets->setLightmapUvs(true); // before the models are asked for
                     sceneLightmaps.emplace(*assets);
                     std::string lightmapError;
-                    if (!sceneLightmaps->load(sidecar, &lightmapError)) {
+                    if (!(sidecarVirtual ? sceneLightmaps->load(vfs, sidecar.generic_string(), &lightmapError)
+                                         : sceneLightmaps->load(sidecar, &lightmapError))) {
                         sceneLightmaps.reset();
                         assets->setLightmapUvs(false);
                     }
@@ -1365,6 +1429,8 @@ int main(int argc, char **argv) {
 #if STOK_DEVELOPMENT
             if (!project) {
                 STOK_LOG_WARN(Player, "asset.hot_reload needs --project: nothing to watch");
+            } else if (std::string watchError; !vfs.resolveToDisk("project://assets", false, &watchError)) {
+                STOK_LOG_WARN(Player, "asset.hot_reload: nothing to watch ({})", watchError); // the assets are inside a .stokpak
             } else {
                 ensureAssets();
                 fs::path cooker = std::get<std::string>(cvars.info("asset.cooker_path")->value);
@@ -1403,7 +1469,7 @@ int main(int argc, char **argv) {
 
     if (!renderer && options.scene) { // no GPU: the entities only (tests and tools)
         std::string sceneError;
-        const std::optional<fs::path> scenePath = realPath(*options.scene, false, &sceneError);
+        const std::optional<fs::path> scenePath = sceneSource(*options.scene, &sceneError);
         if (!scenePath || !loadSceneFile(*scenePath)) {
             STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
             return finish(EXIT_RUNTIME_FAILURE);

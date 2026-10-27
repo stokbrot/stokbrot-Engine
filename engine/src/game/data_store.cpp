@@ -130,8 +130,15 @@ size_t DataStore::scan() {
         std::error_code ec;
         const uint64_t size = disk ? static_cast<uint64_t>(fs::file_size(*disk, ec)) : 0;
         const int64_t time = disk && !ec ? static_cast<int64_t>(fs::last_write_time(*disk, ec).time_since_epoch().count()) : 0;
+        if (!disk && !entry.seen && vfs_.exists(entry.path)) { // Task 12.1b: inside a .stokpak, no disk file to watch: loaded once
+            entry.seen = true;
+            if (load(name, entry)) {
+                ++changed;
+            }
+            continue;
+        }
         if (!disk || ec) {
-            continue; // deleted: the data keeps running
+            continue; // deleted (or inside an archive and already loaded): the data keeps running
         }
         if (entry.seen && entry.size == size && entry.time == time) {
             continue;

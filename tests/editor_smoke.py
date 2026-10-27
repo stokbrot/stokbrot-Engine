@@ -74,8 +74,8 @@ def png_pixel(path, x, y):
     return pixel + (255,) if channels == 3 else pixel
 
 
-def run(*args, exe=None):
-    return subprocess.run([exe or EDITOR, *args], capture_output=True, text=True, timeout=120)
+def run(*args, exe=None, timeout=120):
+    return subprocess.run([exe or EDITOR, *args], capture_output=True, text=True, timeout=timeout)
 
 
 def compare(*args):
@@ -381,6 +381,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the named scene file and both primitive assets exist", (files_dir / "scenes" / "made.scene").exists() and (files_dir / "assets" / "primitives" / "cube.glb").exists()
           and (files_dir / "assets" / "primitives" / "plane.glb.meta").exists())
     check("the scene has plane, cube and the copy", c.get("scene.entities") == 3, str(c.get("scene.entities")))
+
+    # Task 12.2: File > Export Game runs `stok_cooker export --zip` as a child process; the headless run waits for it
+    export_dir = tmp / "editor_export"
+    export_run = run(*common, "--project", str(files_dir / "FilesProject.stokproj"), "--frames", "10", "--test-do", f"3:export:{export_dir}", timeout=600)
+    c = counters(stats)
+    check("the editor export run exits 0 with no log errors", export_run.returncode == EXIT_OK and c.get("log.errors") == 0, export_run.stdout[-600:] + export_run.stderr[-600:])
+    check("the export child process was started once and ended with exit code 0", c.get("editor.export.starts") == 1 and c.get("editor.export_process.starts") == 1
+          and c.get("editor.export_process.last_exit_code") == 0 and c.get("editor.export.failures") == 0, str({k: v for k, v in c.items() if "export" in k}))
+    check("the export folder holds the player and the pak, and the zip exists", (export_dir / "stok_player.exe").exists() and (export_dir / "game" / "FilesProject.stokpak").exists()
+          and Path(str(export_dir) + ".zip").exists(), sorted(p.name for p in export_dir.iterdir()) if export_dir.is_dir() else "no export folder")
 
     # Task 6.6: the Assets panel lists the project's assets with thumbnails of the textures. A project with two textures and a model, cooked by stok_cooker
     cooker = str(Path(EDITOR).parent / "stok_cooker.exe")

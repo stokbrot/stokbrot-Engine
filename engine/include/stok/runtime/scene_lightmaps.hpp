@@ -2,6 +2,7 @@
 
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/export.hpp"
+#include "stok/core/vfs.hpp"
 #include "stok/render/renderer.hpp"
 
 #include <filesystem>
@@ -24,6 +25,8 @@ class STOK_API SceneLightmaps {
 
     // Reads the sidecar and starts loading the atlases. False (and a log line) when the file is malformed; a missing file is the caller's check.
     bool load(const std::filesystem::path &sidecar, std::string *error);
+    // The same through the virtual file system (Task 12.1b), so the sidecar can live inside a .stokpak.
+    bool load(const Vfs &vfs, std::string_view sidecar, std::string *error);
 
     // Per frame, after AssetManager::update(): the atlas textures by index; an atlas that is not Ready (yet, or failed) is a null handle, so its
     // draws fall back to the environment light until it arrives. Valid until the next call.
@@ -32,6 +35,7 @@ class STOK_API SceneLightmaps {
     size_t atlasCount() const { return atlases_.size(); }
 
   private:
+    bool loadText(const std::string &text, const std::string &source, std::string *error);
     AssetManager &assets_;
     std::vector<TextureRef> atlases_;
     std::vector<TextureHandle> handles_;

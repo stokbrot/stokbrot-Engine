@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace stok {
 
@@ -11,6 +12,8 @@ struct ExportResult {
     std::string error;
     int files = 0;
     std::uintmax_t bytes = 0;
+    std::string zipFile;               // set when a .zip was requested and written
+    std::vector<std::string> warnings; // not fatal: no zip tool, no MSVC runtime DLLs found
 };
 
 struct PackResult {
@@ -25,12 +28,12 @@ struct PackResult {
 // if `engineAssets` is not empty, that folder as engine://. Source assets (assets/) and code/ stay out.
 PackResult packProject(const std::filesystem::path &projectRoot, const std::filesystem::path &engineAssets, const std::filesystem::path &outPak);
 
-// Task 9.11: copies a cooked project and the player next to it into `outDir` (decision 077):
-//   <out>/stok_player.exe, *.dll, <module>.dll, engine_assets/, shaders/   (taken from `binDir`)
-//   <out>/game/<name>.stokproj + data, ui, config, scenes, sounds, anim + .cache/cooked   (no source assets, no code)
+// Task 9.11, reworked in 12.2 (decisions 077, 110, 113): copies a cooked project and the player next to it into `outDir`:
+//   <out>/stok_player.exe, *.dll, <module>.dll, the MSVC runtime DLLs (app-local)   (taken from `binDir`)
+//   <out>/game/<name>.stokproj + <name>.stokpak   (the pak holds engine_assets, the runtime folders and the cooked assets: nothing loose)
 //   <out>/stok_launch.txt  (one line, "game": the player reads it when started without --project)
-// `outDir` must not exist or be empty.
+// With `makeZip` also `<out>.zip` (tar.exe of Windows). `outDir` must not exist or be empty.
 ExportResult exportProject(const std::filesystem::path &projectRoot, const std::string &moduleName, const std::filesystem::path &binDir,
-                           const std::filesystem::path &outDir);
+                           const std::filesystem::path &outDir, bool makeZip = false);
 
 } // namespace stok

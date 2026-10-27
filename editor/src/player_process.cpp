@@ -154,7 +154,7 @@ void PlayerProcess::poll() {
         DWORD code = 0;
         GetExitCodeProcess(impl_->process, &code);
         lastExit_ = static_cast<int64_t>(code);
-        STOK_LOG_INFO(PlayerProc, "the player ended with exit code {}", lastExit_);
+        STOK_LOG_INFO(PlayerProc, "{} ended with exit code {}", label_, lastExit_);
         CloseHandle(impl_->process);
         CloseHandle(impl_->readPipe);
         impl_->process = nullptr;
@@ -194,9 +194,9 @@ void PlayerProcess::terminate() {}
 #endif
 
 void PlayerProcess::publishStats(FrameStats &stats) const {
-    stats.setCounter("editor.player_process.starts", starts_);
-    stats.setCounter("editor.player_process.lines", lines_);
-    stats.setCounter("editor.player_process.last_exit_code", lastExit_);
+    stats.setCounter(statPrefix_ + ".starts", starts_);
+    stats.setCounter(statPrefix_ + ".lines", lines_);
+    stats.setCounter(statPrefix_ + ".last_exit_code", lastExit_);
 }
 
 } // namespace stok::editor

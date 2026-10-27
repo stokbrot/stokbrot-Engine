@@ -36,11 +36,12 @@ void printUsage() {
                  "       stok_cooker cook --project <folder or .stokproj> [--only <guid>] [--force] [--fast] [--progress-file <file>]\n"
                  "  cook   --fast: editor quality, textures at most 512 px per side (much quicker; the file records it, a normal cook replaces it).\n"
                  "         --progress-file appends one JSON object per line: {\"event\":\"begin|asset|texture\", ...} while it works.\n"
-                 "       stok_cooker export --project <folder or .stokproj> --out <folder> [--bin <folder>]\n"
+                 "       stok_cooker export --project <folder or .stokproj> --out <folder> [--bin <folder>] [--zip]\n"
                  "       stok_cooker pack --project <folder or .stokproj> --out <file.stokpak> [--engine <engine_assets folder>]\n"
                  "  pack   cooks the project and packs everything a game reads (runtime folders, cooked assets, --engine folder) into one archive.\n"
-                 "  export cooks the project and copies the player (from --bin, default the cooker's own folder), DLLs, the game module,\n"
-                 "         engine_assets and the project's runtime files into <folder>; the exe there starts without arguments.\n");
+                 "  export cooks the project and copies the player (from --bin, default the cooker's own folder), DLLs (with the MSVC runtime), the game module and\n"
+                 "         <name>.stokproj + <name>.stokpak (engine assets, runtime files, cooked assets) into <folder>; the exe there starts without arguments.\n"
+                 "         --zip also writes <folder>.zip.\n");
 }
 
 int runScan(int argc, char **argv) {
@@ -252,11 +253,14 @@ int runExport(int argc, char **argv) {
     const char *projectArgument = nullptr;
     const char *outArgument = nullptr;
     std::optional<fs::path> bin;
+    bool zip = false;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
             projectArgument = argv[++i];
         } else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
             outArgument = argv[++i];
+        } else if (std::strcmp(argv[i], "--zip") == 0) {
+            zip = true;
         } else if (std::strcmp(argv[i], "--bin") == 0 && i + 1 < argc) {
             bin = fs::path(argv[++i]);
         } else {
@@ -286,10 +290,16 @@ int runExport(int argc, char **argv) {
         }
     }
     const fs::path binDir = bin ? *bin : fs::absolute(argv[0]).parent_path();
-    const stok::ExportResult result = stok::exportProject(loaded.project->rootDirectory(), moduleName, binDir, fs::absolute(outArgument));
+    const stok::ExportResult result = stok::exportProject(loaded.project->rootDirectory(), moduleName, binDir, fs::absolute(outArgument), zip);
     if (!result.ok) {
         std::fprintf(stderr, "stok_cooker: export failed: %s\n", result.error.c_str());
         return EXIT_SCAN_ERRORS;
+    }
+    for (const std::string &warning : result.warnings) {
+        std::fprintf(stderr, "stok_cooker: warning: %s\n", warning.c_str());
+    }
+    if (!result.zipFile.empty()) {
+        std::printf("zip: %s\n", result.zipFile.c_str());
     }
     std::printf("exported %d files (%.1f MB) to %s\n", result.files, static_cast<double>(result.bytes) / (1024.0 * 1024.0), outArgument);
     return EXIT_OK;

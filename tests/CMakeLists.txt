@@ -228,6 +228,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/level_scenario.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
     set_tests_properties(level_scenario PROPERTIES LABELS fast TIMEOUT 900)
+    # Task 12.1b: the same playthrough with only a .stokpak left (no scenes, ui, data, cooked assets or engine_assets on disk)
+    add_test(NAME pak_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/pak_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game)
+    set_tests_properties(pak_scenario PROPERTIES LABELS fast TIMEOUT 900)
     # Task 12.3: every --crash-test kind leaves a minidump + log tail in user://crashes; the dump symbolizes; a missing GPU exits 4
     add_test(NAME crash_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/crash_scenario.py $<TARGET_FILE:stok_player> ${CMAKE_SOURCE_DIR})

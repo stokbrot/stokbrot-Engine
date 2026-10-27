@@ -24,6 +24,33 @@ fs::path SceneLightmaps::sidecarPath(const fs::path &scenePath) {
 }
 
 bool SceneLightmaps::load(const fs::path &sidecar, std::string *error) {
+    std::ifstream file(sidecar, std::ios::binary);
+    if (!file) {
+        const std::string message = std::format("cannot open '{}'", sidecar.string());
+        if (error != nullptr) {
+            *error = message;
+        }
+        STOK_LOG_ERROR(LightmapRuntimeLog, "{}", message);
+        return false;
+    }
+    const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return loadText(text, sidecar.string(), error);
+}
+
+bool SceneLightmaps::load(const Vfs &vfs, std::string_view sidecar, std::string *error) {
+    std::string readError;
+    const std::optional<std::string> text = vfs.readText(sidecar, &readError);
+    if (!text) {
+        if (error != nullptr) {
+            *error = readError;
+        }
+        STOK_LOG_ERROR(LightmapRuntimeLog, "{}", readError);
+        return false;
+    }
+    return loadText(*text, std::string(sidecar), error);
+}
+
+bool SceneLightmaps::loadText(const std::string &text, const std::string &source, std::string *error) {
     STOK_PROFILE_ZONE("lightmaps load");
     auto fail = [&](const std::string &message) {
         if (error != nullptr) {
@@ -32,27 +59,23 @@ bool SceneLightmaps::load(const fs::path &sidecar, std::string *error) {
         STOK_LOG_ERROR(LightmapRuntimeLog, "{}", message);
         return false;
     };
-    std::ifstream file(sidecar, std::ios::binary);
-    if (!file) {
-        return fail(std::format("cannot open '{}'", sidecar.string()));
-    }
-    nlohmann::json json = nlohmann::json::parse(file, nullptr, false);
+    nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
     if (json.is_discarded() || !json.is_object() || json.value("format", "") != "stok.lightmaps" || !json.contains("atlases") ||
         !json["atlases"].is_array()) {
-        return fail(std::format("'{}' is not a lightmap list", sidecar.string()));
+        return fail(std::format("'{}' is not a lightmap list", source));
     }
     std::vector<TextureRef> atlases;
     for (const nlohmann::json &entry : json["atlases"]) {
         const size_t index = entry.value("index", atlases.size());
         const std::optional<Guid> guid = Guid::parse(entry.value("guid", ""));
         if (!guid || index != atlases.size()) {
-            return fail(std::format("'{}': atlas {} has no valid guid or index", sidecar.string(), atlases.size()));
+            return fail(std::format("'{}': atlas {} has no valid guid or index", source, atlases.size()));
         }
         atlases.push_back(assets_.loadTexture(*guid));
     }
     atlases_ = std::move(atlases);
     handles_.assign(atlases_.size(), TextureHandle{});
-    STOK_LOG_INFO(LightmapRuntimeLog, "{}: {} lightmap atlases", sidecar.filename().string(), atlases_.size());
+    STOK_LOG_INFO(LightmapRuntimeLog, "{}: {} lightmap atlases", fs::path(source).filename().string(), atlases_.size());
     return true;
 }
 
