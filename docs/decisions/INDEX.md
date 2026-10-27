@@ -121,3 +121,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [115](115-module-parts.md) | Module parts | accepted (Task U7) |
 | [116](116-code-menu-build.md) | Code menu and in-editor build | accepted (Task U7) |
 | [117](117-behaviour-components.md) | Behaviour components (stok/game.hpp) | accepted (Task G1) |
+| [118](118-build-on-save.md) | Build on save | accepted (Task G2) |

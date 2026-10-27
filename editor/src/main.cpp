@@ -37,6 +37,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -157,6 +158,9 @@ void registerEditorCameraCVars(stok::CVarRegistry &registry) {
                          "Viewport camera fly speed in metres per second (Task 6.2; LeftShift is "
                          "4x, the wheel scales it)",
                          stok::CVAR_NONE, range(0.01, 1000.0));
+    registry.add<bool>("editor.code.auto_build", true,
+                       "Build the game code when a file in code/src/ is saved and reload the module after a good build (decision 118)",
+                       stok::CVAR_NONE);
     registry.add<bool>("editor.auto_cook", true,
                        "Cook the project's assets in the background when a project opens and when "
                        "files in assets/ change (Editor round 1, decision 099)",
@@ -538,7 +542,13 @@ int main(int argc, char **argv) {
         const fs::path moduleFile =
             stok::findGameModuleFile(*project, {executableDirectory(argv[0])});
         moduleHost.reset(); // the scene is new: the module registers into it again (the old library stays loaded, see GameModule)
-        if (!moduleFile.empty()) {
+        const bool moduleBuilt = !moduleFile.empty() && fs::exists(moduleFile);
+        const bool hasCode = fs::exists(codeDirectoryOf(project->rootDirectory()) / "CMakeLists.txt");
+        if (!moduleBuilt && hasCode) {
+            // decision 118: a project with code but no built module builds it now (below, once the Code menu knows the project)
+            STOK_LOG_INFO(Editor, "game code not built yet, building now");
+        }
+        if (moduleBuilt || (!moduleFile.empty() && !hasCode)) {
             if (moduleHostSerial == 0) {
                 std::error_code cleanup;
                 fs::remove_all(userDir / "module_shadow", cleanup); // copies of earlier editor runs
@@ -556,6 +566,9 @@ int main(int argc, char **argv) {
             codeMenu.setProject(project->rootDirectory(), moduleName ? *moduleName : std::string(), executableDirectory(argv[0]));
         }
         shell.setCodeMenu([&] { codeMenu.drawMenu(); });
+        if (!moduleBuilt && hasCode && std::get<bool>(cvars.info("editor.code.auto_build")->value)) {
+            codeMenu.startAutoBuild(nullptr);
+        }
         const fs::path file = project->rootDirectory() / project->startScene();
         if (!scene->load(file, &error)) {
             STOK_LOG_WARN(Editor, "cannot show the start scene: {}", error);
@@ -1201,6 +1214,14 @@ int main(int argc, char **argv) {
                 scene->play();
             } else if (scene && what == "stop") {
                 scene->stop();
+            } else if (what == "cvar") { // tests: name=value
+                const size_t eq = test.arg.find('=');
+                std::string cvarError;
+                if (eq == std::string::npos || !cvars.setFromString(test.arg.substr(0, eq), test.arg.substr(eq + 1), stok::CVarLayer::Runtime, &cvarError)) {
+                    STOK_LOG_ERROR(Editor, "--test-do cvar: {}", cvarError.empty() ? "expected name=value" : cvarError);
+                }
+            } else if (what == "touch_code" && project) { // tests: save a file under code/ (a comment line is appended)
+                std::ofstream(codeDirectoryOf(project->rootDirectory()) / test.arg, std::ios::app) << "\n// touched by --test-do\n";
             } else if (what == "play_in_player") {
                 launchPlayer();
             } else if (what == "export") {
@@ -1211,6 +1232,8 @@ int main(int argc, char **argv) {
         }
         playerProcess.poll();
         exportProcess.poll();
+        codeMenu.setAutoBuild(std::get<bool>(cvars.info("editor.code.auto_build")->value));
+        codeMenu.pollSources(std::chrono::steady_clock::now());
         codeMenu.poll();
         if (codeMenu.takeBuildSucceeded()) {
             moduleReloadPending = true;

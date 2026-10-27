@@ -56,6 +56,9 @@ void CodeMenu::setProject(const fs::path &root, const std::string &moduleName, c
     projectRoot_ = root;
     moduleName_ = moduleName;
     editorDirectory_ = editorDirectory;
+    sources_ = takeSnapshot(); // what is there now is not a change
+    sourcesDirty_ = false;
+    lastScan_ = Clock::now();
 }
 
 void CodeMenu::openSource(const std::string &file, int line) {
@@ -161,6 +164,63 @@ bool CodeMenu::startBuild(std::string *error) {
         notify_("Building the game code ...", false);
     }
     return true;
+}
+
+CodeMenu::Snapshot CodeMenu::takeSnapshot() const {
+    Snapshot snapshot;
+    if (projectRoot_.empty()) {
+        return snapshot;
+    }
+    const fs::path code = codeDirectoryOf(projectRoot_);
+    std::error_code ec;
+    const auto add = [&](const fs::directory_entry &entry) {
+        std::error_code fileError;
+        const auto size = entry.file_size(fileError);
+        const auto time = entry.last_write_time(fileError);
+        if (!fileError) {
+            snapshot[entry.path().generic_string()] = {static_cast<int64_t>(size), time};
+        }
+    };
+    if (fs::is_regular_file(code / "CMakeLists.txt", ec)) {
+        add(fs::directory_entry(code / "CMakeLists.txt", ec));
+    }
+    for (fs::recursive_directory_iterator it(code / "src", fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code fileError;
+        const std::string extension = it->path().extension().string();
+        if (it->is_regular_file(fileError) && (extension == ".cpp" || extension == ".hpp" || extension == ".h")) {
+            add(*it);
+        }
+    }
+    return snapshot;
+}
+
+void CodeMenu::pollSources(Clock::time_point now) {
+    if (projectRoot_.empty()) {
+        return;
+    }
+    using namespace std::chrono_literals;
+    if (now - lastScan_ >= 500ms) {
+        STOK_PROFILE_ZONE("code watch sources");
+        lastScan_ = now;
+        Snapshot snapshot = takeSnapshot();
+        if (snapshot != sources_) {
+            sources_ = std::move(snapshot);
+            if (autoBuild_) {
+                sourcesDirty_ = true;
+                lastChange_ = now;
+            }
+        }
+    }
+    if (sourcesDirty_ && now - lastChange_ >= 700ms && !build_.running()) {
+        sourcesDirty_ = false;
+        startAutoBuild(nullptr);
+    }
+}
+
+bool CodeMenu::startAutoBuild(std::string *error) {
+    ++autoBuilds_;
+    return startBuild(error);
 }
 
 void CodeMenu::poll() {
@@ -274,6 +334,7 @@ void CodeMenu::drawWindows() {
 
 void CodeMenu::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.code.builds", builds_);
+    stats.setCounter("editor.code.auto_builds", autoBuilds_);
     stats.setCounter("editor.code.build_failures", buildFailures_);
     stats.setCounter("editor.code.components_created", componentsCreated_);
     build_.publishStats(stats);

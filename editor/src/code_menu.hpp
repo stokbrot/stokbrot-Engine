@@ -3,7 +3,9 @@
 #include "code_tools.hpp"
 #include "player_process.hpp"
 
+#include <chrono>
 #include <filesystem>
+#include <map>
 #include <functional>
 #include <string>
 #include <vector>
@@ -36,6 +38,15 @@ class CodeMenu {
     void handleShortcuts();
 
     bool startBuild(std::string *error);
+
+    // G2 (decision 118): build on save. pollSources() watches code/src/ and code/CMakeLists.txt about every 0.5 s; 0.7 s after the last change
+    // it starts a build (one queued rebuild if files change while a build runs). The editor passes the cvar editor.code.auto_build.
+    using Clock = std::chrono::steady_clock;
+    void setAutoBuild(bool enabled) { autoBuild_ = enabled; }
+    void pollSources(Clock::time_point now);
+    // A build the editor starts itself (a project opens without a built module): counted as an auto build.
+    bool startAutoBuild(std::string *error);
+    bool buildQueued() const { return sourcesDirty_; }
     bool building() { return build_.running(); }
     // Collects the build's output; at its end notifies and sets the flag takeBuildSucceeded() returns once.
     void poll();
@@ -45,7 +56,7 @@ class CodeMenu {
     static void openSource(const std::string &file, int line);
     void openCodeFolder();
 
-    // editor.code.builds, .build_failures, .components_created (+ editor.code_build.* of the process)
+    // editor.code.builds, .auto_builds, .build_failures, .components_created (+ editor.code_build.* of the process)
     void publishStats(FrameStats &stats) const;
 
     // Tests: what the window's Create button does, with these arguments.
@@ -67,6 +78,19 @@ class CodeMenu {
     };
     std::vector<FieldRow> rows_;
     std::string componentError_;
+    struct FileState {
+        int64_t size = 0;
+        std::filesystem::file_time_type time;
+        bool operator==(const FileState &other) const { return size == other.size && time == other.time; }
+    };
+    using Snapshot = std::map<std::string, FileState>;
+    Snapshot takeSnapshot() const;
+    bool autoBuild_ = true;
+    Snapshot sources_;
+    Clock::time_point lastScan_{};
+    Clock::time_point lastChange_{};
+    bool sourcesDirty_ = false;
+    int64_t autoBuilds_ = 0;
     int64_t builds_ = 0;
     int64_t buildFailures_ = 0;
     int64_t componentsCreated_ = 0;

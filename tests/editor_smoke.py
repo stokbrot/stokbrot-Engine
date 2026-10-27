@@ -440,6 +440,19 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
           and c.get("game.module.components") == 10 and c.get("game.module.systems") == 12 and c.get("game.module.refused") == 0, str(c))
 
+    # Decision 118: build on save. A project from the Game Code template has code but no built module: the editor starts the first build by itself
+    # (it fails here, this editor is not an installed SDK, but it was requested), and a saved file under code/src/ requests the next one after
+    # the debounce. With editor.code.auto_build off nothing is requested.
+    run("--new-project", "AutoBuild", "--dir", str(projects), "--template", "game_code")
+    auto_file = projects / "AutoBuild" / "AutoBuild.stokproj"
+    auto_run = run(*common, "--project", str(auto_file), "--frames", "3000", "--test-do", "10:touch_code:src/spin.cpp")
+    c = counters(stats)
+    check("opening a project without a built module requests the first build, a saved file requests another",
+          auto_run.returncode == EXIT_OK and c.get("editor.code.auto_builds") == 2 and c.get("editor.code.builds") == 0, str({k: v for k, v in c.items() if "code" in k}) + auto_run.stdout[-400:])
+    off_run = run(*common, "--project", str(auto_file), "--frames", "3000", "--test-do", "2:cvar:editor.code.auto_build=false", "--test-do", "10:touch_code:src/spin.cpp")
+    c = counters(stats)
+    check("editor.code.auto_build=false requests no build besides the first one", off_run.returncode == EXIT_OK and c.get("editor.code.auto_builds") == 1, str({k: v for k, v in c.items() if "code" in k}))
+
     # Editor round 1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
     # background, the cooked file appears in .cache, the status is reported and the asset manager hot-reloads the model.
     cook_dir = projects / "AutoCookProject"

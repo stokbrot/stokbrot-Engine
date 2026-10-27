@@ -109,6 +109,7 @@ TEST_CASE("writeBuildScript builds a cmd with configure and build steps") {
     const std::string text = readAll(script);
     CHECK(contains(text, "call \"C:\\VS\\vcvars64.bat\""));
     CHECK(contains(text, "-DCMAKE_PREFIX_PATH=C:/sdk"));
+    CHECK(contains(text, "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")); // VS Code completes from code/build/compile_commands.json
     CHECK(contains(text, "cmake --build build"));
 }
 

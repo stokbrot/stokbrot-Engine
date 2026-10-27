@@ -91,7 +91,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 * **Entity** menu and **+ Entity**: Empty, Cube, Plane (a grey default material; the files are written to
   `assets/primitives/` and cooked), Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
 * **Edit:** Undo, Redo.
-* **Code** (needs a project with a `code/` folder): **New Component...** (name and fields, writes `code/src/<name>.cpp`), **Build Code** (Ctrl+B: runs CMake and the compiler as a child process, output in the Console, double-click an error to open it at its line; the module is reloaded after a good build), **Open Code Folder**. Building needs the editor to run from an installed SDK (decisions 115, 116).
+* **Code** (needs a project with a `code/` folder): **New Component...** (name and fields, writes `code/src/<name>.cpp`), **Build Code** (Ctrl+B: runs CMake and the compiler as a child process, output in the Console, double-click an error to open it at its line; the module is reloaded after a good build), **Open Code Folder**. The code is also built when you save a file under `code/src/` (cvar `editor.code.auto_build`, decision 118), and once when a project opens without a built module. Building needs the editor to run from an installed SDK (decisions 115, 116).
 * **View:** show/hide panels, Reset Layout.
 * **Help:** About.
 

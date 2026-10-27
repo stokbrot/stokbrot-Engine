@@ -309,7 +309,7 @@ bool writeBuildScript(const fs::path &scriptPath, const fs::path &vcvars, const 
         "if errorlevel 1 exit /b 1",
         "cd /d \"" + code + "\"",
         "if not exist build\\CMakeCache.txt (",
-        "  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \"-DCMAKE_PREFIX_PATH=" + forwardSlashes(sdkRoot) + "\"",
+        "  cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \"-DCMAKE_PREFIX_PATH=" + forwardSlashes(sdkRoot) + "\"",
         "  if errorlevel 1 exit /b 1",
         ")",
         "cmake --build build",
