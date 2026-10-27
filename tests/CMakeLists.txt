@@ -118,6 +118,8 @@ add_executable(stok_tests
     editor/primitives_tests.cpp
     editor/scene_editing_tests.cpp
     editor/gizmo_tests.cpp
+    editor/file_ops_tests.cpp
+    ../editor/src/file_ops.cpp
     editor/asset_filter_tests.cpp
     editor/console_filter_tests.cpp
     ../editor/src/editor_camera.cpp

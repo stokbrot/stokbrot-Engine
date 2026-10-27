@@ -569,6 +569,8 @@ int main(int argc, char **argv) {
                 sceneFiles.request(SceneFiles::Action::OpenScene, file);
             }
         };
+        sceneControls.renameScene = [&](const std::string &file) { sceneFiles.openRename(file); };
+        sceneControls.deleteScene = [&](const std::string &file) { sceneFiles.openDelete(file); };
         sceneControls.playerRunning = [&] { return playerProcess.running(); };
         sceneControls.stopPlayer = [&] { playerProcess.terminate(); };
         sceneControls.playInPlayer = launchPlayer;
@@ -713,6 +715,10 @@ int main(int argc, char **argv) {
         SceneFiles::Hooks hooks;
         hooks.dirty = [&] { return scene && scene->dirty(); };
         hooks.projectRoot = [&] { return project ? project->rootDirectory() : fs::path(); };
+        hooks.startScene = [&] { return project ? project->startScene() : std::string(); };
+        hooks.setStartScene = [&](const std::string &relative, std::string *error) {
+            return project && project->setStartScene(relative, error) && project->save(error);
+        };
         hooks.save = [&](const std::string &relative, std::string *error) {
             if (!scene || !project) {
                 *error = "no scene";

@@ -1,5 +1,7 @@
 #include "scene_files.hpp"
 
+#include "file_ops.hpp"
+
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
@@ -204,6 +206,117 @@ void SceneFiles::drawMenuItems() {
     if (ImGui::MenuItem("Save Scene As...")) {
         openSaveAs();
     }
+    if (ImGui::MenuItem("Rename Scene...", nullptr, false, !current_.empty())) {
+        openRename({});
+    }
+    if (ImGui::MenuItem("Delete Scene...", nullptr, false, !current_.empty())) {
+        openDelete({});
+    }
+}
+
+void SceneFiles::openDelete(const std::string &relative) {
+    target_ = relative.empty() ? current_ : relative;
+    targetError_.clear();
+    wantDeletePopup_ = !target_.empty();
+}
+
+void SceneFiles::openRename(const std::string &relative) {
+    target_ = relative.empty() ? current_ : relative;
+    renameText_ = target_;
+    targetError_.clear();
+    wantRenamePopup_ = !target_.empty();
+}
+
+bool SceneFiles::deleteScene(const std::string &relative, std::string *error) {
+    STOK_PROFILE_ZONE("scene delete");
+    const auto fail = [&](std::string text) {
+        if (error) {
+            *error = std::move(text);
+        }
+        return false;
+    };
+    if (!hooks_.projectRoot) {
+        return fail("No project is open.");
+    }
+    const std::string start = hooks_.startScene ? hooks_.startScene() : std::string();
+    if (relative == start) {
+        return fail("This is the start scene of the project. Pick another start scene in Project Settings first.");
+    }
+    const fs::path file = hooks_.projectRoot() / relative;
+    std::error_code ec;
+    if (relative.empty() || !fs::is_regular_file(file, ec)) {
+        return fail("The scene file does not exist.");
+    }
+    std::string trashError;
+    const bool moved = hooks_.trash ? hooks_.trash(file, &trashError) : moveToRecycleBin(file, &trashError);
+    if (!moved) {
+        return fail(trashError);
+    }
+    ++deleted_;
+    STOK_LOG_INFO(Editor, "deleted scene {}", relative);
+    if (relative == current_) {
+        // the open scene is gone: continue in the start scene (no question, the file is deleted already)
+        current_.clear();
+        if (hooks_.perform && !start.empty()) {
+            hooks_.perform(Action::OpenScene, start);
+        }
+    }
+    if (hooks_.notify) {
+        hooks_.notify("Deleted " + relative + " (Recycle Bin)", false);
+    }
+    return true;
+}
+
+bool SceneFiles::renameScene(const std::string &relative, std::string newName, std::string *error) {
+    STOK_PROFILE_ZONE("scene rename");
+    if (!hooks_.projectRoot) {
+        if (error) {
+            *error = "No project is open.";
+        }
+        return false;
+    }
+    const std::string name = validateName(std::move(newName), error);
+    if (name.empty()) {
+        return false;
+    }
+    if (name == relative) {
+        if (error) {
+            *error = "That is the current name.";
+        }
+        return false;
+    }
+    const fs::path from = hooks_.projectRoot() / relative;
+    const fs::path to = hooks_.projectRoot() / name;
+    std::error_code ec;
+    if (!fs::is_regular_file(from, ec)) {
+        if (error) {
+            *error = "The scene file does not exist.";
+        }
+        return false;
+    }
+    fs::create_directories(to.parent_path(), ec);
+    fs::rename(from, to, ec);
+    if (ec) {
+        if (error) {
+            *error = "Cannot rename: " + ec.message();
+        }
+        return false;
+    }
+    if (hooks_.startScene && hooks_.setStartScene && hooks_.startScene() == relative) {
+        std::string startError;
+        if (!hooks_.setStartScene(name, &startError)) {
+            STOK_LOG_WARN(Editor, "start scene not updated: {}", startError);
+        }
+    }
+    if (relative == current_) {
+        current_ = name;
+    }
+    ++renamed_;
+    STOK_LOG_INFO(Editor, "renamed scene {} to {}", relative, name);
+    if (hooks_.notify) {
+        hooks_.notify("Renamed to " + name, false);
+    }
+    return true;
 }
 
 void SceneFiles::draw() {
@@ -219,7 +332,66 @@ void SceneFiles::draw() {
         ImGui::OpenPopup("Open Scene");
         wantPickerPopup_ = false;
     }
+    if (wantDeletePopup_) {
+        ImGui::OpenPopup("Delete Scene");
+        wantDeletePopup_ = false;
+    }
+    if (wantRenamePopup_) {
+        ImGui::OpenPopup("Rename Scene");
+        wantRenamePopup_ = false;
+    }
     const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Delete Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Delete the scene \"%s\"?", target_.c_str());
+        ImGui::TextDisabled("The file goes to the Recycle Bin.");
+        if (target_ == current_) {
+            ImGui::TextDisabled("It is open: the start scene opens instead (unsaved changes are lost).");
+        }
+        ImGui::Spacing();
+        if (ImGui::Button("Delete", ImVec2(100, 0))) {
+            if (deleteScene(target_, &targetError_)) {
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ImGui::CloseCurrentPopup();
+        }
+        if (!targetError_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", targetError_.c_str());
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Rename Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("New name for \"%s\":", target_.c_str());
+        ImGui::SetNextItemWidth(360.0f);
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+        }
+        char buffer[256];
+        std::snprintf(buffer, sizeof(buffer), "%s", renameText_.c_str());
+        const bool entered = ImGui::InputText("##rename", buffer, sizeof(buffer),
+                                              ImGuiInputTextFlags_EnterReturnsTrue);
+        renameText_ = buffer;
+        ImGui::Spacing();
+        const bool rename = ImGui::Button("Rename", ImVec2(100, 0)) || entered;
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ImGui::CloseCurrentPopup();
+        } else if (rename) {
+            if (renameScene(target_, renameText_, &targetError_)) {
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        if (!targetError_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", targetError_.c_str());
+        }
+        ImGui::EndPopup();
+    }
 
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -323,6 +495,8 @@ void SceneFiles::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.files.discards", discards_);
     stats.setCounter("editor.files.cancels", cancels_);
     stats.setCounter("editor.files.save_as", saveAsCount_);
+    stats.setCounter("editor.files.deleted", deleted_);
+    stats.setCounter("editor.files.renamed", renamed_);
 }
 
 } // namespace stok::editor

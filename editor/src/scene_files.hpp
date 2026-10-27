@@ -37,6 +37,12 @@ public:
         std::function<void()> cancelled;
         std::function<void(const std::string &text, bool isError)> notify;
         std::function<std::filesystem::path()> projectRoot;
+        // The project start scene (project-relative); a scene file cannot be deleted while it is the start scene.
+        std::function<std::string()> startScene;
+        // Makes `relative` the start scene and writes the .stokproj.
+        std::function<bool(const std::string &relative, std::string *error)> setStartScene;
+        // Where a deleted file goes; empty = the Recycle Bin (tests replace it).
+        std::function<bool(const std::filesystem::path &file, std::string *error)> trash;
     };
     void setHooks(Hooks hooks) { hooks_ = std::move(hooks); }
 
@@ -51,6 +57,14 @@ public:
     void saveCurrentOrAsk();
     void openSaveAs();
     void openPicker();
+    // File > Delete Scene... / Rename Scene... and the scene list right click: ask first, then do it. An empty `relative` is the
+    // open scene.
+    void openDelete(const std::string &relative);
+    void openRename(const std::string &relative);
+    // What the two windows do on a click. A deleted scene goes to the Recycle Bin; the open scene is replaced by the start scene
+    // (its unsaved changes are gone); the start scene itself is refused. Renaming keeps the start scene and the open file in sync.
+    bool deleteScene(const std::string &relative, std::string *error);
+    bool renameScene(const std::string &relative, std::string newName, std::string *error);
     // The items of the File menu that belong here (New Scene, Open Scene..., Save As...).
     void drawMenuItems();
     void draw();
@@ -81,6 +95,13 @@ private:
     bool wantUnsavedPopup_ = false;
     bool wantSaveAsPopup_ = false;
     bool wantPickerPopup_ = false;
+    bool wantDeletePopup_ = false;
+    bool wantRenamePopup_ = false;
+    std::string target_; // the scene the delete / rename window is about
+    std::string renameText_;
+    std::string targetError_;
+    int64_t deleted_ = 0;
+    int64_t renamed_ = 0;
     bool saveAsDone_ = false;
     bool saveAsForPending_ = false; // Save As was opened from the unsaved-changes window: after it
                                     // succeeds the pending action runs

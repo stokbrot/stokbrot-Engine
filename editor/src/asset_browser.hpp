@@ -6,6 +6,7 @@
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/guid.hpp"
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -58,6 +59,16 @@ class AssetBrowser {
 
   private:
     void addToScene(const AssetRecord &record);
+    // U5: the confirm windows of the tile menu (Delete... goes to the Recycle Bin, with its .meta and cooked file)
+    void drawFileDialogs();
+    bool deleteAsset(const AssetRecord &record, std::string *error);
+    bool renameAsset(const AssetRecord &record, const std::string &newName, std::string *error);
+    std::function<bool(const std::filesystem::path &, std::string *)> trash_; // tests; empty = Recycle Bin
+
+    bool wantDelete_ = false, wantRename_ = false;
+    AssetRecord target_;
+    std::string renameText_, targetError_;
+    int64_t deleted_ = 0, renamed_ = 0;
 
     Renderer &renderer_;
     Vfs &vfs_;

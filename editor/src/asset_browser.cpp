@@ -1,10 +1,14 @@
 #include "asset_browser.hpp"
 
 #include "asset_filter.hpp"
+#include "file_ops.hpp"
+
+#include "stok/asset/cooked_asset.hpp"
 
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/core/vfs.hpp"
 #include "stok/render/renderer.hpp"
 
 #include <imgui.h>
@@ -217,6 +221,18 @@ void AssetBrowser::draw() {
             if (record->type == AssetType::Model && ImGui::MenuItem("Add to Scene")) {
                 addToScene(*record);
             }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Rename...")) {
+                target_ = *record;
+                renameText_ = std::filesystem::path(assetFileName(record->path)).stem().string();
+                targetError_.clear();
+                wantRename_ = true;
+            }
+            if (ImGui::MenuItem("Delete...")) {
+                target_ = *record;
+                targetError_.clear();
+                wantDelete_ = true;
+            }
             ImGui::EndPopup();
         }
         ImGui::EndGroup();
@@ -227,6 +243,121 @@ void AssetBrowser::draw() {
     for (auto it = thumbnails_.begin(); it != thumbnails_.end();) {
         it = visible.contains(it->first) ? std::next(it) : thumbnails_.erase(it);
     }
+    drawFileDialogs();
+}
+
+bool AssetBrowser::deleteAsset(const AssetRecord &record, std::string *error) {
+    STOK_PROFILE_ZONE("asset delete");
+    const auto source = vfs_.resolveToDisk(record.path, false, nullptr);
+    if (!source || record.path.rfind(ASSET_ROOT, 0) != 0) {
+        if (error) {
+            *error = "Only files of this project can be deleted.";
+        }
+        return false;
+    }
+    const auto trash = [&](const std::filesystem::path &file, std::string *err) {
+        return trash_ ? trash_(file, err) : moveToRecycleBin(file, err);
+    };
+    if (!trash(*source, error)) {
+        return false;
+    }
+    std::filesystem::path meta = *source;
+    meta += ".meta";
+    std::error_code ec;
+    if (std::filesystem::exists(meta, ec)) {
+        std::string ignored;
+        trash(meta, &ignored);
+    }
+    // the cooked file is a cache: gone for good, it is rebuilt from the source
+    if (const auto cooked = vfs_.resolveToDisk(cookedPath(record.guid), false, nullptr)) {
+        std::filesystem::remove(*cooked, ec);
+    }
+    ++deleted_;
+    STOK_LOG_INFO(Editor, "deleted asset {}", record.path);
+    return true;
+}
+
+bool AssetBrowser::renameAsset(const AssetRecord &record, const std::string &newName, std::string *error) {
+    STOK_PROFILE_ZONE("asset rename");
+    const auto source = vfs_.resolveToDisk(record.path, false, nullptr);
+    if (!source) {
+        if (error) {
+            *error = "The file has no place on disk.";
+        }
+        return false;
+    }
+    std::filesystem::path renamed;
+    if (!renameAssetFiles(*source, newName, &renamed, error)) {
+        return false;
+    }
+    ++renamed_;
+    STOK_LOG_INFO(Editor, "renamed asset {} to {}", record.path, newName);
+    return true;
+}
+
+void AssetBrowser::drawFileDialogs() {
+    if (wantDelete_) {
+        ImGui::OpenPopup("Delete Asset");
+        wantDelete_ = false;
+    }
+    if (wantRename_) {
+        ImGui::OpenPopup("Rename Asset");
+        wantRename_ = false;
+    }
+    const ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Delete Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("Delete \"%s\"?", assetFileName(target_.path).c_str());
+        ImGui::TextDisabled("The file and its .meta go to the Recycle Bin. Scenes that use it show a missing asset.");
+        ImGui::Spacing();
+        bool close = false;
+        if (ImGui::Button("Delete", ImVec2(100, 0))) {
+            if (deleteAsset(target_, &targetError_)) {
+                close = true;
+                refresh();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            close = true;
+        }
+        if (!targetError_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", targetError_.c_str());
+        }
+        if (close) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Rename Asset", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("New name for \"%s\":", assetFileName(target_.path).c_str());
+        ImGui::SetNextItemWidth(320.0f);
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+        }
+        char buffer[256];
+        std::snprintf(buffer, sizeof(buffer), "%s", renameText_.c_str());
+        const bool entered = ImGui::InputText("##assetrename", buffer, sizeof(buffer), ImGuiInputTextFlags_EnterReturnsTrue);
+        renameText_ = buffer;
+        ImGui::Spacing();
+        const bool rename = ImGui::Button("Rename", ImVec2(100, 0)) || entered;
+        ImGui::SameLine();
+        bool close = false;
+        if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            close = true;
+        } else if (rename && renameAsset(target_, renameText_, &targetError_)) {
+            close = true;
+            refresh();
+        }
+        if (!targetError_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", targetError_.c_str());
+        }
+        if (close) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 void AssetBrowser::publishStats(FrameStats &stats) const {
@@ -236,6 +367,8 @@ void AssetBrowser::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.assets.thumbnails", thumbnailsShown_);
     stats.setCounter("editor.assets.refreshes", refreshes_);
     stats.setCounter("editor.assets.added_to_scene", addedToScene_);
+    stats.setCounter("editor.assets.deleted", deleted_);
+    stats.setCounter("editor.assets.renamed", renamed_);
 }
 
 } // namespace stok::editor

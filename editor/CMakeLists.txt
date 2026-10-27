@@ -2,6 +2,7 @@ add_executable(stok_editor
     src/auto_cooker.cpp
     src/command_line.cpp
     src/editor_camera.cpp
+    src/file_ops.cpp
     src/editor_scene.cpp
     src/game_overlay.cpp
     src/player_process.cpp

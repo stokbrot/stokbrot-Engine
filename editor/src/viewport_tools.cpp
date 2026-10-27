@@ -105,6 +105,15 @@ void ViewportTools::draw() {
                 if (ImGui::Selectable(file.c_str())) {
                     scenes_.openScene(file);
                 }
+                if (ImGui::BeginPopupContextItem("scene_menu")) {
+                    if (scenes_.renameScene && ImGui::MenuItem("Rename...")) {
+                        scenes_.renameScene(file);
+                    }
+                    if (scenes_.deleteScene && ImGui::MenuItem("Delete...")) {
+                        scenes_.deleteScene(file);
+                    }
+                    ImGui::EndPopup();
+                }
             }
             ImGui::EndCombo();
         }

@@ -70,6 +70,7 @@ public:
         std::function<bool()> playerRunning;
         std::function<void()> playInPlayer;
         std::function<void()> stopPlayer; // terminates the standalone player
+        std::function<void(const std::string &)> renameScene, deleteScene; // right click in the scene list: ask, then do
     };
     void setSceneControls(SceneControls controls) { scenes_ = std::move(controls); }
 
