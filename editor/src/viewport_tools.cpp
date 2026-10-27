@@ -158,6 +158,46 @@ void ViewportTools::draw() {
                 ImGui::SameLine();
             }
         }
+        if (haveSnapCVars_) {
+            const bool on = snapCVars_.enabled.get();
+            if (on) {
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            }
+            if (ImGui::SmallButton("Snap")) {
+                snapCVars_.enabled.set(!on);
+            }
+            if (on) {
+                ImGui::PopStyleColor();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Snap to a grid while dragging a handle (Ctrl while dragging flips it)");
+            }
+            toolbarHovered |= ImGui::IsItemHovered();
+            ImGui::SameLine();
+            if (ImGui::SmallButton("v##snapvalues")) {
+                ImGui::OpenPopup("##snappopup");
+            }
+            toolbarHovered |= ImGui::IsItemHovered() || ImGui::IsPopupOpen("##snappopup");
+            if (ImGui::BeginPopup("##snappopup")) {
+                float move = static_cast<float>(snapCVars_.move.get());
+                float rotate = static_cast<float>(snapCVars_.rotateDegrees.get());
+                float scale = static_cast<float>(snapCVars_.scale.get());
+                ImGui::SetNextItemWidth(90.0f);
+                if (ImGui::DragFloat("Move (m)", &move, 0.05f, 0.01f, 100.0f, "%.2f")) {
+                    snapCVars_.move.set(std::max(0.01, static_cast<double>(move)));
+                }
+                ImGui::SetNextItemWidth(90.0f);
+                if (ImGui::DragFloat("Rotate (deg)", &rotate, 0.5f, 0.1f, 180.0f, "%.1f")) {
+                    snapCVars_.rotateDegrees.set(std::max(0.1, static_cast<double>(rotate)));
+                }
+                ImGui::SetNextItemWidth(90.0f);
+                if (ImGui::DragFloat("Scale", &scale, 0.01f, 0.01f, 10.0f, "%.2f")) {
+                    snapCVars_.scale.set(std::max(0.01, static_cast<double>(scale)));
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+        }
         if (state != 0) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), state == 1 ? "PLAYING" : "PAUSED");
             ImGui::SameLine();
@@ -196,6 +236,12 @@ void ViewportTools::draw() {
 
     // the drag in progress
     if (gizmo_.dragging()) {
+        if (haveSnapCVars_) { // the magnet, flipped while Ctrl is held
+            gizmo_.snap.active = snapCVars_.enabled.get() != io.KeyCtrl;
+            gizmo_.snap.move = static_cast<float>(snapCVars_.move.get());
+            gizmo_.snap.rotate = glm::radians(static_cast<float>(snapCVars_.rotateDegrees.get()));
+            gizmo_.snap.scale = static_cast<float>(snapCVars_.scale.get());
+        }
         if (io.MouseDown[0] && haveTarget) {
             if (const std::optional<GizmoTarget> moved = gizmo_.drag(view_, mouse)) {
                 apply(*moved);

@@ -201,6 +201,10 @@ bool Gizmo::begin(const GizmoView &view, const GizmoTarget &target, glm::vec2 mo
     return true;
 }
 
+float snapValue(float value, float step) {
+    return step > 0.0f ? std::round(value / step) * step : value;
+}
+
 std::optional<GizmoTarget> Gizmo::drag(const GizmoView &view, glm::vec2 mouse) {
     if (axis_ < 0) {
         return std::nullopt;
@@ -209,16 +213,27 @@ std::optional<GizmoTarget> Gizmo::drag(const GizmoView &view, glm::vec2 mouse) {
     if (axis_ == UNIFORM_HANDLE) {
         const glm::vec2 travel = mouse - startMouse_;
         result.scale = start_.scale * std::max(1.0f + (travel.x - travel.y) * uniformSensitivity, 0.001f);
+        if (snap.active) {
+            for (int i = 0; i < 3; ++i) {
+                result.scale[i] = std::max(snapValue(result.scale[i], snap.scale), snap.scale);
+            }
+        }
         return result;
     }
     const Ray ray = rayFromPixel(view, mouse);
     switch (dragMode_) {
     case GizmoMode::Translate:
         result.position = start_.position + direction_ * (axisParameter(ray, start_.position, direction_) - startParameter_);
+        if (snap.active) { // the world coordinate on the dragged axis lands on the grid
+            result.position[axis_] = snapValue(result.position[axis_], snap.move);
+        }
         break;
     case GizmoMode::Scale: {
         const float ratio = axisParameter(ray, start_.position, direction_) / startParameter_;
         result.scale[axis_] = start_.scale[axis_] * std::max(ratio, 0.001f);
+        if (snap.active) {
+            result.scale[axis_] = std::max(snapValue(result.scale[axis_], snap.scale), snap.scale);
+        }
         break;
     }
     case GizmoMode::Rotate: {
@@ -226,7 +241,10 @@ std::optional<GizmoTarget> Gizmo::drag(const GizmoView &view, glm::vec2 mouse) {
         if (!hit) {
             return std::nullopt;
         }
-        const float delta = angleAround(direction_, *hit - start_.position) - startAngle_;
+        float delta = angleAround(direction_, *hit - start_.position) - startAngle_;
+        if (snap.active) {
+            delta = snapValue(delta, snap.rotate);
+        }
         result.rotation = glm::normalize(glm::angleAxis(delta, direction_) * start_.rotation);
         break;
     }

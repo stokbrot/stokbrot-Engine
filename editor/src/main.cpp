@@ -137,6 +137,8 @@ int runTemplateJob(const stok::editor::CommandLine &options, const char *argv0) 
     return EXIT_OK;
 }
 
+stok::editor::ViewportTools::SnapCVars g_snapCVars; // the editor.snap.* handles, set by registerEditorCameraCVars
+
 // Task 6.2: the editor camera's tunables (rule 9: tunables are cvars)
 void registerEditorCameraCVars(stok::CVarRegistry &registry) {
     if (registry.exists("editor.camera.fly_speed")) {
@@ -158,6 +160,11 @@ void registerEditorCameraCVars(stok::CVarRegistry &registry) {
                        "Cook the project's assets in the background when a project opens and when "
                        "files in assets/ change (Editor round 1, decision 099)",
                        stok::CVAR_NONE);
+    g_snapCVars.enabled = registry.add<bool>("editor.snap.enabled", false, "Snap gizmo drags to a grid (the magnet in the Viewport toolbar; Ctrl flips it while dragging)",
+                       stok::CVAR_NONE);
+    g_snapCVars.move = registry.add<double>("editor.snap.move", 0.5, "Move snap step in metres", stok::CVAR_NONE, range(0.01, 100.0));
+    g_snapCVars.rotateDegrees = registry.add<double>("editor.snap.rotate", 15.0, "Rotate snap step in degrees", stok::CVAR_NONE, range(0.1, 180.0));
+    g_snapCVars.scale = registry.add<double>("editor.snap.scale", 0.1, "Scale snap step (a scale factor)", stok::CVAR_NONE, range(0.01, 10.0));
     registry.add<double>("editor.camera.look_sensitivity", 0.003,
                          "Viewport camera mouse look in radians per raw mouse count (Task 6.2)",
                          stok::CVAR_NONE, range(0.00001, 0.1));
@@ -530,6 +537,7 @@ int main(int argc, char **argv) {
             sceneFiles.setCurrent(project->startScene());
         }
         playCaptured = false;
+        scene->tools().setSnapCVars(g_snapCVars);
         scene->panels().setPrimitiveHandler(addPrimitive);
         shell.setEditMenu([&] { scene->panels().drawEditMenu(); });
         shell.setFileMenu([&] {

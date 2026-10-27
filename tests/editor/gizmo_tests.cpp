@@ -161,3 +161,24 @@ TEST_CASE("Gizmo: rotate turns the entity by the angle the pointer travels aroun
     CHECK(std::abs(glm::dot(turned->rotation, expected)) == doctest::Approx(1.0f).epsilon(0.001));
     CHECK(turned->position == target.position);
 }
+
+TEST_CASE("Gizmo: snapValue rounds to the nearest step") {
+    CHECK(snapValue(0.74f, 0.5f) == doctest::Approx(0.5f));
+    CHECK(snapValue(0.76f, 0.5f) == doctest::Approx(1.0f));
+    CHECK(snapValue(-0.3f, 0.5f) == doctest::Approx(-0.5f));
+    CHECK(snapValue(0.123f, 0.0f) == doctest::Approx(0.123f)); // no step: unchanged
+}
+
+TEST_CASE("Gizmo: a translate drag with snapping lands on the grid") {
+    const GizmoView view = makeView();
+    const GizmoTarget target;
+    Gizmo gizmo;
+    gizmo.mode = GizmoMode::Translate;
+    const glm::vec3 tip = gizmo.handle(view, target, 0).back();
+    const glm::vec2 grab = *projectToPixel(view, tip);
+    REQUIRE(gizmo.begin(view, target, grab));
+    gizmo.snap = {true, 0.5f, 0.2617994f, 0.1f};
+    const std::optional<GizmoTarget> moved = gizmo.drag(view, grab + glm::vec2(13.0f, 0.0f));
+    REQUIRE(moved.has_value());
+    CHECK(std::fmod(std::abs(moved->position.x), 0.5f) == doctest::Approx(0.0f).epsilon(0.001));
+}

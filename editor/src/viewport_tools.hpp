@@ -3,6 +3,8 @@
 #include "gizmo.hpp"
 #include "scene_editing.hpp"
 
+#include "stok/core/cvar.hpp"
+
 #include <glm/glm.hpp>
 
 #include <functional>
@@ -71,6 +73,17 @@ public:
     };
     void setSceneControls(SceneControls controls) { scenes_ = std::move(controls); }
 
+    // The snapping tunables (editor.snap.*); the toolbar magnet and its popup read and write them. Without them the
+    // magnet is not drawn.
+    struct SnapCVars {
+        stok::CVar<bool> enabled;
+        stok::CVar<double> move, rotateDegrees, scale;
+    };
+    void setSnapCVars(SnapCVars cvars) {
+        snapCVars_ = std::move(cvars);
+        haveSnapCVars_ = true;
+    }
+
     Gizmo &gizmo() { return gizmo_; }
     // True while a handle is dragged or the pointer is over one (the editor camera and the
     // click-to-select leave the pointer alone).
@@ -87,6 +100,8 @@ private:
     SceneEditing &editing_;
     PlayControls play_;
     SceneControls scenes_;
+    SnapCVars snapCVars_;
+    bool haveSnapCVars_ = false;
     Gizmo gizmo_;
     GizmoView view_;
     bool viewSet_ = false;

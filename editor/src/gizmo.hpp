@@ -57,8 +57,21 @@ struct GizmoTarget {
 // proportions stay. A component that was 0 cannot give a ratio and is set to the edited value.
 glm::vec3 lockedUniformScale(const glm::vec3 &before, const glm::vec3 &edited);
 
+// Round `value` to the nearest multiple of `step`; a step of 0 or less leaves it alone.
+float snapValue(float value, float step);
+
+// Snapping while a handle is dragged (the toolbar magnet; Ctrl inverts it). Move and scale steps are in metres and
+// scale factor, the rotate step in radians.
+struct SnapSettings {
+    bool active = false;
+    float move = 0.5f;
+    float rotate = 0.2617994f; // 15 degrees
+    float scale = 0.1f;
+};
+
 class Gizmo {
   public:
+    SnapSettings snap;
     // Scale mode only: the box at the origin that scales all three axes together (hover and activeAxis return this instead of 0..2).
     static constexpr int UNIFORM_HANDLE = 3;
     float uniformSensitivity = 0.01f; // scale factor per pixel of pointer travel (right and up grow, left and down shrink)
