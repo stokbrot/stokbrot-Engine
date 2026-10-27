@@ -72,6 +72,8 @@ def module_of(root, path):
             parts = path.relative_to(base).parts
         except ValueError:
             continue
+        if parts == ("game.hpp",):
+            return "game", is_public  # the umbrella header of game code (decision 117) belongs to the game module
         return (parts[0] if len(parts) > 1 else None), is_public
     return None
 
@@ -132,7 +134,7 @@ def check_engine_file(root, path):
 
 # The game project's code (Task 8.6, decision 065): the gameplay facade, the module API, core and the reflection headers; nothing else of the engine.
 GAME_PROJECT_DIR = "projects/fps_game"
-GAME_PROJECT_ALLOWED = {"stok/game/gameplay.hpp", "stok/game/game_module.hpp", "stok/scene/reflection.hpp", "stok/scene/data_reflection.hpp",
+GAME_PROJECT_ALLOWED = {"stok/game.hpp", "stok/game/entity.hpp", "stok/game/behaviour.hpp", "stok/game/module_parts.hpp", "stok/game/gameplay.hpp", "stok/game/game_module.hpp", "stok/scene/reflection.hpp", "stok/scene/data_reflection.hpp",
                         "stok/scene/world.hpp", "stok/scene/components.hpp"}
 
 

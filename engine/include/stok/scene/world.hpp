@@ -30,7 +30,7 @@
 //   world.runFrame(frameSeconds, step.alpha);
 //
 // Systems of a stage run in the order they were added, one after another on the calling thread (a system may use the job
-// system inside). The world is not thread-safe: use it on the main thread. Logic lives in systems, never in components.
+// system inside). The world is not thread-safe: use it on the main thread. Logic lives in systems; a game component may carry hook member functions (decision 117), the systems that call them are generated.
 // The scene module depends on core only: components hold asset GUIDs, `runtime` turns them into GPU resources.
 
 namespace stok {

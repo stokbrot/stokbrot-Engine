@@ -12,6 +12,8 @@ function(stok_add_game_module name)
     endif()
     add_library(${name} MODULE ${ARG_SOURCES})
     target_link_libraries(${name} PRIVATE stok::engine ${ARG_LIBRARIES})
+    # STOK_COMPONENT (stok/game.hpp) names components "<module>.<Type>"
+    target_compile_definitions(${name} PRIVATE STOK_MODULE_NAME="${name}")
     if(MSVC)
         target_compile_options(${name} PRIVATE /W4 /WX /permissive- /Zc:__cplusplus /utf-8 /wd4251 /wd4275)
         # the loaded copy looks for its .pdb next to itself (hot reload copies both), see projects/fps_game/code/CMakeLists.txt

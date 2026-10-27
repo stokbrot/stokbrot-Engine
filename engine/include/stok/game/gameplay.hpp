@@ -118,6 +118,8 @@ class STOK_API Gameplay {
     void setSystemBackend(SystemBackend backend) { system_ = std::move(backend); }
     const SystemBackend &system() const { return system_; }
     void countSystemCall() { ++systemCalls_; }
+    void countBehaviourHooks(int hooks) { behaviourHooks_ += hooks; }
+    std::vector<uint32_t> &behaviourState(const void *key) { return behaviourState_[key]; }
     // The game's own saved state (Task 9.7): key/value text that goes into every save and comes back with a load.
     std::map<std::string, std::string> &progress() { return progress_; }
     // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
@@ -136,6 +138,9 @@ class STOK_API Gameplay {
     bool cancelTimer(TimerId id);
     HandlerId addHandler(std::string name, std::function<void(EntityId)> handler);
     bool removeHandler(HandlerId id);
+    // Catch-all handler (decision 117): called for every event with its name and subject, after the handlers of that name. Cleared by clearCallbacks.
+    using AnyHandler = std::function<void(std::string_view name, EntityId subject)>;
+    HandlerId addAnyHandler(AnyHandler handler);
     void emit(const std::string &name, EntityId subject);
 
     void playSound(std::string_view name, const glm::vec3 &position);
@@ -190,10 +195,14 @@ class STOK_API Gameplay {
     SystemBackend system_;
     int64_t uiCalls_ = 0;
     int64_t systemCalls_ = 0;
+    int64_t behaviourHooks_ = 0;
+    std::map<const void *, std::vector<uint32_t>> behaviourState_;
+    HandlerId nextAnyHandler_ = 1;
     std::map<std::string, std::string> progress_;
     const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
+    std::vector<std::pair<HandlerId, AnyHandler>> anyHandlers_;
     std::vector<std::string> soundLog_;
     std::deque<EntityId> decals_; // oldest first
     size_t decalLimit_ = 256;
@@ -303,6 +312,9 @@ STOK_API void kickLook(World &world, float yaw, float pitch);           // turns
 // Events (names are free text, "door.open"); handlers get the subject of the event
 STOK_API HandlerId onEvent(World &world, const std::string &name, std::function<void(EntityId)> handler);
 STOK_API void offEvent(World &world, HandlerId id);
+STOK_API HandlerId onAnyEvent(World &world, std::function<void(std::string_view name, EntityId subject)> handler); // every event, any name (decision 117)
+STOK_API std::vector<uint32_t> &behaviourState(World &world, const void *key); // per-world scratch of the behaviour systems (start flags); emptied with the callbacks on a reload
+STOK_API void countBehaviourHooks(World &world, int hooks); // stats game.behaviour_hooks: called by the systems STOK_COMPONENT adds (stok/game.hpp)
 STOK_API void emit(World &world, const std::string &name, EntityId subject = NO_ENTITY);
 
 // Timers (simulation seconds)

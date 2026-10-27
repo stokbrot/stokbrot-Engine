@@ -58,6 +58,7 @@ class STOK_API SystemRegistrar {
     // Like World::addSystem; the name is prefixed with the module's. False (and nothing added) for a duplicate name.
     bool add(Stage stage, std::string_view name, SystemFunction function);
 
+    World &world() const { return world_; }
     const std::string &moduleName() const { return moduleName_; }
     const std::vector<std::pair<Stage, std::string>> &added() const { return added_; } // stage and full name
     size_t refused() const { return refused_; }                                      // add() calls that were refused

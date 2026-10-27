@@ -135,7 +135,7 @@ add_executable(stok_tests
 target_include_directories(stok_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/editor/src)
 target_link_libraries(stok_tests PRIVATE stok::engine fps_game_components stok_importers doctest::doctest nlohmann_json::nlohmann_json SDL3::SDL3)
 stok_target_defaults(stok_tests)
-target_sources(stok_tests PRIVATE game/gameplay_tests.cpp)
+target_sources(stok_tests PRIVATE game/gameplay_tests.cpp game/behaviour_tests.cpp)
 if(STOK_SHARED_ENGINE)
     target_sources(stok_tests PRIVATE core/shared_engine_tests.cpp)
     target_link_libraries(stok_tests PRIVATE stok_probe_module)

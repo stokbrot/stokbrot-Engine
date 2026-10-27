@@ -169,6 +169,9 @@ class ComponentBuilder {
     template <class M>
     ComponentBuilder &field(std::string_view name, M T::*member);
 
+    // Selects an already registered field, so the attributes that follow apply to it (game::Describe, decision 117). An unknown name is an error.
+    ComponentBuilder &on(std::string_view fieldName);
+
     ComponentBuilder &displayName(std::string_view text) { return attribute("displayName", [&](FieldInfo &f) { f.displayName = text; }); }
     ComponentBuilder &tooltip(std::string_view text) { return attribute("tooltip", [&](FieldInfo &f) { f.tooltip = text; }); }
     ComponentBuilder &assetType(std::string_view type) { return attribute("assetType", [&](FieldInfo &f) { f.assetType = type; }); }
@@ -299,6 +302,22 @@ ComponentBuilder<T> &ComponentBuilder<T>::field(std::string_view name, M T::*mem
         current_ = static_cast<int>(info_->fields.size()) - 1;
         return *this;
     }
+}
+
+template <class T>
+ComponentBuilder<T> &ComponentBuilder<T>::on(std::string_view fieldName) {
+    if (!info_) {
+        return *this;
+    }
+    current_ = -1;
+    for (size_t i = 0; i < info_->fields.size(); ++i) {
+        if (info_->fields[i].name == fieldName) {
+            current_ = static_cast<int>(i);
+            return *this;
+        }
+    }
+    registry_->addError("component '" + info_->name + "': on(\"" + std::string(fieldName) + "\") names no registered field");
+    return *this;
 }
 
 template <class T>

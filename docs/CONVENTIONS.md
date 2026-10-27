@@ -105,6 +105,10 @@ still happen once. Treat the tick view as the only place a gameplay "button was 
 a press inside a tick. Bind to physical keys (`Key::W`), not characters. Test input handling by playing a script and reading the trace
 (`player --input-script ... --input-trace ...`), not by pushing keys by hand.
 
+## Game code
+
+Game modules include `stok/game.hpp` only (decision 117). A component is a plain struct; hooks `start/earlyUpdate/update/frame/event` are optional member functions taking `game::Entity self`, registered with `STOK_COMPONENT(Type, fields...)`. Engine components stay data only; cross-entity logic goes in systems (`systems.add`) or a manager component. Hooks must not keep `game::Entity` or engine pointers across frames beyond the entity handle itself.
+
 ## Jobs and threads
 
 Parallel work goes through `stok::JobSystem` (`parallelFor`, `JobGroup`), never through ad-hoc `std::thread`s. Write the loop body so

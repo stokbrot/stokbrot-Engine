@@ -47,6 +47,17 @@ Gameplay::Gameplay(World &world) : world_(world) {
                 function(event.subject);
             }
         }
+        std::vector<HandlerId> anyIds;
+        for (const auto &entry : anyHandlers_) {
+            anyIds.push_back(entry.first);
+        }
+        for (const HandlerId id : anyIds) {
+            const auto it = std::find_if(anyHandlers_.begin(), anyHandlers_.end(), [&](const auto &e) { return e.first == id; });
+            if (it != anyHandlers_.end()) {
+                const AnyHandler function = it->second;
+                function(event.name, event.subject);
+            }
+        }
     });
 }
 
@@ -97,6 +108,9 @@ void Gameplay::tick(double dt) {
 void Gameplay::clearCallbacks() {
     timers_.clear();
     handlers_.clear();
+    anyHandlers_.clear();
+    behaviourHooks_ = 0; // the next module counts again
+    behaviourState_.clear();
     ++epoch_;
     STOK_LOG_INFO(GameLog, "gameplay callbacks cleared (epoch {})", epoch_);
 }
@@ -130,6 +144,14 @@ HandlerId Gameplay::addHandler(std::string name, std::function<void(EntityId)> h
     }
     handlers_.push_back({nextHandler_++, std::move(name), std::move(handler)});
     return handlers_.back().id;
+}
+
+HandlerId Gameplay::addAnyHandler(AnyHandler handler) {
+    if (!handler) {
+        return 0;
+    }
+    anyHandlers_.emplace_back(nextAnyHandler_++, std::move(handler));
+    return anyHandlers_.back().first;
 }
 
 bool Gameplay::removeHandler(HandlerId id) {
@@ -278,6 +300,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.navPaths", navPaths_);
     out.setCounter("game.ui_calls", uiCalls_);
     out.setCounter("game.system_calls", systemCalls_);
+    out.setCounter("game.behaviour_hooks", behaviourHooks_);
     std::string log;
     for (const std::string &entry : soundLog_) {
         log += (log.empty() ? "" : ",") + entry;
@@ -635,6 +658,23 @@ HandlerId onEvent(World &world, const std::string &name, std::function<void(Enti
 void offEvent(World &world, HandlerId id) {
     if (Gameplay *g = gameplay(world)) {
         g->removeHandler(id);
+    }
+}
+
+HandlerId onAnyEvent(World &world, std::function<void(std::string_view name, EntityId subject)> handler) {
+    Gameplay *g = gameplay(world);
+    return g ? g->addAnyHandler(std::move(handler)) : 0;
+}
+
+std::vector<uint32_t> &behaviourState(World &world, const void *key) {
+    static std::vector<uint32_t> none; // without gameplay services: the behaviours still run, start flags just are not kept per world
+    Gameplay *g = gameplay(world);
+    return g ? g->behaviourState(key) : none;
+}
+
+void countBehaviourHooks(World &world, int hooks) {
+    if (Gameplay *g = gameplay(world)) {
+        g->countBehaviourHooks(hooks);
     }
 }
 
