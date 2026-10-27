@@ -3,6 +3,9 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
+#include <mutex>
+#include <thread>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -19,10 +22,27 @@ namespace stok::editor {
 
 #ifdef _WIN32
 
+// The child writes its log to a pipe of a few KB and blocks when it is full, so the pipe is emptied by a thread of its own: the editor
+// polls only once per frame, and not at all while its window sleeps (that froze the player after its first lines).
 struct PlayerProcess::Impl {
     HANDLE process = nullptr;
     HANDLE readPipe = nullptr;
     std::string partial;
+    std::thread reader;
+    std::mutex mutex;
+    std::string pending; // read by the thread, taken by poll()
+
+    void readLoop(HANDLE pipe) {
+        char buffer[4096];
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadFile(pipe, buffer, static_cast<DWORD>(sizeof(buffer)), &got, nullptr) || got == 0) {
+                return; // the child closed its end (it ended) or the read was cancelled
+            }
+            const std::lock_guard<std::mutex> lock(mutex);
+            pending.append(buffer, got);
+        }
+    }
 };
 
 namespace {
@@ -106,6 +126,8 @@ bool PlayerProcess::start(const std::filesystem::path &exe,
     impl_->process = info.hProcess;
     impl_->readPipe = read;
     impl_->partial.clear();
+    impl_->pending.clear();
+    impl_->reader = std::thread([impl = impl_, pipe = read] { impl->readLoop(pipe); });
     ++starts_;
     STOK_LOG_INFO(PlayerProc, "started {}", exe.string());
     return true;
@@ -116,21 +138,15 @@ void PlayerProcess::poll() {
         return;
     }
     STOK_PROFILE_ZONE("player process poll");
-    char buffer[4096];
-    for (;;) {
-        DWORD available = 0;
-        if (!PeekNamedPipe(impl_->readPipe, nullptr, 0, nullptr, &available, nullptr) ||
-            available == 0) {
-            break;
-        }
-        DWORD got = 0;
-        if (!ReadFile(impl_->readPipe, buffer, static_cast<DWORD>(sizeof(buffer)), &got, nullptr) ||
-            got == 0) {
-            break;
-        }
-        impl_->partial.append(buffer, got);
-    }
     const bool ended = WaitForSingleObject(impl_->process, 0) != WAIT_TIMEOUT;
+    if (ended && impl_->reader.joinable()) {
+        impl_->reader.join(); // the pipe is at its end now: everything the child wrote is in `pending`
+    }
+    {
+        const std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->partial += impl_->pending;
+        impl_->pending.clear();
+    }
     size_t start = 0;
     for (size_t at; (at = impl_->partial.find('\n', start)) != std::string::npos; start = at + 1) {
         std::string line = impl_->partial.substr(start, at - start);
@@ -166,6 +182,10 @@ void PlayerProcess::terminate() {
     if (impl_ && impl_->process) {
         if (WaitForSingleObject(impl_->process, 0) == WAIT_TIMEOUT) {
             TerminateProcess(impl_->process, 1);
+        }
+        if (impl_->reader.joinable()) {
+            CancelIoEx(impl_->readPipe, nullptr); // in case something else still holds the write end
+            impl_->reader.join();
         }
         CloseHandle(impl_->process);
         CloseHandle(impl_->readPipe);
