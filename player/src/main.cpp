@@ -501,7 +501,7 @@ int main(int argc, char **argv) {
         std::ifstream launch(executableDirectory(argv[0]) / "stok_launch.txt");
         std::string line;
         if (launch && std::getline(launch, line)) {
-            while (!line.empty() && (line.back() == '' || line.back() == ' ')) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
                 line.pop_back();
             }
             if (!line.empty()) {
