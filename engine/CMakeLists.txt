@@ -181,3 +181,16 @@ target_compile_definitions(stok_engine PRIVATE
     STOK_VERSION_STRING="${PROJECT_VERSION}")
 
 stok_target_defaults(stok_engine)
+
+# SDK install (Task 12.4, decision 114): `cmake --install build/release --prefix <sdk>`. The public headers bring the glm and EnTT headers
+# they include (and imgui's, for game-side debug windows), so a game needs nothing but this folder.
+install(DIRECTORY include/stok DESTINATION include)
+find_path(STOK_DEP_INCLUDE glm/glm.hpp REQUIRED) # the vcpkg include folder (glm, entt and imgui live there)
+install(DIRECTORY ${STOK_DEP_INCLUDE}/glm ${STOK_DEP_INCLUDE}/entt DESTINATION include)
+install(FILES ${STOK_DEP_INCLUDE}/imgui.h ${STOK_DEP_INCLUDE}/imconfig.h ${STOK_DEP_INCLUDE}/imgui_internal.h ${STOK_DEP_INCLUDE}/imgui_stdlib.h
+    ${STOK_DEP_INCLUDE}/imstb_rectpack.h ${STOK_DEP_INCLUDE}/imstb_textedit.h ${STOK_DEP_INCLUDE}/imstb_truetype.h DESTINATION include)
+install(FILES $<TARGET_LINKER_FILE:imgui::imgui> DESTINATION lib)
+if(STOK_SHARED_ENGINE)
+    install(TARGETS stok_engine RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
+    install(FILES $<TARGET_PDB_FILE:stok_engine> DESTINATION bin OPTIONAL)
+endif()

@@ -228,6 +228,7 @@ Human check: yes (follow docs/SDK.md in a fresh folder).
 TASK 12.5: Phase end
 Goal: docs and gates current. Deliverables: ARCHITECTURE (pak, export, crashes, SDK), CONVENTIONS (.stokpak done), HUMAN_CHECKS
   section 12, CLAUDE.md status. Acceptance: full ctest per preset (dev, debug, release) in the background, all green.
+Status: Phase 12 done (12.0 to 12.4 committed one by one, 12.5 docs).
 ```
 
 ---

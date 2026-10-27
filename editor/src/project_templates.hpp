@@ -30,7 +30,7 @@ struct CreateProjectResult {
     bool badArguments = false;                        // the name or the target folder was the problem (a usage error), not the disk
 };
 
-// Creates <parent>/<name>/ from the template: copies its files (text files with {{name}} and {{engineVersion}} replaced, __name__ in a file
+// Creates <parent>/<name>/ from the template: copies its files (text files with {{name}}, {{ident}} (the name as an identifier) and {{engineVersion}} replaced, __name__ in a file
 // name replaced by the name) and makes the folders scenes/ and assets/. Refuses an existing non-empty target folder. A failure removes
 // what this call created.
 CreateProjectResult createProjectFromTemplate(const TemplateInfo &projectTemplate, const std::filesystem::path &parent, std::string_view name);

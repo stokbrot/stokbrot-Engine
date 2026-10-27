@@ -1,0 +1,9 @@
+{
+  "name": "{{name}}",
+  "engineVersion": "{{engineVersion}}",
+  "startScene": "scenes/main.scene",
+  "settings": {
+    "fixedTickRate": 60,
+    "gameModule": "{{ident}}"
+  }
+}

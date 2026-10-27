@@ -195,6 +195,19 @@ under objects (darker now with GTAO), `taa_320x180.png` and `taa_rejection_320x1
 
 Note what needs tuning (cvar and the value you prefer); the defaults and the preset table in `engine/src/render/quality.cpp` should be changed from your notes, not from numbers.
 
+## 12. Shipping (Phase 12)
+
+- **Clean PC run (12.2):** `buildeleasein\stok_cooker.exe export --project projects/fps_game --out C:	empps --zip` from a VS shell, copy the zip to a PC
+  without Visual Studio, unzip anywhere (also a read-only folder), start `stok_player.exe`. Expect: the menu appears, the level plays, no missing-DLL
+  message. Windows Sandbox has no Vulkan GPU and cannot replace this. Note the real zip size.
+- **Crash message box (12.3):** `stok_player.exe --crash-test exception` (windowed). Expect a message box naming the crash folder; open the `.dmp` and `.log`
+  there; `python tools/symbolize_dump.py <dmp> build\devin` (needs cdb) shows a `stok::` stack. Tell me how the text reads.
+- **No GPU message (12.3):** `set STOK_TEST_FAIL_GPU=1` and start the player windowed: readable message, exit code 4.
+- **SDK from a fresh folder (12.4):** follow docs/SDK.md in an empty folder (install from the release build, create a project from the `game_code` template,
+  build, run). Report every step that needed guessing.
+- **Editor File > Export Game (12.2):** export from the editor to a new folder; the Console shows the cooker output and the folder runs.
+- **Still open:** the Play-in-player crash from before Phase 12: rerun it, then send the newest `.log` from `%APPDATA%\Stokbrot\crashes`.
+
 ## 6. Things that need other machines or tools
 
 - **ThreadSanitizer** for the job system (Task 1.6): not available with MSVC. Needs a Linux CI job or a Linux/WSL build with clang; see decision 007.

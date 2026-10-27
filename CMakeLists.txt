@@ -50,3 +50,20 @@ add_subdirectory(tests)
 if(STOK_BUILD_SAMPLES)
     add_subdirectory(samples/hello_triangle)
 endif()
+
+# SDK install (Task 12.4, decision 114): the tools, the runtime DLLs, engine_assets, templates and the CMake package.
+# Use the release preset: `cmake --install build/release --prefix <sdk>` (the SDK is meant for release game modules).
+include(CMakePackageConfigHelpers)
+install(TARGETS stok_player stok_editor stok_cooker RUNTIME DESTINATION bin)
+foreach(tool stok_player stok_editor stok_cooker)
+    install(FILES $<TARGET_PDB_FILE:${tool}> DESTINATION bin OPTIONAL)
+endforeach()
+# the DLLs the executables load (the engine's vcpkg dependencies are copied next to them by the build); test and sample DLLs stay out
+install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION bin FILES_MATCHING PATTERN "*.dll"
+    PATTERN "stok_probe_module.dll" EXCLUDE PATTERN "fps_game.dll" EXCLUDE PATTERN "TracyClient.dll" EXCLUDE
+    PATTERN "engine_assets" EXCLUDE PATTERN "shaders" EXCLUDE PATTERN "templates" EXCLUDE)
+install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/engine_assets/ DESTINATION bin/engine_assets) # with the compiled shaders
+install(DIRECTORY templates/ DESTINATION bin/templates)
+configure_package_config_file(cmake/StokbrotConfig.cmake.in ${CMAKE_BINARY_DIR}/StokbrotConfig.cmake INSTALL_DESTINATION lib/cmake/Stokbrot)
+write_basic_package_version_file(${CMAKE_BINARY_DIR}/StokbrotConfigVersion.cmake VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_BINARY_DIR}/StokbrotConfig.cmake ${CMAKE_BINARY_DIR}/StokbrotConfigVersion.cmake cmake/StokbrotGameModule.cmake DESTINATION lib/cmake/Stokbrot)

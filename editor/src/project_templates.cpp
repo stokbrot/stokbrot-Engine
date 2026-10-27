@@ -51,7 +51,7 @@ void replaceAll(std::string &text, std::string_view from, std::string_view to) {
 }
 
 bool isTextFile(const fs::path &path) {
-    static constexpr std::array<std::string_view, 6> EXTENSIONS = {".stokproj", ".scene", ".cfg", ".md", ".txt", ".json"};
+    static constexpr std::array<std::string_view, 9> EXTENSIONS = {".stokproj", ".scene", ".cfg", ".md", ".txt", ".json", ".cpp", ".hpp", ".cmake"};
     return std::find(EXTENSIONS.begin(), EXTENSIONS.end(), path.extension().string()) != EXTENSIONS.end();
 }
 
@@ -156,6 +156,16 @@ CreateProjectResult createProjectFromTemplate(const TemplateInfo &projectTemplat
     }
 
     const std::string version = engineVersion();
+    // {{ident}}: the name as a C++ / CMake identifier (a game module's name, Task 12.4)
+    std::string ident(name);
+    for (char &c : ident) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+            c = '_';
+        }
+    }
+    if (std::isdigit(static_cast<unsigned char>(ident.front()))) {
+        ident.insert(ident.begin(), '_');
+    }
     for (const fs::directory_entry &entry : fs::recursive_directory_iterator(projectTemplate.folder, error)) {
         const fs::path relative = fs::relative(entry.path(), projectTemplate.folder, error);
         if (relative == "template.cfg") {
@@ -172,6 +182,7 @@ CreateProjectResult createProjectFromTemplate(const TemplateInfo &projectTemplat
             if (isTextFile(entry.path())) {
                 if (std::optional<std::string> text = readAll(entry.path())) {
                     replaceAll(*text, "{{name}}", name);
+                    replaceAll(*text, "{{ident}}", ident);
                     replaceAll(*text, "{{engineVersion}}", version);
                     copied = writeAll(destination, *text);
                 }

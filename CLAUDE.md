@@ -65,11 +65,12 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 - Vulkan validation must report ZERO errors in every run
 
 ## Where the project stands (read this first in a new session)
-Phases 0 to 11 are done: core, platform, Vulkan renderer (render graph, PBR, shadows, post chain, TAA/FSR1, clustered lights, decals, particles, GTAO,
+Phases 0 to 12 are done: core, platform, Vulkan renderer (render graph, PBR, shadows, post chain, TAA/FSR1, clustered lights, decals, particles, GTAO,
 probes, SSR, lightmaps, fog, quality presets), asset pipeline (cooker, async manager, hot reload), EnTT world with reflection and `.scene` files, editor,
 gameplay foundations (input actions, Jolt physics, character, animation, audio, navigation), engine as a DLL with a hot-reloadable C++ game module
-(no scripting, decision 059), the gameplay façade (`stok/game/gameplay.hpp`, decision 065) and the fps_game and showcase projects.
-Next: Phase 12 (shipping: pak archives, export, crash reports, SDK) in docs/TASKS.md. Open human checks: docs/HUMAN_CHECKS.md.
+(no scripting, decision 059), the gameplay façade (`stok/game/gameplay.hpp`, decision 065) the fps_game and showcase projects, and shipping (Phase 12: `.stokpak` archives, `stok_cooker export --zip` / editor File > Export, crash reports with minidumps,
+the engine SDK with `find_package(Stokbrot)`, docs/SDK.md).
+Next: nothing planned; open human checks: docs/HUMAN_CHECKS.md (section 12 for shipping).
 Where to look: task index and open work docs/TASKS.md (finished task reports docs/archive/TASKS_done.md), how things work docs/ARCHITECTURE.md,
 decisions docs/decisions/INDEX.md, editor docs/EDITOR_GUIDE.md. Known gap: the player does not connect physics or audio to the façade yet.
 Gotchas that cost time before:

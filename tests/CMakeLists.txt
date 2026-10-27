@@ -415,3 +415,10 @@ add_test(NAME hot_reload
     COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/hot_reload.py
             $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> ${CMAKE_SOURCE_DIR}/projects/sandbox ${STOK_HOT_RELOAD_SKIP})
 set_tests_properties(hot_reload PROPERTIES LABELS fast TIMEOUT 300 SKIP_RETURN_CODE 77)
+
+# Task 12.4: install the SDK, build a template project's module against it, run it (release builds only: the SDK is for release modules)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME sdk_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/sdk_scenario.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+    set_tests_properties(sdk_scenario PROPERTIES LABELS slow TIMEOUT 1800 SKIP_RETURN_CODE 77)
+endif()
