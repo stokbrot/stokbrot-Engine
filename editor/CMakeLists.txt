@@ -3,6 +3,7 @@ add_executable(stok_editor
     src/command_line.cpp
     src/editor_camera.cpp
     src/file_ops.cpp
+    src/input_config.cpp
     src/editor_scene.cpp
     src/game_overlay.cpp
     src/player_process.cpp
@@ -16,6 +17,7 @@ add_executable(stok_editor
     src/console_panel.cpp
     src/perf_panel.cpp
     src/project_settings.cpp
+    src/project_settings_input.cpp
     src/viewport_tools.cpp
     src/scene_panels.cpp
     src/editor_shell.cpp

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "contexts": [
+    {
+      "name": "gameplay", "priority": 0, "blocking": false, "enabled": true,
+      "actions": [
+        { "name": "Move", "type": "axis2d",
+          "bindings": [ { "keys": { "up": "W", "down": "S", "left": "A", "right": "D" } }, { "stick": "Left" } ] },
+        { "name": "Look", "type": "axis2d", "clamp": false,
+          "bindings": [ { "mouse": "delta", "scale": 0.003 }, { "stick": "Right", "scale": 2.0 } ] },
+        { "name": "Jump", "type": "button", "bindings": [ { "key": "Space" }, { "gamepad": "South" } ] },
+        { "name": "Run", "type": "button", "bindings": [ { "key": "LeftShift" } ] },
+        { "name": "Crouch", "type": "button", "bindings": [ { "key": "LeftCtrl" } ] },
+        { "name": "Interact", "type": "button", "bindings": [ { "key": "E" }, { "gamepad": "West" } ] },
+        { "name": "Pause", "type": "button", "bindings": [ { "key": "Escape" } ] }
+      ]
+    }
+  ]
+}

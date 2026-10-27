@@ -20,16 +20,19 @@ void ProjectSettings::draw(Project *project) {
         startScene_ = project->startScene();
         settings_ = project->settings();
         message_.clear();
+        inputLoaded_ = false;
         reload_ = false;
     }
     ImGuiViewport *viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(520.0f, 380.0f), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 480.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Project Settings", &open_, ImGuiWindowFlags_NoDocking)) {
         ImGui::Text("Project: %s", project->name().c_str());
         ImGui::TextDisabled("engine %s   %s", project->engineVersion().c_str(),
                             project->projectFile().string().c_str());
         ImGui::Separator();
+        if (ImGui::BeginTabBar("##settingstabs")) {
+        if (ImGui::BeginTabItem("General")) {
 
         // Task 13.2: a list of the project's .scene files, not a text field
         ImGui::SetNextItemWidth(-120.0f);
@@ -146,6 +149,14 @@ void ProjectSettings::draw(Project *project) {
                                                : ImVec4(0.55f, 0.85f, 0.55f, 1.0f),
                                "%s", message_.c_str());
         }
+        ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Input")) {
+            drawInput(project);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+        }
     }
     ImGui::End();
 }
@@ -153,6 +164,7 @@ void ProjectSettings::draw(Project *project) {
 void ProjectSettings::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.settings.saves", saves_);
     stats.setCounter("editor.settings.save_failures", saveFailures_);
+    stats.setCounter("editor.settings.input_saves", inputSaves_);
 }
 
 } // namespace stok::editor

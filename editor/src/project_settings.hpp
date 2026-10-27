@@ -1,5 +1,6 @@
 #pragma once
 
+#include "input_config.hpp"
 #include "stok/core/project.hpp"
 
 #include <cstdint>
@@ -30,6 +31,8 @@ class ProjectSettings {
     void publishStats(FrameStats &stats) const;
 
   private:
+    void drawInput(Project *project);
+    void loadInput(Project *project);
     bool open_ = false;
     bool reload_ = true; // take the project's values into the edit copy at the next draw
     std::string startScene_;
@@ -40,6 +43,18 @@ class ProjectSettings {
     bool messageIsError_ = false;
     int64_t saves_ = 0;
     int64_t saveFailures_ = 0;
+    // Input tab (U6): the working copy of config/input.json
+    InputJson input_;
+    bool inputLoaded_ = false;
+    bool inputExists_ = false;
+    bool inputDirty_ = false;
+    std::string inputMessage_;
+    bool inputMessageIsError_ = false;
+    char newAction_[48] = "";
+    int newActionType_ = 0;
+    int captureContext_ = -1; // the action waiting for a key press
+    int captureAction_ = -1;
+    int64_t inputSaves_ = 0;
 };
 
 } // namespace stok::editor
