@@ -1,6 +1,7 @@
 #include "stok/core/vfs.hpp"
 
 #include "stok/core/log.hpp"
+#include "stok/core/pak.hpp"
 #include "stok/core/profile.hpp"
 
 #include <algorithm>
@@ -189,6 +190,34 @@ bool Vfs::mountFolder(std::string_view scheme, const fs::path &folder, int prior
     return true;
 }
 
+bool Vfs::mountArchive(const fs::path &pakFile, int priority, std::string *error) {
+    STOK_PROFILE_ZONE("Vfs::mountArchive");
+    std::shared_ptr<PakReader> pak = PakReader::open(pakFile, error);
+    if (!pak) {
+        ++failures_;
+        return false;
+    }
+    std::error_code ec;
+    const fs::path root = fs::canonical(pakFile, ec);
+    for (const std::string &scheme : pak->schemes()) {
+        if (!isKnownScheme(scheme)) {
+            return fail(error, "cannot mount " + root.string() + ": it holds files for the unknown scheme '" + scheme + "'");
+        }
+    }
+    std::lock_guard lock(mutex_);
+    for (const Mount &mount : mounts_) {
+        if (mount.pak && mount.root == root) {
+            return fail(error, "cannot mount " + root.string() + ": already mounted");
+        }
+    }
+    for (const std::string &scheme : pak->schemes()) {
+        mounts_.push_back({scheme, root, priority, false, nextOrder_++, pak});
+    }
+    ++archiveMounts_;
+    STOK_LOG_INFO(Vfs, "mounted archive {} ({} files, {} bytes, priority {})", root.string(), pak->entryCount(), pak->totalBytes(), priority);
+    return true;
+}
+
 bool Vfs::unmountFolder(std::string_view scheme, const fs::path &folder) {
     std::error_code ec;
     fs::path root = fs::canonical(folder, ec);
@@ -222,12 +251,18 @@ std::vector<Vfs::Mount> Vfs::mountsFor(const std::string &scheme) const {
         }
     }
     std::sort(result.begin(), result.end(), [](const Mount &a, const Mount &b) {
-        return a.priority != b.priority ? a.priority > b.priority : a.order > b.order;
+        if (a.priority != b.priority) {
+            return a.priority > b.priority;
+        }
+        if (static_cast<bool>(a.pak) != static_cast<bool>(b.pak)) {
+            return !a.pak; // a loose folder wins over an archive
+        }
+        return a.order > b.order;
     });
     return result;
 }
 
-std::optional<fs::path> Vfs::findExisting(const VfsPath &path, std::string *error) const {
+std::optional<Vfs::Located> Vfs::locate(const VfsPath &path, std::string *error) const {
     const std::vector<Mount> mounts = mountsFor(path.scheme);
     if (mounts.empty()) {
         fail(error, "nothing is mounted for " + path.scheme + "://");
@@ -235,6 +270,12 @@ std::optional<fs::path> Vfs::findExisting(const VfsPath &path, std::string *erro
     }
     const fs::path relative = toPath(path.relative);
     for (const Mount &mount : mounts) {
+        if (mount.pak) {
+            if (mount.pak->find(path.scheme, path.relative) || mount.pak->isDirectory(path.scheme, path.relative)) {
+                return Located{{}, mount.pak};
+            }
+            continue;
+        }
         const fs::path candidate = path.relative.empty() ? mount.root : mount.root / relative;
         std::error_code ec;
         if (!fs::exists(candidate, ec)) {
@@ -245,7 +286,7 @@ std::optional<fs::path> Vfs::findExisting(const VfsPath &path, std::string *erro
                           path.relative, mount.root.string());
             continue;
         }
-        return candidate;
+        return Located{candidate, nullptr};
     }
     ++misses_; // not an error by itself: callers probe for optional files
     if (error) {
@@ -260,7 +301,7 @@ bool Vfs::exists(std::string_view text) const {
         ++failures_;
         return false;
     }
-    return findExisting(*path, nullptr).has_value();
+    return locate(*path, nullptr).has_value();
 }
 
 std::optional<std::vector<uint8_t>> Vfs::readFile(std::string_view text, std::string *error) const {
@@ -271,10 +312,33 @@ std::optional<std::vector<uint8_t>> Vfs::readFile(std::string_view text, std::st
         fail(error, parseError);
         return std::nullopt;
     }
-    const auto real = findExisting(*path, error);
-    if (!real) {
+    const auto found = locate(*path, error);
+    if (!found) {
         return std::nullopt;
     }
+    if (found->pak) {
+        bool hashFailed = false;
+        if (!found->pak->find(path->scheme, path->relative)) {
+            fail(error, std::string(text) + " is a directory, not a file");
+            return std::nullopt;
+        }
+        auto data = found->pak->read(path->scheme, path->relative, true, &hashFailed, error);
+        if (!data) {
+            ++failures_;
+            if (hashFailed) {
+                ++archiveHashFailures_;
+                STOK_LOG_ERROR(Vfs, "{}", error ? *error : std::string("archive hash mismatch"));
+            }
+            return std::nullopt;
+        }
+        ++reads_;
+        ++archiveReads_;
+        bytesRead_ += static_cast<int64_t>(data->size());
+        archiveBytesRead_ += static_cast<int64_t>(data->size());
+        STOK_LOG_TRACE(Vfs, "read {} from an archive ({} bytes)", text, data->size());
+        return data;
+    }
+    const fs::path *real = &found->disk;
     std::error_code ec;
     if (fs::is_directory(*real, ec)) {
         fail(error, std::string(text) + " is a directory, not a file");
@@ -382,6 +446,15 @@ std::optional<std::vector<VfsEntry>> Vfs::listDirectory(std::string_view text, s
     std::map<std::string, VfsEntry> merged; // by name, so the result is sorted and unique
     bool found = false;
     for (const Mount &mount : mounts) {
+        if (mount.pak) {
+            if (mount.pak->isDirectory(path->scheme, path->relative)) {
+                found = true;
+                for (VfsEntry &entry : mount.pak->list(path->scheme, path->relative)) {
+                    merged.emplace(entry.name, entry);
+                }
+            }
+            continue;
+        }
         const fs::path directory = path->relative.empty() ? mount.root : mount.root / toPath(path->relative);
         std::error_code ec;
         if (!fs::is_directory(directory, ec) || (directory != mount.root && !isInside(mount.root, directory))) {
@@ -414,7 +487,15 @@ std::optional<fs::path> Vfs::resolveToDisk(std::string_view text, bool forWrite,
         return std::nullopt;
     }
     if (!forWrite) {
-        return findExisting(*path, error);
+        const auto found = locate(*path, error);
+        if (!found) {
+            return std::nullopt;
+        }
+        if (found->pak) {
+            fail(error, std::string(text) + " is inside the archive " + found->pak->path().string() + " and has no disk path");
+            return std::nullopt;
+        }
+        return found->disk;
     }
     const std::vector<Mount> mounts = mountsFor(path->scheme);
     const auto writable = std::find_if(mounts.begin(), mounts.end(), [](const Mount &m) { return m.writable; });
@@ -431,7 +512,8 @@ std::optional<fs::path> Vfs::resolveToDisk(std::string_view text, bool forWrite,
 }
 
 VfsStats Vfs::stats() const {
-    return {reads_.load(), writes_.load(), bytesRead_.load(), bytesWritten_.load(), misses_.load(), failures_.load()};
+    return {reads_.load(),    writes_.load(),         bytesRead_.load(),    bytesWritten_.load(),       misses_.load(),
+            failures_.load(), archiveMounts_.load(), archiveReads_.load(), archiveBytesRead_.load(), archiveHashFailures_.load()};
 }
 
 } // namespace stok

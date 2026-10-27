@@ -114,3 +114,5 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [108](108-shared-gameplay-glue.md) | Shared gameplay glue for the player and the editor's Play | accepted (editor round 2) |
 | [109](109-editor-primitives-and-scene-files.md) | editor scene files, Play in Player, primitives | accepted |
 | [110](110-phase-12-plan.md) | Phase 12 plan: shipping | accepted (Task 12.0) |
+| [111](111-crash-reports.md) | Crash reports | accepted (Task 12.3) |
+| [112](112-pak-archive.md) | Pak archive (.stokpak) | accepted (Task 12.1a) |

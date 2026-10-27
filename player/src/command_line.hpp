@@ -29,6 +29,7 @@ struct CommandLine {
     std::optional<stok::LogLevel> logLevel; // applies to every log category
     std::vector<std::string> set;           // "name=value" strings from --set, in order
     std::optional<std::filesystem::path> userDir; // the real folder behind user:// (default: %APPDATA%/Stokbrot/<name>)
+    std::string crashTest;                          // --crash-test access|abort|exception (Task 12.3): crashes after the mounts, for tests
     std::optional<double> audioDemo;                // --audio-demo SECONDS (Task 7.9): an audio-only run, no window or GPU
     std::optional<std::filesystem::path> audioDump; // --audio-dump FILE: render the demo offline into a float WAV
     std::optional<std::string> benchmark;           // --benchmark NAME (Task 10.0): engine_assets/bench/NAME.json sets scene, frames, cvars

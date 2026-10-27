@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 int main(int argc, char **argv) {
@@ -15,7 +16,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "usage: stok_assert_demo assert|verify [log file]\n");
         return 2;
     }
-    stok::installCrashHandler();
+    stok::installCrashHandler({.directory = std::filesystem::temp_directory_path() / "stok_tests" / "assert_demo_crashes", .programName = "stok_assert_demo", .showMessageBox = false});
     if (argc > 2) {
         std::string error;
         if (!stok::logAddFileSink(argv[2], &error)) {

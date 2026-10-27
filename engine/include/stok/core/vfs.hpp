@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -20,7 +21,7 @@
 //
 // A scheme can have several mounts (folders). Reads try the mounts from the highest priority down
 // (equal priority: the one mounted last first); writes go to the highest-priority writable mount.
-// Archive mounts (.stokpak) are added in Task 12.1 behind the same interface.
+// Archive mounts (.stokpak, Task 12.1a) work behind the same interface, read-only.
 //
 // Paths are strictly validated: forward slashes only; no empty, "." or ".." segments; no absolute
 // parts; no ':' or backslash; no control characters; no segment ending in '.' or ' ' (Windows
@@ -29,6 +30,8 @@
 // All functions are thread-safe.
 
 namespace stok {
+
+class PakReader;
 
 struct VfsPath {
     std::string scheme;   // "engine", "project", "user" or "cache"
@@ -50,6 +53,10 @@ struct VfsStats {
     int64_t bytesWritten = 0;
     int64_t misses = 0;   // lookups that found nothing (a missing optional file is normal)
     int64_t failures = 0; // rejected paths, refused writes, I/O errors, nothing mounted
+    int64_t archiveMounts = 0;       // .stokpak files mounted (Task 12.1a)
+    int64_t archiveReads = 0;        //   files read out of an archive (also counted in `reads`)
+    int64_t archiveBytesRead = 0;
+    int64_t archiveHashFailures = 0; //   reads refused because the data did not match its hash
 };
 
 class STOK_API Vfs {
@@ -64,6 +71,10 @@ class STOK_API Vfs {
     bool mountFolder(std::string_view scheme, const std::filesystem::path &folder, int priority,
                      bool writable, std::string *error);
     bool unmountFolder(std::string_view scheme, const std::filesystem::path &folder);
+    // Mounts a .stokpak read-only for every scheme it holds (Task 12.1a). At equal priority a folder wins
+    // over an archive (a loose file patches the game); between archives the one mounted last wins.
+    // Files inside an archive have no disk path: resolveToDisk fails for them.
+    bool mountArchive(const std::filesystem::path &pak, int priority, std::string *error);
     bool isMounted(std::string_view scheme) const;
 
     bool exists(std::string_view path) const; // a file or a directory
@@ -89,9 +100,14 @@ class STOK_API Vfs {
         int priority = 0;
         bool writable = false;
         uint64_t order = 0; // mount sequence number, breaks priority ties
+        std::shared_ptr<PakReader> pak; // set for an archive mount (root is then the archive file)
+    };
+    struct Located {
+        std::filesystem::path disk;     // the file or folder, unless it is inside an archive
+        std::shared_ptr<PakReader> pak; // the archive that has it
     };
     std::vector<Mount> mountsFor(const std::string &scheme) const; // sorted: first to try first
-    std::optional<std::filesystem::path> findExisting(const VfsPath &path, std::string *error) const;
+    std::optional<Located> locate(const VfsPath &path, std::string *error) const;
     bool fail(std::string *error, const std::string &message) const;
 
     mutable std::mutex mutex_;
@@ -99,6 +115,7 @@ class STOK_API Vfs {
     uint64_t nextOrder_ = 0;
 
     mutable std::atomic<int64_t> reads_{0}, writes_{0}, bytesRead_{0}, bytesWritten_{0}, misses_{0}, failures_{0};
+    mutable std::atomic<int64_t> archiveMounts_{0}, archiveReads_{0}, archiveBytesRead_{0}, archiveHashFailures_{0};
 };
 
 } // namespace stok

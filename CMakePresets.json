@@ -41,6 +41,10 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_FLAGS_RELEASE": "/MD /O2 /Ob2 /DNDEBUG /Zi",
+        "CMAKE_EXE_LINKER_FLAGS_RELEASE": "/DEBUG /OPT:REF /OPT:ICF",
+        "CMAKE_SHARED_LINKER_FLAGS_RELEASE": "/DEBUG /OPT:REF /OPT:ICF",
+        "CMAKE_MODULE_LINKER_FLAGS_RELEASE": "/DEBUG /OPT:REF /OPT:ICF",
         "STOK_BUILD_SAMPLES": "OFF",
         "STOK_TRACY": "OFF"
       }

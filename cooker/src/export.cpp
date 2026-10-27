@@ -1,5 +1,6 @@
 #include "export.hpp"
 
+#include "stok/core/pak.hpp"
 #include "stok/core/profile.hpp"
 
 #include <array>
@@ -13,7 +14,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // Folders of a project that a running game reads; assets/ (sources) and code/ stay behind, the cooked result is in .cache/cooked
-constexpr std::array<std::string_view, 6> PROJECT_FOLDERS = {"data", "ui", "config", "scenes", "sounds", "anim"};
+constexpr std::array<std::string_view, 7> PROJECT_FOLDERS = {"data", "ui", "config", "scenes", "sounds", "anim", "particles"};
 
 // Test modules and other game modules sit in the same bin folder as the engine DLLs
 bool skipLibrary(const std::string &stem, const std::string &moduleName) {
@@ -24,6 +25,57 @@ bool skipLibrary(const std::string &stem, const std::string &moduleName) {
 }
 
 } // namespace
+
+PackResult packProject(const fs::path &projectRoot, const fs::path &engineAssets, const fs::path &outPak) {
+    STOK_PROFILE_ZONE("cooker pack");
+    PackResult result;
+    PakWriter writer;
+    std::string error;
+    if (!fs::is_directory(projectRoot / ".cache" / "cooked")) {
+        result.error = "the project has no cooked assets (.cache/cooked)";
+        return result;
+    }
+    if (!writer.begin(outPak, &error)) {
+        result.error = error;
+        return result;
+    }
+    // adds every file below `folder` as `<prefix>/<relative path>`
+    auto addTree = [&](const fs::path &folder, const std::string &prefix) {
+        std::error_code ec;
+        for (const fs::directory_entry &entry : fs::recursive_directory_iterator(folder, ec)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            const std::string relative = entry.path().lexically_relative(folder).generic_string();
+            if (!writer.addFile(prefix + relative, entry.path(), &error)) {
+                return false;
+            }
+            ++result.files;
+        }
+        if (ec) {
+            error = "cannot read " + folder.string() + ": " + ec.message();
+        }
+        return !ec;
+    };
+    for (const std::string_view folder : PROJECT_FOLDERS) {
+        if (fs::is_directory(projectRoot / folder) && !addTree(projectRoot / folder, "project://" + std::string(folder) + "/")) {
+            result.error = error;
+            return result;
+        }
+    }
+    if (!addTree(projectRoot / ".cache" / "cooked", "cache://cooked/") || (!engineAssets.empty() && !addTree(engineAssets, "engine://"))) {
+        result.error = error;
+        return result;
+    }
+    if (!writer.finish(&error)) {
+        result.error = error;
+        return result;
+    }
+    std::error_code ec;
+    result.bytes = fs::file_size(outPak, ec);
+    result.ok = true;
+    return result;
+}
 
 ExportResult exportProject(const fs::path &projectRoot, const std::string &moduleName, const fs::path &binDir, const fs::path &outDir) {
     STOK_PROFILE_ZONE("cooker export");

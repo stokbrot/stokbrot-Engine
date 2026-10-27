@@ -36,6 +36,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/assert.cpp
     src/core/core_cvars.cpp
     src/core/crash.cpp
+    src/core/pak.cpp
     src/core/event_bus.cpp
     src/anim/animator.cpp
     src/audio/audio_mixer.cpp
@@ -141,6 +142,10 @@ set_source_files_properties(src/audio/stb_vorbis_impl.cpp PROPERTIES COMPILE_OPT
 target_link_libraries(stok_engine PRIVATE nlohmann_json::nlohmann_json spdlog::spdlog enkiTS::enkiTS SDL3::SDL3
     volk::volk vk-bootstrap::vk-bootstrap GPUOpen::VulkanMemoryAllocator xxHash::xxhash Jolt::Jolt
     RecastNavigation::Recast RecastNavigation::Detour RmlUi::Core)
+
+if(WIN32)
+    target_link_libraries(stok_engine PRIVATE dbghelp) # minidumps (Task 12.3)
+endif()
 
 # GLM is PUBLIC on purpose: stok/render/camera.hpp hands out glm::mat4 (CONVENTIONS: GLM math types are part of the API).
 target_link_libraries(stok_engine PUBLIC glm::glm)

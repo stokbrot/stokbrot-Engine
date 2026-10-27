@@ -118,6 +118,15 @@ ParseResult parseCommandLine(int argc, const char *const *argv) {
                 return result;
             }
             options.userDir = std::filesystem::path(text);
+        } else if (flag == "--crash-test") {
+            if (!value(text)) {
+                return result;
+            }
+            if (text != "access" && text != "abort" && text != "exception") {
+                result.error = "--crash-test expects access, abort or exception, got '" + std::string(text) + "'";
+                return result;
+            }
+            options.crashTest = std::string(text);
         } else if (flag == "--audio-demo") {
             if (!value(text)) {
                 return result;
@@ -200,6 +209,7 @@ const char *usageText() {
            "  --input-script PATH   play a scripted input file (events at given frames, see\n"
            "                        stok/platform/input_script.hpp); real devices are ignored while it runs\n"
            "  --input-trace PATH    write the input state of every frame as JSON (for tests and debugging)\n"
+           "  --crash-test KIND     test hook: crash after start (access, abort or exception); a report lands in user://crashes\n"
            "  --audio-demo SECONDS  audio only (no window, no GPU): a hum orbits the listener and footsteps alternate left and\n"
            "                        right; plays on the default device, or with --headless renders offline\n"
            "  --audio-dump PATH     render offline into this float WAV instead of the device (deterministic; with --audio-demo the demo, else the run)\n"

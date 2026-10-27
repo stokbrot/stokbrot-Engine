@@ -148,7 +148,7 @@ shared modules in a subfolder (`shaders/lib/`) so they are not compiled as shade
   evaluated); `STOK_VERIFY` is always on and always evaluates. A failure logs `file(line): (condition) message` at
   critical level in the `assert` category, flushes, then breaks into an attached debugger or aborts (exit code 3).
   Tests replace that with `setAssertHandler()`.
-- **Crashes:** `installCrashHandler()` logs the code and address of an unhandled exception and flushes. Minidumps are Task 12.3.
+- **Crashes (Task 12.3, decision 111):** `installCrashHandler(CrashConfig)` hooks unhandled SEH exceptions, `std::terminate` (an uncaught C++ exception), `SIGABRT`, invalid CRT parameters and pure virtual calls. Each one logs (category `crash`), writes `<dir>/<program>_<UTC>.dmp` (`MiniDumpWriteDump`) and a `.log` with the last 200 log lines, prints to stderr, shows a message box (not in headless runs; `STOK_NO_MESSAGEBOX=1` turns it off) and ends the process. The folder is `user://crashes` once the player has mounted `user://` (`setCrashDirectory`), before that `crashes/` next to the exe. Stats `crash.handlers`, `crash.reports`. `tools/symbolize_dump.py <dmp> <bin dir>` prints the stack with `cdb`. Release builds keep PDBs (`/Zi /DEBUG`) so dumps resolve; the export does not ship them. Test hooks: `stok_player --crash-test access|abort|exception`, env `STOK_TEST_FAIL_GPU=1` (exit code 4 plus a readable message, the first-launch check for a missing Vulkan device). Test: `crash_scenario`.
 - spdlog stays private: no public header includes it.
 
 ## Virtual file system (`stok/core/vfs.hpp`)
@@ -157,7 +157,7 @@ Code never uses real disk paths: it uses `scheme://relative/path` with the schem
 and `cache://`. A scheme can have several folder mounts; reads try the highest priority first (equal priority: the most
 recently mounted), writes go to the highest-priority *writable* mount and are atomic (temp file + rename). API: `mountFolder`,
 `unmountFolder`, `exists`, `readFile`/`readText`, `writeFile`, `listDirectory` (merged over the mounts), `resolveToDisk`
-(for tools and for handing a path to another library, such as the log file), `stats()`. Archive (`.stokpak`) mounts are Task 12.1.
+(for tools and for handing a path to another library, such as the log file), `stats()`. `mountArchive` mounts a `.stokpak` read-only (Task 12.1a, decision 112): one pak can serve several schemes, at equal priority a loose folder wins over an archive (a loose file patches the game), and files inside it have no disk path (`resolveToDisk` fails). Reads are hash-checked. Format: header "STOKPAK " + version 1 + count + index offset/size/xxh64, data uncompressed at 16-byte alignment, index of `scheme/relative`, offset, size, xxh64 (`stok/core/pak.hpp`). `stok_cooker pack --project P --out F.stokpak [--engine DIR]` cooks and packs the runtime folders, `.cache/cooked` and optionally engine assets.
 
 The player mounts: `engine://` = `<exe>/engine_assets` (read-only), `project://` = the project folder (read-only),
 `user://` = `--user-dir` or `%APPDATA%\Stokbrot\<project>` (writable), `cache://` = `<project>/.cache` or `<user>/cache` (writable).
@@ -170,7 +170,7 @@ characters or `<>"|?*`; no segment ending in `.` or space (Windows treats `a.` a
 inside a mount that leads outside it is refused (verified by a test that creates a junction). These rules came from probing
 Windows behaviour (see the test names under `Vfs:`), not from assumption.
 Statistics in the stats file: `vfs.reads`, `vfs.writes`, `vfs.bytesRead`, `vfs.bytesWritten`, `vfs.misses` (lookups that found
-nothing, normal for optional files) and `vfs.failures` (invalid paths, refused writes, I/O errors, nothing mounted).
+nothing, normal for optional files) and `vfs.failures` (invalid paths, refused writes, I/O errors, nothing mounted). Archives add `vfs.archive.mounts`, `.reads`, `.bytesRead`, `.hashFailures`.
 
 ## Assets: GUIDs, `.meta` files, the asset database and the cooked format (`stok/asset/`, decision 023)
 

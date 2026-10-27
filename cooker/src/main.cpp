@@ -37,6 +37,8 @@ void printUsage() {
                  "  cook   --fast: editor quality, textures at most 512 px per side (much quicker; the file records it, a normal cook replaces it).\n"
                  "         --progress-file appends one JSON object per line: {\"event\":\"begin|asset|texture\", ...} while it works.\n"
                  "       stok_cooker export --project <folder or .stokproj> --out <folder> [--bin <folder>]\n"
+                 "       stok_cooker pack --project <folder or .stokproj> --out <file.stokpak> [--engine <engine_assets folder>]\n"
+                 "  pack   cooks the project and packs everything a game reads (runtime folders, cooked assets, --engine folder) into one archive.\n"
                  "  export cooks the project and copies the player (from --bin, default the cooker's own folder), DLLs, the game module,\n"
                  "         engine_assets and the project's runtime files into <folder>; the exe there starts without arguments.\n");
 }
@@ -178,6 +180,72 @@ int runCook(int argc, char **argv) {
     return report.ok() ? EXIT_OK : EXIT_SCAN_ERRORS;
 }
 
+// Task 12.1a: the cook step of export and pack. Returns -1 when all went well, else the exit code.
+int cookForShipping(const stok::Project &project) {
+    stok::logSetConsoleEnabled(false);
+    stok::Vfs vfs;
+    std::string error;
+    if (!vfs.mountFolder("project", project.rootDirectory(), 0, false, &error)
+        || !vfs.mountFolder("cache", project.rootDirectory() / ".cache", 0, true, &error)) {
+        std::fprintf(stderr, "stok_cooker: cannot mount the project: %s\n", error.c_str());
+        return EXIT_USAGE;
+    }
+    stok::AssetDatabase database;
+    const stok::ScanReport &scan = database.scan(vfs, "project://assets", false);
+    if (!scan.ok()) {
+        std::fputs(scan.toJson().c_str(), stdout);
+        std::fprintf(stderr, "stok_cooker: the project has asset errors; nothing was written\n");
+        return EXIT_SCAN_ERRORS;
+    }
+    const stok::CookReport cooked = stok::cookAssets(vfs, database, std::nullopt, false);
+    if (!cooked.ok()) {
+        std::fputs(cooked.toJson().c_str(), stdout);
+        return EXIT_SCAN_ERRORS;
+    }
+    return -1;
+}
+
+int runPack(int argc, char **argv) {
+    STOK_PROFILE_ZONE("cooker pack");
+    namespace fs = std::filesystem;
+    const char *projectArgument = nullptr;
+    const char *outArgument = nullptr;
+    std::optional<fs::path> engineAssets;
+    for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--project") == 0 && i + 1 < argc) {
+            projectArgument = argv[++i];
+        } else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+            outArgument = argv[++i];
+        } else if (std::strcmp(argv[i], "--engine") == 0 && i + 1 < argc) {
+            engineAssets = fs::path(argv[++i]);
+        } else {
+            std::fprintf(stderr, "stok_cooker: unknown argument '%s'\n", argv[i]);
+            printUsage();
+            return EXIT_USAGE;
+        }
+    }
+    if (projectArgument == nullptr || outArgument == nullptr) {
+        std::fprintf(stderr, "stok_cooker: pack needs --project and --out\n");
+        printUsage();
+        return EXIT_USAGE;
+    }
+    const stok::ProjectLoadResult loaded = stok::Project::load(projectArgument);
+    if (!loaded.project) {
+        std::fprintf(stderr, "stok_cooker: %s\n", loaded.error.c_str());
+        return EXIT_USAGE;
+    }
+    if (const int code = cookForShipping(*loaded.project); code >= 0) {
+        return code;
+    }
+    const stok::PackResult result = stok::packProject(loaded.project->rootDirectory(), engineAssets.value_or(fs::path()), fs::absolute(outArgument));
+    if (!result.ok) {
+        std::fprintf(stderr, "stok_cooker: pack failed: %s\n", result.error.c_str());
+        return EXIT_SCAN_ERRORS;
+    }
+    std::printf("packed %d files (%.1f MB) into %s\n", result.files, static_cast<double>(result.bytes) / (1024.0 * 1024.0), outArgument);
+    return EXIT_OK;
+}
+
 int runExport(int argc, char **argv) {
     STOK_PROFILE_ZONE("cooker export");
     namespace fs = std::filesystem;
@@ -207,26 +275,8 @@ int runExport(int argc, char **argv) {
         std::fprintf(stderr, "stok_cooker: %s\n", loaded.error.c_str());
         return EXIT_USAGE;
     }
-    stok::logSetConsoleEnabled(false);
-
-    stok::Vfs vfs;
-    std::string error;
-    if (!vfs.mountFolder("project", loaded.project->rootDirectory(), 0, false, &error)
-        || !vfs.mountFolder("cache", loaded.project->rootDirectory() / ".cache", 0, true, &error)) {
-        std::fprintf(stderr, "stok_cooker: cannot mount the project: %s\n", error.c_str());
-        return EXIT_USAGE;
-    }
-    stok::AssetDatabase database;
-    const stok::ScanReport &scan = database.scan(vfs, "project://assets", false);
-    if (!scan.ok()) {
-        std::fputs(scan.toJson().c_str(), stdout);
-        std::fprintf(stderr, "stok_cooker: the project has asset errors; nothing was exported\n");
-        return EXIT_SCAN_ERRORS;
-    }
-    const stok::CookReport cooked = stok::cookAssets(vfs, database, std::nullopt, false);
-    if (!cooked.ok()) {
-        std::fputs(cooked.toJson().c_str(), stdout);
-        return EXIT_SCAN_ERRORS;
+    if (const int code = cookForShipping(*loaded.project); code >= 0) {
+        return code;
     }
 
     std::string moduleName;
@@ -258,6 +308,9 @@ int main(int argc, char **argv) {
     }
     if (std::strcmp(argv[1], "cook") == 0) {
         return runCook(argc, argv);
+    }
+    if (std::strcmp(argv[1], "pack") == 0) {
+        return runPack(argc, argv);
     }
     if (std::strcmp(argv[1], "export") == 0) {
         return runExport(argc, argv);

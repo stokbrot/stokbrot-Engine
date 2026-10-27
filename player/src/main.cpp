@@ -194,7 +194,9 @@ int main(int argc, char **argv) {
         benchmark = std::move(spec);
     }
 
-    stok::installCrashHandler();
+    stok::installCrashHandler({.directory = options.userDir ? *options.userDir / "crashes" : fs::path(),
+                               .programName = "stok_player",
+                               .showMessageBox = !options.headless});
     // A real log path can be opened right away; a virtual one (user://...) waits for the mounts.
     if (options.logFile && !isVirtualPath(*options.logFile)) {
         std::string error;
@@ -364,6 +366,7 @@ int main(int argc, char **argv) {
         }
         world.publishStats(stats);
         stok::publishSceneSerializationStats(stats);
+        stok::publishCrashStats(stats);
         if (typeRegistry) {
             typeRegistry->publishStats(stats);
         }
@@ -473,6 +476,10 @@ int main(int argc, char **argv) {
         stats.setCounter("vfs.bytesWritten", files.bytesWritten);
         stats.setCounter("vfs.misses", files.misses);
         stats.setCounter("vfs.failures", files.failures);
+        stats.setCounter("vfs.archive.mounts", files.archiveMounts);
+        stats.setCounter("vfs.archive.reads", files.archiveReads);
+        stats.setCounter("vfs.archive.bytesRead", files.archiveBytesRead);
+        stats.setCounter("vfs.archive.hashFailures", files.archiveHashFailures);
         for (int i = 0; i < stok::MEMORY_TAG_COUNT;
              ++i) { // memory per system; tags nobody used are left out
             const auto tag = static_cast<stok::MemoryTag>(i);
@@ -631,6 +638,11 @@ int main(int argc, char **argv) {
         }
         mount("user", userDir, true);
         mount("cache", cacheDir, true);
+        stok::setCrashDirectory(userDir / "crashes");
+        if (!options.crashTest.empty()) {
+            STOK_LOG_WARN(Player, "--crash-test {}: crashing on purpose", options.crashTest);
+            stok::triggerTestCrash(options.crashTest);
+        }
     }
     if (options.logFile && isVirtualPath(*options.logFile)) {
         std::string error;
@@ -953,6 +965,12 @@ int main(int argc, char **argv) {
 
     if (useGpu) {
         std::string error;
+        if (char *fail = nullptr; _dupenv_s(&fail, nullptr, "STOK_TEST_FAIL_GPU") == 0 && fail && fail[0] == '1') { // test hook for the first-launch check
+            const std::string message = "No Vulkan 1.3 graphics device was found. Update the graphics driver and try again.";
+            std::fprintf(stderr, "stok_player: %s\n", message.c_str());
+            stok::showFatalMessage("Stokbrot cannot start", message);
+            return finish(EXIT_NOT_AVAILABLE);
+        }
         gpu = stok::GpuDevice::create(
             {.appName = project ? project->name() : "Stokbrot Player",
              .validation = std::get<bool>(cvars.info("gpu.validation")->value),
@@ -963,6 +981,9 @@ int main(int argc, char **argv) {
             &error);
         if (!gpu) {
             STOK_LOG_ERROR(Player, "cannot create the GPU device: {}", error);
+            if (presenting) { // a real window: tell the player what is missing
+                stok::showFatalMessage("Stokbrot cannot start", "The graphics device could not be set up:\n" + error);
+            }
             return finish(EXIT_RUNTIME_FAILURE);
         }
         const stok::GpuDeviceInfo &device = gpu->info();
