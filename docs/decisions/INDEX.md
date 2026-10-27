@@ -111,5 +111,5 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [105](105-lightmaps-runtime.md) | Lightmaps at runtime | accepted (Task 11.9c) |
 | [106](106-volumetric-fog.md) | Volumetric fog | accepted (Task 11.10) |
 | [107](107-lightmap-fixes.md) | Lightmap fixes | accepted (fixes to Tasks 11.9b and 11.9c) |
-| 108 | (no file) gameplay wiring shared by the player and the editor's Play; cited in code | note missing |
+| [108](108-shared-gameplay-glue.md) | Shared gameplay glue for the player and the editor's Play | accepted (editor round 2) |
 | [109](109-editor-primitives-and-scene-files.md) | editor scene files, Play in Player, primitives | accepted |
