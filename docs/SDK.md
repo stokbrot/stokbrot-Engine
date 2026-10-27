@@ -30,7 +30,21 @@ The SDK folder holds `bin\` (stok_editor.exe, stok_player.exe, stok_cooker.exe, 
 
     C:\stokbrot-sdk\bin\stok_player.exe --project C:\games\MyGame
 
-Or open the project in `stok_editor.exe`. The module's components show in the inspector; its systems run in Play.
+Or open the project in `stok_editor.exe`. The module's components show in the inspector; its systems run in Play. In the editor the code rebuilds when you save a file under `code/src/`.
+
+## Write game code
+
+One header, `#include "stok/game.hpp"`, is enough. A component is a struct with optional hooks (`start`, `earlyUpdate`, `update`, `frame`, `event`) and one `STOK_COMPONENT` line that lists its fields (decision 117):
+
+    #include "stok/game.hpp"
+
+    struct Spin {
+        float degreesPerSecond = 90.0f;
+        void update(game::Entity self, float dt) { self.rotateY(degreesPerSecond * dt); }
+    };
+    STOK_COMPONENT(Spin, degreesPerSecond)
+
+The tutorial `TUTORIAL_CODE_FROM_SCRATCH.md` builds a counter, a spinner, a bobber, a door and a button this way. Systems written with `stok::ModulePart` stay available for logic across entities.
 
 ## Ship it
 

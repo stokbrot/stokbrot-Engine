@@ -218,7 +218,8 @@ Windowed checks, on the real PC after rebuilding and re-installing the SDK (`cma
 - **U4 Snapping:** magnet on: Move snaps to 0.5 m, Rotate to 15 degrees, Scale to 0.1; Ctrl flips it. Does it feel right?
 - **U5 Delete:** Delete Scene... and asset Delete go to the Recycle Bin and can be restored; the start scene is refused.
 - **U6 Input tab:** Project Settings > Input: add a binding with press-a-key, save, Play uses it.
-- **U7 Code workflow:** Code > New Component (Door, a few fields), Ctrl+B (first build takes about a minute), double-click a deliberate error in the Console, fix it, the status bar says the module reloaded and the component is in Add Component. Report every step that needed guessing.
+- **U7 Code workflow:** Code > New Component (Door, a few fields), save (the first build takes about a minute and starts by itself; Ctrl+B also works), double-click a deliberate error in the Console, fix it and save, the status bar says the module reloaded and the component is in Add Component. Report every step that needed guessing.
+- **G1 to G3 Simple game code:** follow docs/TUTORIAL_CODE_FROM_SCRATCH.md in VS Code (open `code/`): `self.` completes with the engine API, saving rebuilds and reloads while the editor runs, the cube spins/bobs and the button opens the door. Report every step that needed guessing.
 
 ## 6. Things that need other machines or tools
 

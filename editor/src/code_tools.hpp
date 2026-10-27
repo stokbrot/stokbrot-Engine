@@ -24,8 +24,8 @@ std::string validateCodeName(const std::string &name);
 // Checks the component name and every field name (valid, unique).
 std::string validateComponent(const std::string &name, const std::vector<ComponentField> &fields);
 
-// The text of code/src/<name>.cpp: the struct, its registration as "<ident>.<Name>", an empty system with a "your code here" comment and the
-// stok::ModulePart that makes module.cpp pick it up.
+// The text of code/src/<name>.cpp: #include "stok/game.hpp", the struct with its fields, an empty update(game::Entity, float) with a "your code here"
+// comment and STOK_COMPONENT(Name, fields...) (decision 117). `ident` is unused: STOK_COMPONENT names the component after the module.
 std::string generateComponentSource(const std::string &ident, const std::string &name, const std::vector<ComponentField> &fields);
 
 // Writes code/src/<name>.cpp under `codeDirectory`. Refuses an existing file. False and a message on failure; `written` gets the path.

@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="stok_sdk_") as tmp:
     project = games / "Sdk Game"
     check("the editor makes a project from the game_code template", r.returncode == 0 and (project / "code" / "CMakeLists.txt").exists(), r.stdout[-400:] + r.stderr[-400:])
     module_cpp = (project / "code" / "src" / "spin.cpp").read_text() if (project / "code" / "src" / "spin.cpp").exists() else ""
-    check("{{ident}} became Sdk_Game in the code and no placeholder is left", "Sdk_Game.Spin" in module_cpp and "{{" not in module_cpp, module_cpp[:300])
+    check("no placeholder is left and Spin uses STOK_COMPONENT", "STOK_COMPONENT(Spin" in module_cpp and "{{" not in module_cpp, module_cpp[:300])
 
     build = tmp / "code_build"
     r = run(["cmake", "-S", project / "code", "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_PREFIX_PATH={sdk}"])

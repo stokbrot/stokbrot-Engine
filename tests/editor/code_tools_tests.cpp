@@ -54,10 +54,11 @@ TEST_CASE("generateComponentSource writes struct registration system and part") 
     CHECK(contains(text, "float speed = 0.0f;"));
     CHECK(contains(text, "glm::vec3 offset = {0.0f, 0.0f, 0.0f};"));
     CHECK(contains(text, "std::string label = {};"));
-    CHECK(contains(text, "registerComponent<Door>(\"mygame.Door\")"));
-    CHECK(contains(text, ".field(\"open\", &Door::open)"));
+    CHECK(contains(text, "#include \"stok/game.hpp\""));
+    CHECK(contains(text, "void update(game::Entity self, float dt)"));
     CHECK(contains(text, "your code here"));
-    CHECK(contains(text, "stok::ModulePart part{registerTypes, registerSystems};"));
+    CHECK(contains(text, "STOK_COMPONENT(Door, speed, open, offset, label)"));
+    CHECK(contains(generateComponentSource("mygame", "Tag", {}), "STOK_COMPONENT(Tag)"));
 }
 
 TEST_CASE("writeComponentFile writes src name cpp and refuses an existing file") {
