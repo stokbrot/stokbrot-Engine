@@ -65,18 +65,13 @@ Own targets call `stok_target_defaults(<target>)` (cmake/StokTargetDefaults.cmak
 - Vulkan validation must report ZERO errors in every run
 
 ## Where the project stands (read this first in a new session)
-Phases 0 to 4 are done (core, platform, input, Vulkan renderer, asset pipeline: cooker, materials, async asset manager, hot reload, Sponza,
-a player-only fly camera, and Phase 4: EnTT world with stages, transforms/hierarchy, render list + `runtime` module, reflection, `.scene` files, prefabs,
-event bus, game-defined components).
-Phases 5 (lighting, materials, render graph), 6 (editor) and 7 (gameplay foundations: input actions, debug draw, Jolt physics, character
-controller, camera rig, animation and GPU skinning, audio, navigation, crowd) are done. Open 🧑 checks are in docs/HUMAN_CHECKS.md (7a/7b feel and
-listening, the Phase 6 editor gate). Phase 8 (decision 059, no Lua) is done: the engine is a DLL, game code is a hot-reloadable C++ module
-(`stok/game/game_module.hpp`), data files in `project://data` reload on change (`DataStore`, decision 064), and fps_game uses only the gameplay
-façade (`stok/game/gameplay.hpp`, decision 065; check_deps enforces it). Known gap: the player does not connect physics or audio to the façade yet.
-Phase 11 (advanced visuals behind cvars and the quality presets low/medium/high/ultra: TAA, FSR 1 render scale, clustered lights, decals, GPU particles,
-GTAO, reflection probes, SSR, GPU-baked lightmaps, volumetric fog; Graphics block in the settings menu) is done; its report with the frame-time table is in docs/TASKS.md, the
-visual-quality gate is in docs/HUMAN_CHECKS.md (11). Next: see docs/TASKS.md Phase 12.
-The phase reports, deviations and open issues are at the end of Phase 1, 3 and 4 in @docs/TASKS.md; how things work is in docs/ARCHITECTURE.md; by-hand checks are in docs/HUMAN_CHECKS.md.
+Phases 0 to 11 are done: core, platform, Vulkan renderer (render graph, PBR, shadows, post chain, TAA/FSR1, clustered lights, decals, particles, GTAO,
+probes, SSR, lightmaps, fog, quality presets), asset pipeline (cooker, async manager, hot reload), EnTT world with reflection and `.scene` files, editor,
+gameplay foundations (input actions, Jolt physics, character, animation, audio, navigation), engine as a DLL with a hot-reloadable C++ game module
+(no scripting, decision 059), the gameplay façade (`stok/game/gameplay.hpp`, decision 065) and the fps_game and showcase projects.
+Next: Phase 12 (shipping: pak archives, export, crash reports, SDK) in docs/TASKS.md. Open human checks: docs/HUMAN_CHECKS.md.
+Where to look: task index and open work docs/TASKS.md (finished task reports docs/archive/TASKS_done.md), how things work docs/ARCHITECTURE.md,
+decisions docs/decisions/INDEX.md, editor docs/EDITOR_GUIDE.md. Known gap: the player does not connect physics or audio to the façade yet.
 Gotchas that cost time before:
 - Tests never open windows: the player runs headless and with its own `--user-dir` (see `run()` in tests/player_smoke.py). Never read or write
   the real `%APPDATA%\Stokbrot` in a test.
@@ -95,6 +90,6 @@ Gotchas that cost time before:
 - Known issues / things a human must check
 
 ## Tasks
-The task list lives in @docs/TASKS.md. Task template and agent pitfalls: docs/agent_task_pack.md.
+The task list lives in docs/TASKS.md. Task template and agent pitfalls: docs/agent_task_pack.md.
 
 <!-- TODO(you): add the "scripts command, they don't compute" rule here -->
