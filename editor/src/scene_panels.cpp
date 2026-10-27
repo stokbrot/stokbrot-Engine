@@ -125,6 +125,7 @@ void ScenePanels::drawHierarchy() {
     }
     if (toCreateUnder != entt::null) {
         editing_.select(editing_.createEntity("New Entity", toCreateUnder));
+        beginRename(editing_.selected()); // a new entity is named right away
     }
     if (toDestroy != entt::null) {
         editing_.destroyEntity(toDestroy);
@@ -151,11 +152,13 @@ void ScenePanels::beginRename(Entity entity) {
 void ScenePanels::drawAddEntityItems() {
     if (ImGui::MenuItem("Empty")) {
         editing_.select(editing_.createEntity("New Entity"));
+        beginRename(editing_.selected());
     }
     for (const PrimitiveKind kind : ALL_PRIMITIVES) {
         if (ImGui::MenuItem(primitiveName(kind), nullptr, false,
                             static_cast<bool>(addPrimitive_))) {
             addPrimitive_(kind);
+            beginRename(editing_.selected());
         }
     }
 }
