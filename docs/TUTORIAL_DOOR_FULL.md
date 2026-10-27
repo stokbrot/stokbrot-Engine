@@ -714,8 +714,7 @@ By hand, the same: `C:\stokbrot-sdk\bin\stok_cooker.exe export --project C:\game
 **Test it:** move the folder (or unzip the zip) somewhere else, rename the SDK folder temporarily, and double-click
 `stok_player.exe`. *You see:* the room, the walking, the hint, the door.
 
-**Another PC:** the exported folder uses the Visual C++ runtime. A PC that has never had Visual Studio or a game installed may
-need the *Microsoft Visual C++ Redistributable 2022 (x64)* from Microsoft once. It also needs a graphics card with Vulkan 1.3
+**Another PC:** the export already contains the Visual C++ runtime DLLs, so nothing has to be installed. The PC needs a graphics card with Vulkan 1.3
 and a current driver. (The player shows a message with the reason if it cannot start; crash reports with a `.dmp` file go to
 `%APPDATA%\Stokbrot\crashes`.)
 

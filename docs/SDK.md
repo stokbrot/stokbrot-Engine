@@ -10,7 +10,7 @@ From the engine repository (in a VS 2022 developer shell):
     cmake --build --preset release
     cmake --install build/release --prefix C:\stokbrot-sdk
 
-The SDK folder holds `bin\` (stok_editor.exe, stok_player.exe, stok_cooker.exe, the DLLs, engine_assets, templates), `include\`, `lib\` and `lib\cmake\Stokbrot`.
+The SDK folder holds `bin\` (stok_editor.exe, stok_player.exe, stok_cooker.exe, the DLLs, engine_assets, templates), `include\`, `lib\` and `lib\cmake\Stokbrot`. The MSVC runtime DLLs (about 1.4 MB) are installed into `bin\` too, so the folder runs on a PC without Visual Studio. Use an **x64** shell: a 32-bit shell builds a 32-bit engine.
 
 ## Make a project with code
 

@@ -64,6 +64,9 @@ install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/ DESTINATION bin FILES_MATCHING PATTER
     PATTERN "engine_assets" EXCLUDE PATTERN "shaders" EXCLUDE PATTERN "templates" EXCLUDE)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/bin/engine_assets/ DESTINATION bin/engine_assets) # with the compiled shaders
 install(DIRECTORY templates/ DESTINATION bin/templates)
+# the MSVC runtime next to the exes (the engine is built with /MD), so the SDK folder runs on a PC without Visual Studio
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION bin)
+include(InstallRequiredSystemLibraries)
 configure_package_config_file(cmake/StokbrotConfig.cmake.in ${CMAKE_BINARY_DIR}/StokbrotConfig.cmake INSTALL_DESTINATION lib/cmake/Stokbrot)
 write_basic_package_version_file(${CMAKE_BINARY_DIR}/StokbrotConfigVersion.cmake VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
 install(FILES ${CMAKE_BINARY_DIR}/StokbrotConfig.cmake ${CMAKE_BINARY_DIR}/StokbrotConfigVersion.cmake cmake/StokbrotGameModule.cmake DESTINATION lib/cmake/Stokbrot)
