@@ -8,6 +8,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace stok::editor {
 
@@ -50,6 +51,9 @@ private:
     Entity renaming_ = entt::null;
     bool renameFocus_ = false;
     char renameText_[128] = "";
+    char hierarchyFilter_[64] = "";
+    Entity lastSelected_ = entt::null;
+    std::unordered_set<uint32_t> pendingOpen_; // rows to expand next frame (ancestors of a new selection)
     std::string lastError_;
     std::unordered_map<uint32_t, std::string>
         textEdits_; // by widget id: text being typed that is not a value yet (GUIDs)

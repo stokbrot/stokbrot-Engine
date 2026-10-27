@@ -3,13 +3,16 @@
 #include "gizmo.hpp"
 #include "stok/core/guid.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/scene/components.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
+#include <string_view>
 
 namespace stok::editor {
 
@@ -19,6 +22,30 @@ constexpr const char *ENTITY_PAYLOAD = "stok.entity";
 
 ImVec4 errorColor() {
     return ImVec4(1.0f, 0.45f, 0.4f, 1.0f);
+}
+
+std::string lowerCase(std::string_view text) {
+    std::string out(text);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return out;
+}
+
+// What the row is, from its components (the first that applies).
+std::string kindTag(const entt::registry &registry, Entity entity) {
+    if (registry.all_of<PlayerCamera>(entity)) {
+        return "player";
+    }
+    if (registry.all_of<CameraComponent>(entity)) {
+        return "camera";
+    }
+    if (registry.all_of<LightComponent>(entity)) {
+        return "light";
+    }
+    if (registry.all_of<MeshRenderer>(entity)) {
+        return "mesh";
+    }
+    return "";
 }
 
 } // namespace
@@ -40,40 +67,89 @@ void ScenePanels::drawHierarchy() {
     ImGui::EndDisabled();
     ImGui::Separator();
 
+    ImGui::SetNextItemWidth(-1.0f);
+    ImGui::InputTextWithHint("##hierarchy_search", "Search", hierarchyFilter_,
+                             sizeof(hierarchyFilter_));
     const std::vector<HierarchyRow> rows = editing_.rows();
+    const std::string filter = lowerCase(hierarchyFilter_);
+    const bool filtering = !filter.empty();
     Entity toDestroy = entt::null, toCreateUnder = entt::null;
     std::pair<Entity, Entity> reparent{entt::null, entt::null};
     bool reparentWanted = false;
-    for (const HierarchyRow &row : rows) {
-        ImGui::PushID(static_cast<int>(entt::to_integral(row.entity)));
-        ImGui::Indent(static_cast<float>(row.depth) * 14.0f);
-        if (renaming_ == row.entity) {
-            if (renameFocus_) {
-                ImGui::SetKeyboardFocusHere();
-                renameFocus_ = false;
+
+    // a selection made elsewhere (viewport click) opens the rows above it
+    if (editing_.selected() != lastSelected_) {
+        lastSelected_ = editing_.selected();
+        pendingOpen_.clear();
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].entity != lastSelected_) {
+                continue;
             }
-            const bool done = ImGui::InputText("##rename", renameText_, sizeof(renameText_),
-                                               ImGuiInputTextFlags_EnterReturnsTrue |
-                                                   ImGuiInputTextFlags_AutoSelectAll);
-            if (done || (!ImGui::IsItemActive() && !renameFocus_ && ImGui::IsItemDeactivated())) {
-                if (renameText_[0] != '\0' && editing_.label(row.entity) != renameText_) {
-                    std::string renameError;
-                    editing_.setField(row.entity, "Name", "value",
-                                      FieldValue{std::string(renameText_)}, &renameError);
-                    editing_.endGesture();
+            int wanted = rows[i].depth;
+            for (size_t j = i; j-- > 0 && wanted > 0;) {
+                if (rows[j].depth < wanted) {
+                    wanted = rows[j].depth;
+                    pendingOpen_.insert(entt::to_integral(rows[j].entity));
                 }
-                renaming_ = entt::null;
-            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-                renaming_ = entt::null;
             }
-        } else if (ImGui::Selectable(row.label.c_str(), editing_.selected() == row.entity,
-                                     ImGuiSelectableFlags_AllowDoubleClick)) {
-            editing_.select(row.entity);
-            if (ImGui::IsMouseDoubleClicked(0)) {
-                beginRename(row.entity);
-            }
+            break;
         }
-        ImGui::Unindent(static_cast<float>(row.depth) * 14.0f);
+    }
+
+    const ImU32 tagColor = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    int openLevels = 0;   // TreePush calls not yet popped
+    int hiddenBelow = -1; // rows deeper than this belong to a collapsed row
+    int shown = 0;
+    for (size_t index = 0; index < rows.size(); ++index) {
+        const HierarchyRow &row = rows[index];
+        if (!filtering) {
+            while (openLevels > row.depth) {
+                ImGui::TreePop();
+                --openLevels;
+            }
+            if (hiddenBelow >= 0 && row.depth > hiddenBelow) {
+                continue;
+            }
+            hiddenBelow = -1;
+        } else if (lowerCase(row.label).find(filter) == std::string::npos) {
+            continue;
+        }
+        ++shown;
+        int children = 0;
+        for (size_t next = index + 1; next < rows.size() && rows[next].depth > row.depth; ++next) {
+            children += rows[next].depth == row.depth + 1 ? 1 : 0;
+        }
+        const bool leaf = filtering || children == 0;
+
+        ImGui::PushID(static_cast<int>(entt::to_integral(row.entity)));
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow |
+                                   ImGuiTreeNodeFlags_SpanFullWidth |
+                                   ImGuiTreeNodeFlags_DrawLinesToNodes;
+        if (leaf) {
+            flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        }
+        if (editing_.selected() == row.entity) {
+            flags |= ImGuiTreeNodeFlags_Selected;
+        }
+        if (const auto pending = pendingOpen_.find(entt::to_integral(row.entity));
+            pending != pendingOpen_.end()) {
+            ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+            pendingOpen_.erase(pending);
+        } else {
+            ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        }
+        const bool renamingRow = renaming_ == row.entity;
+        const std::string title = renamingRow ? std::string("###node") : row.label + "###node";
+        const bool open = ImGui::TreeNodeEx(title.c_str(), flags);
+        const bool opened = open && !leaf;
+        const ImVec2 itemMin = ImGui::GetItemRectMin();
+        const ImVec2 itemMax = ImGui::GetItemRectMax();
+        if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
+            editing_.select(row.entity);
+        }
+        if (!renamingRow && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+            beginRename(row.entity);
+        }
         if (ImGui::BeginDragDropSource()) {
             ImGui::SetDragDropPayload(ENTITY_PAYLOAD, &row.entity, sizeof(Entity));
             ImGui::TextUnformatted(row.label.c_str());
@@ -102,7 +178,53 @@ void ScenePanels::drawHierarchy() {
             }
             ImGui::EndPopup();
         }
+        // kind tag and child count, right-aligned and dim
+        std::string tag = kindTag(editing_.world().registry(), row.entity);
+        if (children > 0) {
+            tag += (tag.empty() ? "" : " | ") + std::to_string(children);
+        }
+        if (!tag.empty()) {
+            const float width = ImGui::CalcTextSize(tag.c_str()).x;
+            ImGui::GetWindowDrawList()->AddText(ImVec2(itemMax.x - width - 6.0f, itemMin.y),
+                                                tagColor, tag.c_str());
+        }
+        if (renamingRow) {
+            ImGui::SetCursorScreenPos(
+                ImVec2(itemMin.x + ImGui::GetTreeNodeToLabelSpacing(), itemMin.y));
+            if (renameFocus_) {
+                ImGui::SetKeyboardFocusHere();
+                renameFocus_ = false;
+            }
+            const bool done = ImGui::InputText("##rename", renameText_, sizeof(renameText_),
+                                               ImGuiInputTextFlags_EnterReturnsTrue |
+                                                   ImGuiInputTextFlags_AutoSelectAll);
+            if (done || (!ImGui::IsItemActive() && !renameFocus_ && ImGui::IsItemDeactivated())) {
+                if (renameText_[0] != '\0' && editing_.label(row.entity) != renameText_) {
+                    std::string renameError;
+                    editing_.setField(row.entity, "Name", "value",
+                                      FieldValue{std::string(renameText_)}, &renameError);
+                    editing_.endGesture();
+                }
+                renaming_ = entt::null;
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+                renaming_ = entt::null;
+            }
+        }
         ImGui::PopID();
+        if (!filtering) {
+            if (opened) {
+                ++openLevels;
+            } else if (!leaf) {
+                hiddenBelow = row.depth;
+            }
+        }
+    }
+    while (openLevels > 0) {
+        ImGui::TreePop();
+        --openLevels;
+    }
+    if (!rows.empty() && shown == 0) {
+        ImGui::TextDisabled("No entity matches.");
     }
     if (rows.empty()) {
         ImGui::TextDisabled("The scene is empty.");
