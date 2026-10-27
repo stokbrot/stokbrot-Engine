@@ -106,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # templates: no window, no GPU
     listing = run("--list-templates")
-    check("--list-templates lists the empty template", listing.returncode == EXIT_OK and listing.stdout.startswith("empty\tEmpty\t"), listing.stdout + listing.stderr)
+    check("--list-templates lists the one default template", listing.returncode == EXIT_OK and listing.stdout.startswith("default\tDefault\t"), listing.stdout + listing.stderr)
     projects = tmp / "projects"
     created = run("--new-project", "GoldenProject", "--dir", str(projects))
     project_file = projects / "GoldenProject" / "GoldenProject.stokproj"
@@ -440,11 +440,34 @@ with tempfile.TemporaryDirectory() as tmp:
     check("the editor opens the project's game module (1 component, 1 system)", with_module.returncode == EXIT_OK and c.get("game.module.loaded") == 1
           and c.get("game.module.components") == 10 and c.get("game.module.systems") == 12 and c.get("game.module.refused") == 0, str(c))
 
-    # Decision 118: build on save. A project from the Game Code template has code but no built module: the editor starts the first build by itself
-    # (it fails here, this editor is not an installed SDK, but it was requested), and a saved file under code/src/ requests the next one after
-    # the debounce. With editor.code.auto_build off nothing is requested.
-    run("--new-project", "AutoBuild", "--dir", str(projects), "--template", "game_code")
+    # Decision 119: every project has the code scaffold (code/ with module.cpp and settings.gameModule), but a project with nothing but module.cpp
+    # builds nothing when it opens. Decision 118: build on save. The first New Component writes src/spin.cpp, which counts as a saved file and
+    # requests a build (it fails here, this editor is not an installed SDK, but it was requested); a saved file requests the next one after the
+    # debounce. With editor.code.auto_build off nothing is requested.
+    for alias in ("game_code", "empty"):
+        check(f"the old template id {alias} still creates a project", run("--new-project", "Alias_" + alias, "--dir", str(projects), "--template", alias).returncode == EXIT_OK
+              and (projects / ("Alias_" + alias) / "code" / "src" / "module.cpp").exists())
+    run("--new-project", "AutoBuild", "--dir", str(projects))
     auto_file = projects / "AutoBuild" / "AutoBuild.stokproj"
+    check("a new project has the code scaffold and settings.gameModule", (projects / "AutoBuild" / "code" / "CMakeLists.txt").exists()
+          and json.loads(auto_file.read_text(encoding="utf-8"))["settings"]["gameModule"] == "AutoBuild")
+    idle_run = run(*common, "--project", str(auto_file), "--frames", "60")
+    c = counters(stats)
+    check("a project with only module.cpp requests no build when it opens", idle_run.returncode == EXIT_OK and c.get("editor.code.auto_builds") == 0, str({k: v for k, v in c.items() if "code" in k}))
+    old_style = projects / "OldStyle"
+    run("--new-project", "OldStyle", "--dir", str(projects))
+    shutil.rmtree(old_style / "code")
+    old_json = json.loads((old_style / "OldStyle.stokproj").read_text(encoding="utf-8"))
+    del old_json["settings"]["gameModule"]
+    (old_style / "OldStyle.stokproj").write_text(json.dumps(old_json), encoding="utf-8")
+    component_run = run(*common, "--project", str(old_style / "OldStyle.stokproj"), "--frames", "3000", "--test-do", "5:new_component:Spin")
+    c = counters(stats)
+    check("New Component in a project without code adds the scaffold, sets gameModule and writes the component",
+          component_run.returncode == EXIT_OK and (old_style / "code" / "src" / "spin.cpp").exists() and (old_style / "code" / "CMakeLists.txt").exists()
+          and json.loads((old_style / "OldStyle.stokproj").read_text(encoding="utf-8"))["settings"].get("gameModule") == "OldStyle"
+          and c.get("editor.code.components_created") == 1 and c.get("editor.code.auto_builds") == 1,
+          str({k: v for k, v in c.items() if "code" in k}) + component_run.stdout[-400:])
+    shutil.copy(old_style / "code" / "src" / "spin.cpp", projects / "AutoBuild" / "code" / "src" / "spin.cpp") # now AutoBuild has code to build
     auto_run = run(*common, "--project", str(auto_file), "--frames", "3000", "--test-do", "10:touch_code:src/spin.cpp")
     c = counters(stats)
     check("opening a project without a built module requests the first build, a saved file requests another",

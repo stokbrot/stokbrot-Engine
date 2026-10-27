@@ -203,7 +203,7 @@ Note what needs tuning (cvar and the value you prefer); the defaults and the pre
 - **Crash message box (12.3):** `stok_player.exe --crash-test exception` (windowed). Expect a message box naming the crash folder; open the `.dmp` and `.log`
   there; `python tools/symbolize_dump.py <dmp> build\devin` (needs cdb) shows a `stok::` stack. Tell me how the text reads.
 - **No GPU message (12.3):** `set STOK_TEST_FAIL_GPU=1` and start the player windowed: readable message, exit code 4.
-- **SDK from a fresh folder (12.4):** follow docs/SDK.md in an empty folder (install from the release build, create a project from the `game_code` template,
+- **SDK from a fresh folder (12.4):** follow docs/SDK.md in an empty folder (install from the release build, create a project (`--new-project`),
   build, run). Report every step that needed guessing.
 - **Editor File > Export Game (12.2):** export from the editor to a new folder; the Console shows the cooker output and the folder runs.
 - **Still open:** the Play-in-player crash from before Phase 12: rerun it, then send the newest `.log` from `%APPDATA%\Stokbrot\crashes`.

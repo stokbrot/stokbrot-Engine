@@ -217,6 +217,18 @@ bool isCompilerMessage(const std::string &text, bool *isError) {
     return false;
 }
 
+bool hasComponentSources(const fs::path &projectRoot) {
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(codeDirectoryOf(projectRoot) / "src", fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        std::error_code fileError;
+        if (it->is_regular_file(fileError) && it->path().extension() == ".cpp" && it->path().filename() != "module.cpp") {
+            return true;
+        }
+    }
+    return false;
+}
+
 fs::path codeDirectoryOf(const fs::path &projectRoot) {
     return projectRoot / "code";
 }

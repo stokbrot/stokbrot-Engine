@@ -44,6 +44,8 @@ bool isCompilerMessage(const std::string &text, bool *isError);
 
 // The module code folder of a project: <project>/code.
 std::filesystem::path codeDirectoryOf(const std::filesystem::path &projectRoot);
+// True when code/src/ holds a .cpp besides module.cpp (the scaffold alone has nothing to build yet, decision 119).
+bool hasComponentSources(const std::filesystem::path &projectRoot);
 // The SDK folder the editor belongs to: <exe folder>/.. when it has lib/cmake/Stokbrot. Empty if this editor is not an installed SDK.
 std::filesystem::path findSdkRoot(const std::filesystem::path &editorDirectory);
 // vcvars64.bat of the newest Visual Studio found through vswhere (or the usual install folders). Empty if none.

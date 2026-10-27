@@ -25,6 +25,7 @@ add_custom_target(stok_engine_assets ALL
 
 # templates/ next to the executables (build/<preset>/bin/templates); the editor creates projects from them (Task 6.1)
 add_custom_target(stok_templates ALL
+    COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_BINARY_DIR}/bin/templates
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/templates ${CMAKE_BINARY_DIR}/bin/templates
     COMMENT "Copying templates")
 

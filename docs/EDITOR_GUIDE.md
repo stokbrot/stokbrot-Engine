@@ -9,10 +9,10 @@ editor is built is in [ARCHITECTURE.md](ARCHITECTURE.md), section "The editor".
 Run `build\dev\bin\stok_editor.exe`. With no arguments you get the **project browser**:
 
 * **Recent projects** (click to open), a path box (a `.stokproj` file or its folder), and **New project**: name,
-  location (default `Documents\Stokbrot Projects`) and template. There is one template, `empty`: a scene
-  `scenes/main.scene` with a `Main Camera` and a `Sun`.
+  location (default `Documents\Stokbrot Projects`). Every project is the same: a scene
+  `scenes/main.scene` with a `Main Camera` and a `Sun`, and a `code/` folder ready for **Code > New Component**.
 * From the command line: `stok_editor --project path\to\Game.stokproj`, or without a window
-  `stok_editor --new-project MyGame [--template empty] [--dir D]`.
+  `stok_editor --new-project MyGame [--dir D]`.
 
 The window title and the status bar show the project name. A trailing ` *` means the scene has unsaved changes.
 

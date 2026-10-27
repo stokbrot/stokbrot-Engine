@@ -5,7 +5,7 @@ You write five small components (a counter, a spinner, a bobber, a door, a butto
 sliding door opens when you press **E** next to a button.
 
 Needed: the editor started from the installed SDK (see [SDK.md](SDK.md)), Visual Studio's "Desktop development with C++" tools,
-and a project made from the **Game Code** template (**File > New Project**). Here the project is called `MyGame`. Basic C++
+and a new project (**File > New Project**). Here the project is called `MyGame`. Basic C++
 helps (what a `struct`, a `float` and an `if` are); each line is explained anyway.
 
 Contents: [0 Big picture](#0-the-big-picture) / [1 Counter](#1-a-counter-your-first-component) /
@@ -152,7 +152,7 @@ struct Spin {
 STOK_COMPONENT(Spin, degreesPerSecond)
 ```
 
-This is the sample `spin.cpp` of the template. `self.rotateY(degrees)` turns the entity around its own vertical axis. The amount
+Make it with **Code > New Component... > Spin** and replace the generated file with this. `self.rotateY(degrees)` turns the entity around its own vertical axis. The amount
 is `degreesPerSecond * dt`: speed times time is distance, the same idea as the meters above. Add a cube
 (**Entity > Add > Cube**), **Add Component > MyGame.Spin**, Play: it turns once in 4 seconds. Change `degreesPerSecond` in the
 Inspector while playing.

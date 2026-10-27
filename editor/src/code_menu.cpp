@@ -62,6 +62,10 @@ void CodeMenu::setProject(const fs::path &root, const std::string &moduleName, c
 }
 
 void CodeMenu::openSource(const std::string &file, int line) {
+    if (!openSourceEnabled_) {
+        STOK_LOG_INFO(CodeLog, "open {}:{} (headless: not opened)", file, line);
+        return;
+    }
 #ifdef _WIN32
     if (codeOnPath()) {
         const std::wstring arguments = L"/c code -g \"" + widen(file) + L":" + std::to_wstring(line > 0 ? line : 1) + L"\"";
@@ -88,19 +92,33 @@ void CodeMenu::openCodeFolder() {
 #endif
 }
 
-bool CodeMenu::createComponent(const std::string &name, const std::vector<ComponentField> &fields, std::string *error) {
-    STOK_PROFILE_ZONE("code new component");
-    if (projectRoot_.empty() || moduleName_.empty()) {
+bool CodeMenu::ensureCode(std::string *error) {
+    if (projectRoot_.empty()) {
         if (error) {
-            *error = "This project has no game module (settings.gameModule). Create the project from the Game Code template.";
+            *error = "no project is open.";
         }
         return false;
     }
     std::error_code ec;
-    if (!fs::exists(codeDirectoryOf(projectRoot_) / "CMakeLists.txt", ec)) {
-        if (error) {
-            *error = "This project has no code folder. Create the project from the Game Code template.";
+    if (!moduleName_.empty() && fs::exists(codeDirectoryOf(projectRoot_) / "CMakeLists.txt", ec)) {
+        return true;
+    }
+    std::string module;
+    if (!ensureCode_ || !ensureCode_(&module, error)) {
+        if (error && error->empty()) {
+            *error = "this project has no game code and it cannot be added here.";
         }
+        return false;
+    }
+    moduleName_ = module;
+    sources_ = takeSnapshot();
+    sourcesDirty_ = false;
+    return true;
+}
+
+bool CodeMenu::createComponent(const std::string &name, const std::vector<ComponentField> &fields, std::string *error) {
+    STOK_PROFILE_ZONE("code new component");
+    if (!ensureCode(error)) {
         return false;
     }
     fs::path written;
@@ -135,11 +153,11 @@ bool CodeMenu::startBuild(std::string *error) {
     if (build_.running()) {
         return fail("a build is running already.");
     }
-    const fs::path code = codeDirectoryOf(projectRoot_);
-    std::error_code ec;
-    if (!fs::exists(code / "CMakeLists.txt", ec)) {
-        return fail("this project has no code folder (code/CMakeLists.txt). Create it from the Game Code template.");
+    std::string ensureError;
+    if (!ensureCode(&ensureError)) {
+        return fail(ensureError);
     }
+    const fs::path code = codeDirectoryOf(projectRoot_);
     const fs::path sdk = findSdkRoot(editorDirectory_);
     if (sdk.empty()) {
         return fail("this editor is not an installed SDK (no lib/cmake/Stokbrot next to it), so it cannot build a module. See docs/SDK.md.");

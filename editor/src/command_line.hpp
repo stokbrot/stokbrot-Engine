@@ -54,7 +54,7 @@ struct CommandLine {
     bool listTemplates = false; // --list-templates: id, name and description of every template
     std::optional<std::string> newProject; // --new-project NAME: create <dir>/NAME from --template
                                            // and print the .stokproj path
-    std::string templateId = "empty";      // --template ID
+    std::string templateId = "default";    // --template ID (empty and game_code are old names of default)
     std::optional<std::filesystem::path>
         directory; // --dir PATH: where the project folder goes (default: the current folder)
     std::optional<std::filesystem::path>

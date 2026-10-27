@@ -121,6 +121,95 @@ bool isValidProjectName(std::string_view name, std::string *why) {
     return true;
 }
 
+std::string canonicalTemplateId(std::string_view id) {
+    return id == "empty" || id == "game_code" ? std::string(DEFAULT_TEMPLATE_ID) : std::string(id);
+}
+
+std::string projectIdentifier(std::string_view name) {
+    std::string ident(name);
+    for (char &c : ident) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+            c = '_';
+        }
+    }
+    if (ident.empty() || std::isdigit(static_cast<unsigned char>(ident.front()))) {
+        ident.insert(ident.begin(), '_');
+    }
+    return ident;
+}
+
+bool copyTemplateFolder(const fs::path &source, const fs::path &destinationRoot, std::string_view name, std::string *error) {
+    const auto fail = [&](std::string message) {
+        if (error != nullptr) {
+            *error = std::move(message);
+        }
+        return false;
+    };
+    std::error_code ec;
+    const std::string version = engineVersion();
+    const std::string ident = projectIdentifier(name);
+    fs::create_directories(destinationRoot, ec);
+    for (const fs::directory_entry &entry : fs::recursive_directory_iterator(source, ec)) {
+        std::error_code entryError;
+        const fs::path relative = fs::relative(entry.path(), source, entryError);
+        if (relative == "template.cfg") {
+            continue;
+        }
+        std::string fileName = relative.generic_string();
+        replaceAll(fileName, "__name__", name);
+        const fs::path destination = destinationRoot / fs::path(fileName);
+        if (entry.is_directory()) {
+            fs::create_directories(destination, entryError);
+        } else if (entry.is_regular_file() && !fs::exists(destination, entryError)) {
+            fs::create_directories(destination.parent_path(), entryError);
+            bool copied = false;
+            if (isTextFile(entry.path())) {
+                if (std::optional<std::string> text = readAll(entry.path())) {
+                    replaceAll(*text, "{{name}}", name);
+                    replaceAll(*text, "{{ident}}", ident);
+                    replaceAll(*text, "{{engineVersion}}", version);
+                    copied = writeAll(destination, *text);
+                }
+            } else {
+                copied = fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, entryError);
+            }
+            if (!copied) {
+                return fail("cannot write '" + destination.string() + "'");
+            }
+        }
+        if (entryError) {
+            return fail(entryError.message());
+        }
+    }
+    if (ec) { // the iterator itself failed (the folder is gone)
+        return fail("cannot read '" + source.string() + "': " + ec.message());
+    }
+    return true;
+}
+
+bool addCodeScaffold(const fs::path &templatesRoot, const fs::path &projectRoot, std::string_view name, std::string *module, std::string *error) {
+    STOK_PROFILE_ZONE("add code scaffold");
+    if (module != nullptr) {
+        *module = projectIdentifier(name);
+    }
+    std::error_code ec;
+    if (fs::exists(projectRoot / "code" / "CMakeLists.txt", ec)) {
+        return true;
+    }
+    const fs::path source = templatesRoot / std::string(DEFAULT_TEMPLATE_ID) / "code";
+    if (!fs::is_directory(source, ec)) {
+        if (error != nullptr) {
+            *error = "the template folder '" + source.string() + "' is missing, so the game code cannot be added";
+        }
+        return false;
+    }
+    if (!copyTemplateFolder(source, projectRoot / "code", name, error)) {
+        return false;
+    }
+    STOK_LOG_INFO(Editor, "added the game code scaffold to '{}' (module {})", projectRoot.string(), projectIdentifier(name));
+    return true;
+}
+
 CreateProjectResult createProjectFromTemplate(const TemplateInfo &projectTemplate, const fs::path &parent, std::string_view name) {
     STOK_PROFILE_ZONE("create project");
     CreateProjectResult result;
@@ -155,53 +244,10 @@ CreateProjectResult createProjectFromTemplate(const TemplateInfo &projectTemplat
         createdTarget = true;
     }
 
-    const std::string version = engineVersion();
-    // {{ident}}: the name as a C++ / CMake identifier (a game module's name, Task 12.4)
-    std::string ident(name);
-    for (char &c : ident) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
-            c = '_';
-        }
-    }
-    if (std::isdigit(static_cast<unsigned char>(ident.front()))) {
-        ident.insert(ident.begin(), '_');
-    }
-    for (const fs::directory_entry &entry : fs::recursive_directory_iterator(projectTemplate.folder, error)) {
-        const fs::path relative = fs::relative(entry.path(), projectTemplate.folder, error);
-        if (relative == "template.cfg") {
-            continue;
-        }
-        std::string fileName = relative.generic_string();
-        replaceAll(fileName, "__name__", name);
-        const fs::path destination = target / fs::path(fileName);
-        if (entry.is_directory()) {
-            fs::create_directories(destination, error);
-        } else if (entry.is_regular_file()) {
-            fs::create_directories(destination.parent_path(), error);
-            bool copied = false;
-            if (isTextFile(entry.path())) {
-                if (std::optional<std::string> text = readAll(entry.path())) {
-                    replaceAll(*text, "{{name}}", name);
-                    replaceAll(*text, "{{ident}}", ident);
-                    replaceAll(*text, "{{engineVersion}}", version);
-                    copied = writeAll(destination, *text);
-                }
-            } else {
-                copied = fs::copy_file(entry.path(), destination, fs::copy_options::overwrite_existing, error);
-            }
-            if (!copied) {
-                undo();
-                return fail("cannot write '" + destination.string() + "'", false);
-            }
-        }
-        if (error) {
-            undo();
-            return fail("cannot copy the template '" + projectTemplate.id + "': " + error.message(), false);
-        }
-    }
-    if (error) { // the iterator itself failed (the template folder is gone)
+    std::string copyError;
+    if (!copyTemplateFolder(projectTemplate.folder, target, name, &copyError)) {
         undo();
-        return fail("cannot read the template '" + projectTemplate.id + "': " + error.message(), false);
+        return fail("cannot copy the template '" + projectTemplate.id + "': " + copyError, false);
     }
     fs::create_directories(target / "scenes", error);
     fs::create_directories(target / "assets", error);

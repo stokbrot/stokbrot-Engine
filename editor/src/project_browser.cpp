@@ -25,7 +25,6 @@ void copyInto(char *buffer, size_t size, const std::string &text) {
 
 void ProjectBrowser::setTemplates(std::vector<TemplateInfo> templates) {
     templates_ = std::move(templates);
-    templateIndex_ = 0;
 }
 
 void ProjectBrowser::setRecent(std::vector<fs::path> projectFiles) {
@@ -99,23 +98,6 @@ BrowserAction ProjectBrowser::draw() {
     ImGui::BeginChild("create", ImVec2(0.0f, 0.0f));
     ImGui::TextUnformatted("New project");
     ImGui::Spacing();
-    ImGui::TextDisabled("Template");
-    ImGui::SetNextItemWidth(-1.0f);
-    const char *preview = templates_.empty() ? "(no templates found)" : templates_[static_cast<size_t>(templateIndex_)].name.c_str();
-    if (ImGui::BeginCombo("##template", preview)) {
-        for (size_t i = 0; i < templates_.size(); ++i) {
-            if (ImGui::Selectable(templates_[i].name.c_str(), static_cast<int>(i) == templateIndex_)) {
-                templateIndex_ = static_cast<int>(i);
-            }
-        }
-        ImGui::EndCombo();
-    }
-    if (!templates_.empty()) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s", templates_[static_cast<size_t>(templateIndex_)].description.c_str());
-        ImGui::PopStyleColor();
-    }
-    ImGui::Spacing();
     ImGui::TextDisabled("Name");
     ImGui::SetNextItemWidth(-1.0f);
     ImGui::InputText("##name", name_, sizeof(name_));
@@ -136,7 +118,7 @@ BrowserAction ProjectBrowser::draw() {
     if (ImGui::Button("Create project")) {
         action = {.kind = BrowserAction::Kind::Create,
                   .name = name_,
-                  .templateId = templates_[static_cast<size_t>(templateIndex_)].id,
+                  .templateId = std::string(DEFAULT_TEMPLATE_ID),
                   .parent = fs::path(parent_)};
     }
     ImGui::EndDisabled();

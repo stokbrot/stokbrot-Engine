@@ -290,6 +290,18 @@ int runExport(int argc, char **argv) {
         }
     }
     const fs::path binDir = bin ? *bin : fs::absolute(argv[0]).parent_path();
+    if (!moduleName.empty() && !fs::exists(binDir / (moduleName + ".dll"))) {
+        // a new project owns only the empty scaffold module.cpp: nothing to ship, so an unbuilt module is no reason to refuse the export
+        bool hasComponentSources = false;
+        std::error_code sourceError;
+        for (const fs::directory_entry &entry : fs::directory_iterator(loaded.project->rootDirectory() / "code" / "src", sourceError)) {
+            hasComponentSources = hasComponentSources || (entry.path().extension() == ".cpp" && entry.path().filename() != "module.cpp");
+        }
+        if (!hasComponentSources) {
+            std::fprintf(stderr, "stok_cooker: warning: the game module %s is not built and has no components; exporting without it\n", moduleName.c_str());
+            moduleName.clear();
+        }
+    }
     const stok::ExportResult result = stok::exportProject(loaded.project->rootDirectory(), moduleName, binDir, fs::absolute(outArgument), zip);
     if (!result.ok) {
         std::fprintf(stderr, "stok_cooker: export failed: %s\n", result.error.c_str());

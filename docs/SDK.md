@@ -14,9 +14,9 @@ The SDK folder holds `bin\` (stok_editor.exe, stok_player.exe, stok_cooker.exe, 
 
 ## Make a project with code
 
-    C:\stokbrot-sdk\bin\stok_editor.exe --new-project MyGame --dir C:\games --template game_code
+    C:\stokbrot-sdk\bin\stok_editor.exe --new-project MyGame --dir C:\games
 
-(or File > New Project in the editor and pick "Empty with C++ code"). The project folder holds `MyGame.stokproj` (with `settings.gameModule` = `MyGame`), `scenes/`, and `code/` with a CMakeLists.txt and `src/module.cpp`: one component (`MyGame.Spin`) and one system (`spin`).
+(or File > New Project in the editor). Every project has code: the folder holds `MyGame.stokproj` (with `settings.gameModule` = `MyGame`), `scenes/`, and `code/` with a CMakeLists.txt and an empty `src/module.cpp`. Add behaviour with **Code > New Component...** in the editor; it writes `code/src/<Name>.cpp` and builds on save.
 
 ## Build the module
 

@@ -37,6 +37,12 @@ class CodeMenu {
     // Ctrl+B (when no text field has focus)
     void handleShortcuts();
 
+    // Code on demand (decision 119): a project without code/ gets the scaffold the first time code is needed. The editor sets this; it copies
+    // the scaffold, writes settings.gameModule and returns the module name.
+    void setEnsureCode(std::function<bool(std::string *moduleName, std::string *error)> ensure) { ensureCode_ = std::move(ensure); }
+    // True when code/CMakeLists.txt and a module name exist after the call (adds them if missing); false and `error` otherwise.
+    bool ensureCode(std::string *error);
+
     bool startBuild(std::string *error);
 
     // G2 (decision 118): build on save. pollSources() watches code/src/ and code/CMakeLists.txt about every 0.5 s; 0.7 s after the last change
@@ -54,6 +60,8 @@ class CodeMenu {
 
     // Opens a source file at a line in VS Code when `code` is on the PATH, else in the default program. Also used by the Console.
     static void openSource(const std::string &file, int line);
+    // Off in headless runs (tests never open another program's window); openSource then only logs.
+    static void setOpenSourceEnabled(bool enabled) { openSourceEnabled_ = enabled; }
     void openCodeFolder();
 
     // editor.code.builds, .auto_builds, .build_failures, .components_created (+ editor.code_build.* of the process)
@@ -63,8 +71,10 @@ class CodeMenu {
     bool createComponent(const std::string &name, const std::vector<ComponentField> &fields, std::string *error);
 
   private:
+    static inline bool openSourceEnabled_ = true;
     PlayerProcess build_;
     std::function<void(std::string, bool)> notify_;
+    std::function<bool(std::string *, std::string *)> ensureCode_;
     std::filesystem::path projectRoot_;
     std::string moduleName_;
     std::filesystem::path editorDirectory_;

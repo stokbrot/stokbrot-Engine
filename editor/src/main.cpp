@@ -121,9 +121,8 @@ int runTemplateJob(const stok::editor::CommandLine &options, const char *argv0) 
             return templates.empty() ? EXIT_INPUT_FILE : EXIT_OK;
         }
     }
-    const auto found =
-        std::find_if(templates.begin(), templates.end(),
-                     [&](const TemplateInfo &info) { return info.id == options.templateId; });
+    const std::string wantedId = canonicalTemplateId(options.templateId);
+    const auto found = std::find_if(templates.begin(), templates.end(), [&](const TemplateInfo &info) { return info.id == wantedId; });
     if (found == templates.end()) {
         std::fprintf(stderr, "stok_editor: no template '%s' in %s\n", options.templateId.c_str(),
                      root.string().c_str());
@@ -221,6 +220,7 @@ int main(int argc, char **argv) {
     int moduleHostSerial = 0;
     bool moduleReloadPending = false; // a build finished while Play ran: reload after Stop
     CodeMenu codeMenu;                // U7
+    CodeMenu::setOpenSourceEnabled(!options.headless);
     EditorCamera editorCamera;
     stok::RenderLight defaultSun = {.type = stok::LightType::Directional,
                                     .direction = {0.35f, -0.55f, -0.75f},
@@ -564,9 +564,21 @@ int main(int argc, char **argv) {
             const auto moduleSetting = project->setting("gameModule");
             const std::string *moduleName = moduleSetting ? std::get_if<std::string>(&*moduleSetting) : nullptr;
             codeMenu.setProject(project->rootDirectory(), moduleName ? *moduleName : std::string(), executableDirectory(argv[0]));
+            // decision 119: any project can get game code; the first New Component or Build Code adds the scaffold and settings.gameModule
+            codeMenu.setEnsureCode([&](std::string *module, std::string *codeError) {
+                if (!project) {
+                    return false;
+                }
+                const fs::path templatesRoot = options.templatesDir ? *options.templatesDir : executableDirectory(argv[0]) / "templates";
+                if (!stok::editor::addCodeScaffold(templatesRoot, project->rootDirectory(), project->name(), module, codeError)) {
+                    return false;
+                }
+                project->setSetting("gameModule", *module);
+                return project->save(codeError);
+            });
         }
         shell.setCodeMenu([&] { codeMenu.drawMenu(); });
-        if (!moduleBuilt && hasCode && std::get<bool>(cvars.info("editor.code.auto_build")->value)) {
+        if (!moduleBuilt && hasCode && hasComponentSources(project->rootDirectory()) && std::get<bool>(cvars.info("editor.code.auto_build")->value)) {
             codeMenu.startAutoBuild(nullptr);
         }
         const fs::path file = project->rootDirectory() / project->startScene();
@@ -1145,14 +1157,11 @@ int main(int argc, char **argv) {
             const std::vector<TemplateInfo> templates =
                 listTemplates(options.templatesDir ? *options.templatesDir
                                                    : executableDirectory(argv[0]) / "templates");
-            const auto chosen =
-                std::find_if(templates.begin(), templates.end(), [&](const TemplateInfo &info) {
-                    return info.id == browserAction.templateId;
-                });
+            const auto chosen = std::find_if(templates.begin(), templates.end(),
+                                             [&](const TemplateInfo &info) { return info.id == DEFAULT_TEMPLATE_ID; });
             std::string error;
             if (chosen == templates.end()) {
-                browser.setMessage("The template '" + browserAction.templateId + "' is gone.",
-                                   true);
+                browser.setMessage("The project template is missing next to the editor (templates/default).", true);
             } else if (const CreateProjectResult created = createProjectFromTemplate(
                            *chosen, browserAction.parent, browserAction.name);
                        !created.projectFile) {
@@ -1222,6 +1231,11 @@ int main(int argc, char **argv) {
                 }
             } else if (what == "touch_code" && project) { // tests: save a file under code/ (a comment line is appended)
                 std::ofstream(codeDirectoryOf(project->rootDirectory()) / test.arg, std::ios::app) << "\n// touched by --test-do\n";
+            } else if (what == "new_component") { // tests: Code > New Component with this name and no fields (adds the code first, decision 119)
+                std::string componentError;
+                if (!codeMenu.createComponent(test.arg, {}, &componentError)) {
+                    STOK_LOG_ERROR(Editor, "--test-do new_component: {}", componentError);
+                }
             } else if (what == "play_in_player") {
                 launchPlayer();
             } else if (what == "export") {

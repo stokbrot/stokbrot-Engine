@@ -120,6 +120,8 @@ add_executable(stok_tests
     editor/gizmo_tests.cpp
     editor/file_ops_tests.cpp
     editor/code_tools_tests.cpp
+    editor/project_templates_tests.cpp
+    ../editor/src/project_templates.cpp
     editor/input_config_tests.cpp
     ../editor/src/file_ops.cpp
     ../editor/src/code_tools.cpp
@@ -149,6 +151,7 @@ if(STOK_SHARED_ENGINE)
                                                   STOK_TEST_FPS_GAME_PROJECT="${CMAKE_SOURCE_DIR}/projects/fps_game")
 endif()
 # the committed glTF test models (tools/make_test_models.py) the importer tests read
+target_compile_definitions(stok_tests PRIVATE STOK_TEST_TEMPLATES_DIR="${CMAKE_SOURCE_DIR}/templates")
 target_compile_definitions(stok_tests PRIVATE STOK_TEST_ASSETS_DIR="${CMAKE_SOURCE_DIR}/test_assets")
 # the engine shaders and assets the renderer tests load through engine://
 target_compile_definitions(stok_tests PRIVATE STOK_TEST_ENGINE_ASSETS="${CMAKE_BINARY_DIR}/bin/engine_assets")

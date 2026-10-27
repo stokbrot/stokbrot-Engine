@@ -47,7 +47,6 @@ class ProjectBrowser {
     char name_[65] = "NewProject";
     char parent_[512] = "";
     char openPath_[512] = "";
-    int templateIndex_ = 0;
     std::string message_;
     bool messageIsError_ = false;
     int64_t frames_ = 0;
