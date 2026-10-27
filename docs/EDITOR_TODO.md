@@ -4,26 +4,12 @@ Found by driving the editor headless through the real workflows (create a projec
 move things, edit components, save, play, undo). Sizes: S = under a day, M = a few days, L = a week or more.
 Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week, P3 = polish.
 
-## Fixed in this pass (Task 12.x follow-up)
-
-| What | Where |
-|---|---|
-| The viewport model looked transparent (the dockspace window drew a 94% background over the picture) | `editor_shell.cpp`, numeric test in `editor_smoke.py` |
-| Uniform scale: lock toggle on `Transform.scale` and a centre box on the Scale gizmo | `scene_panels.cpp`, `gizmo.cpp`, `viewport_tools.cpp` |
-| No sign that the scene has unsaved changes: the project name and window title now end with ` *`, closing logs a warning | `scene_editing.*` (`revision()`), `editor_scene.*` (`dirty()`), `main.cpp` |
-| No way to look at the selection: F over the viewport focuses it | `viewport_tools.*`, `editor_camera.*` |
-| Delete only worked in the Hierarchy: it now also works over the viewport | `viewport_tools.cpp` |
-| First cook of a big glTF took minutes with no feedback | decision 101 (parallel textures, `--fast`, progress, Cancel) |
-
 ## P1: blocks normal work
 
 | # | Item | Size | Notes |
 |---|---|---|---|
-| 1 | DONE (round 2): close/quit/new/open ask Save / Discard / Cancel | S | `SceneFiles` (editor/src/scene_files.cpp). |
-| 2 | Duplicate (Ctrl+D) DONE; copy/paste still open | S-M | Duplicate = prefab round trip in one undo step. |
-| 3 | DONE (round 2): rename with F2 / double click | S | |
+| 2 | Copy / paste (Ctrl+C / Ctrl+V); duplicate (Ctrl+D) is done | S-M | Duplicate = prefab round trip in one undo step. |
 | 4 | Add Model to Scene places the entity at the origin | S | Place it in front of the editor camera or at the picked ground point. |
-| 5 | DONE (round 2): New Scene / Open Scene (picker) / Save Scene As, start scene dropdown | M | |
 | 6 | Snapping for Move / Rotate / Scale (hold Ctrl, or a toolbar toggle with a step cvar) | S | `Gizmo` is pure maths, so a step is a few lines plus a unit test. |
 | 7 | Multi-selection (Ctrl+click, box select) | M | `SceneEditing` has one `selected_`; gizmo, inspector and undo assume one entity. |
 
@@ -38,7 +24,7 @@ Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week
 | 12 | Array / list fields in the inspector, and `Vec2/Vec4/quat` Euler edge cases | M | Check what game components need before building. |
 | 13 | Edit data files (`project://data`) and game module reload inside the editor | M | The module is loaded once at project open (a library is never unloaded); data files hot reload only in the player. |
 | 14 | Camera bookmarks, "frame all" (Shift+F), top/front/side views | S | Only F on a selection exists. |
-| 15 | Play: game input, facade, physics, audio DONE (round 2, ImGui overlay instead of RmlUi); RmlUi UI in Play still open | M | `runtime/gameplay_glue.hpp` is shared with the player; Play in Player button runs the real player. |
+| 15 | RmlUi UI in Play (the ImGui overlay for prompts and popups is done) | M | `runtime/gameplay_glue.hpp` is shared with the player. |
 | 16 | Undo for Project Settings and CVar edits | S | Both bypass the history by design; at least mark them in the UI. |
 | 17 | Reveal in Explorer, Reimport, Delete asset from the Assets panel | S-M | The Assets panel is read only. Importing is "copy the file into assets/". |
 | 18 | Native file dialogs (open project, add asset) | M | SDL3 has `SDL_ShowOpenFileDialog`; the browser takes a typed path now. |
@@ -65,5 +51,4 @@ Priorities: P1 = you hit it in the first hour, P2 = you hit it in the first week
 
 ## Suggested order
 
-1 (ask before closing), 4 (place in front of the camera), 3 (rename), 2 (duplicate), 6 (snapping), 5 (scenes),
-then 8 and 7. Items 1, 3, 4 and 6 together are about two days and remove most of the daily friction.
+4 (place in front of the camera), 6 (snapping), 2 (copy/paste), then 8, 7 and 15. Items 4 and 6 together are about a day and remove most of the daily friction.
