@@ -16,3 +16,9 @@ CMakeUserPresets.json
 
 # fetched third-party test scenes (Task 3.8)
 /test_assets/external/
+
+# stray outputs: python caches, demo audio and bench output at the repo root
+__pycache__/
+/*.wav
+/perf.json
+/phase*_stats.json
