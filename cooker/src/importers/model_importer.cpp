@@ -1107,7 +1107,10 @@ bool importModel(const Vfs &vfs, std::string_view sourcePath, const ModelImportS
     if (data.error() != fg::Error::None) {
         return fail(error, std::format("cannot read the glTF data: {}", fg::getErrorMessage(data.error())));
     }
-    fg::Parser parser;
+    // Material extensions our PBR model does not use: accepted (a file may mark them required) and
+    // ignored, so such a material imports as plain metallic-roughness.
+    fg::Parser parser(fg::Extensions::KHR_materials_transmission | fg::Extensions::KHR_materials_clearcoat |
+                      fg::Extensions::KHR_materials_ior | fg::Extensions::KHR_materials_volume);
     auto parsed = parser.loadGltf(data.get(), std::filesystem::path(), fg::Options::None);
     if (parsed.error() != fg::Error::None) {
         return fail(error, std::format("invalid glTF: {}", fg::getErrorMessage(parsed.error())));

@@ -91,7 +91,9 @@ with tempfile.TemporaryDirectory(prefix="stok_scene_player_") as tmp:
     check("start scene: zero validation errors and warnings, nothing leaked",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
     check("start scene: the transform update ran (4 entities)", c.get("scene.transforms.updated", 0) >= 4, c)
-    check("start scene: the model's draws were drawn", c.get("render.triangles", 0) > 0, c)
+    # scene meshes go through GPU culling and indirect draws, which render.triangles (CPU-recorded draws) does not count
+    check("start scene: the model's draws were drawn", c.get("render.gpuCull.visible", 0) > 0,
+          {k: v for k, v in c.items() if k.startswith("render.gpuCull") or k == "render.triangles"})
     shot = tmp / "start.png"
     check("start scene: the screenshot shows the crates", shot.exists() and non_black(shot) > 300, shot.exists())
 

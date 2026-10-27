@@ -38,7 +38,9 @@ def check(name, condition, detail=""):
 with tempfile.TemporaryDirectory(prefix="stok_model_golden_") as tmp:
     tmp = Path(tmp)
     project = tmp / "project"
-    shutil.copytree(SANDBOX, project, ignore=shutil.ignore_patterns(".cache"))
+    # the sandbox's own models are left out: the goldens show only the test models copied in below
+    skip = lambda folder, names: [n for n in names if n == ".cache" or (n == "models" and Path(folder).name == "assets")]
+    shutil.copytree(SANDBOX, project, ignore=skip)
     shutil.copytree(MODELS, project / "assets" / "models")
     scan = subprocess.run([COOKER, "scan", "--project", str(project), "--fix"], capture_output=True, text=True, timeout=120)
     check("scan --fix exits 0", scan.returncode == 0, scan.stderr)
