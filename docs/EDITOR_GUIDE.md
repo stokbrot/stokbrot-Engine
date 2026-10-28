@@ -103,7 +103,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 * Data files live in `project://data` (JSON, `DataStore`, decision 064) and reload when they change in the
   **player**. The editor has no data file editor: use a text editor.
 * The editor does not run the game's own systems differently from the player: Play uses the same fixed-tick /
-  frame loop. The physics and audio façade connections are the known gap from the player (see CLAUDE.md).
+  frame loop, and both connect physics, navigation and audio to the façade through `stok/runtime/gameplay_glue.hpp` (decision 108).
 
 ## 7. Cooking, the Assets panel and the console
 

@@ -194,6 +194,9 @@ Deliverables: first check whether the gap is still open (a probe module calls ra
 Acceptance:
   1. ctest --preset dev -R player_facade -> game.raycasts > 0 with a hit, audio voices started > 0, same counters as the editor run.
 Out of scope: new façade functions. Human check: no.
+Status: closed without code. The gap was already closed by decision 108 (player/src/main.cpp calls
+  connectGameplay and connectGameplayAudio); physics_world_scenario (game.raycasts through the façade) and audio_runtime_scenario
+  (game.sounds == 3, audio.runtime.played == 3) prove it and pass. Stale notes removed from CLAUDE.md and EDITOR_GUIDE.md.
 
 TASK 13.2a: Color grading
 Read first: engine/src/render/post.cpp, shaders/post.slang, decision 037, engine/src/render/quality.cpp.
