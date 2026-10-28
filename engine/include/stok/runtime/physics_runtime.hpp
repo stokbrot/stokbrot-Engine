@@ -64,6 +64,11 @@ class STOK_API PhysicsRuntime {
     bool valid() const { return physics_ != nullptr; }
     void install(); // once, before the first tick
     PhysicsWorld *physics() { return physics_.get(); }
+    // The body of an entity's Collider/RigidBody (invalid if it has none); Task 13.3d.
+    PhysicsBodyId bodyOf(Entity entity) const {
+        const auto it = bodies_.find(static_cast<uint32_t>(entity));
+        return it == bodies_.end() ? PhysicsBodyId{} : it->second.body;
+    }
 
     // The two systems' bodies, public for tests.
     void createBodies();

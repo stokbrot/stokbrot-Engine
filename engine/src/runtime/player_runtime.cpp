@@ -106,6 +106,7 @@ void PlayerRuntime::destroyCharacter(Entity entity) {
         physics->destroyCharacter(it->second);
     }
     characters_.erase(it);
+    velocities_.erase(idOf(entity));
     ++stats_.charactersDestroyed;
 }
 
@@ -113,6 +114,37 @@ PhysicsBodyId PlayerRuntime::characterBodyOf(Entity entity) const {
     PhysicsWorld *physics = physics_.physics();
     const auto it = characters_.find(idOf(entity));
     return physics && it != characters_.end() ? physics->characterBody(it->second) : PhysicsBodyId{};
+}
+
+bool PlayerRuntime::setCharacterVelocity(Entity entity, const glm::vec3 &velocity) {
+    const auto it = characters_.find(idOf(entity));
+    if (it == characters_.end() || !it->second.valid() || !std::isfinite(velocity.x + velocity.y + velocity.z)) {
+        return false;
+    }
+    velocities_[idOf(entity)] = velocity;
+    return true;
+}
+
+std::optional<PhysicsCharacterState> PlayerRuntime::characterStateOf(Entity entity) const {
+    PhysicsWorld *physics = physics_.physics();
+    const auto it = characters_.find(idOf(entity));
+    if (!physics || it == characters_.end() || !it->second.valid()) {
+        return std::nullopt;
+    }
+    return physics->characterState(it->second);
+}
+
+bool PlayerRuntime::teleportCharacter(Entity entity, const glm::vec3 &feet) {
+    PhysicsWorld *physics = physics_.physics();
+    const auto it = characters_.find(idOf(entity));
+    if (!physics || it == characters_.end() || !it->second.valid() || !physics->teleportCharacter(it->second, feet)) {
+        return false;
+    }
+    velocities_[idOf(entity)] = glm::vec3(0.0f);
+    if (Transform *transform = world_.registry().try_get<Transform>(entity)) {
+        transform->position = feet;
+    }
+    return true;
 }
 
 void PlayerRuntime::createCharacters() {
@@ -174,6 +206,17 @@ void PlayerRuntime::move(double dt) {
         }
         PhysicsCharacterInput input;
         bool running = false;
+        if (controller.customMovement) { // game code owns the velocity (decision 124)
+            input.fullVelocity = true;
+            input.velocity = velocities_[idOf(entity)];
+            physics->updateCharacter(it->second, input, static_cast<float>(dt));
+            ++stats_.customUpdates;
+            if (const auto state = physics->characterState(it->second)) {
+                velocities_[idOf(entity)] = state->velocity;
+                transform->position = state->position;
+            }
+            continue;
+        }
         if (controller.playerControlled && haveActions) {
             const StickValue wish = actions_->vec2("Move");
             const bool crouch = actions_->down("Crouch");
@@ -192,6 +235,24 @@ void PlayerRuntime::move(double dt) {
             if (const NavAgent *nav = registry.try_get<NavAgent>(entity)) {
                 input.velocity = nav->velocity;
             }
+        }
+        if (controller.groundAcceleration > 0.0f || controller.airAcceleration > 0.0f || controller.friction > 0.0f) {
+            // accelerate towards the wanted horizontal velocity instead of jumping to it
+            glm::vec3 &current = velocities_[idOf(entity)];
+            const auto previous = physics->characterState(it->second);
+            const bool onGround = previous && previous->grounded();
+            const glm::vec3 wanted(input.velocity.x, 0.0f, input.velocity.z);
+            const bool wantsMove = glm::dot(wanted, wanted) > 1e-6f;
+            const float rate = onGround ? (wantsMove ? controller.groundAcceleration : controller.friction) : controller.airAcceleration;
+            if (rate > 0.0f) {
+                const glm::vec3 delta = wanted - current;
+                const float length = glm::length(delta);
+                const float step = rate * static_cast<float>(dt);
+                current = length <= step ? wanted : current + delta * (step / length);
+            } else {
+                current = wanted;
+            }
+            input.velocity = current;
         }
         physics->updateCharacter(it->second, input, static_cast<float>(dt));
         if (const auto state = physics->characterState(it->second)) {
@@ -285,6 +346,7 @@ void PlayerRuntime::publishStats(FrameStats &out) const {
     out.setCounter("player.jumps", stats_.jumps);
     out.setCounter("player.cameraUpdates", stats_.cameraUpdates);
     out.setCounter("player.footsteps", stats_.footsteps);
+    out.setCounter("physics.characters.custom", stats_.customUpdates);
     rig_.reportStats(out);
 }
 

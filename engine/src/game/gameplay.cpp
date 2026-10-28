@@ -292,6 +292,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.events_emitted", eventsEmitted_);
     out.setCounter("game.sounds", sounds_);
     out.setCounter("game.raycasts", raycasts_);
+    out.setCounter("game.physics_calls", physicsCalls_);
     out.setCounter("game.decals", decalSerial_);
     out.setCounter("game.decals.live", static_cast<int64_t>(decals_.size()));
     out.setCounter("game.decals.reused", decalsReused_);
@@ -437,6 +438,73 @@ NavRoute navPath(World &world, const glm::vec3 &from, const glm::vec3 &to) {
 std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore) {
     Gameplay *g = gameplay(world);
     return g ? g->raycast(origin, direction, maxDistance, ignore) : std::nullopt;
+}
+
+namespace {
+template <typename Fn> const Fn *physicsFn(World &world, Fn PhysicsBackend::*member) {
+    Gameplay *g = gameplay(world);
+    if (!g) {
+        return nullptr;
+    }
+    const Fn &fn = g->physicsBackend().*member;
+    return fn ? &fn : nullptr;
+}
+} // namespace
+
+std::optional<CharacterInfo> characterState(World &world, EntityId entity) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::characterState);
+    return fn ? (*fn)(entity) : std::nullopt;
+}
+bool moveCharacter(World &world, EntityId entity, const glm::vec3 &velocity) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::moveCharacter);
+    return fn && (*fn)(entity, velocity);
+}
+bool teleport(World &world, EntityId entity, const glm::vec3 &position) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::teleport);
+    return fn && (*fn)(entity, position);
+}
+bool setVelocity(World &world, EntityId entity, const glm::vec3 &velocity) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::setVelocity);
+    return fn && (*fn)(entity, velocity);
+}
+std::optional<glm::vec3> velocity(World &world, EntityId entity) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::velocity);
+    return fn ? (*fn)(entity) : std::nullopt;
+}
+bool addImpulse(World &world, EntityId entity, const glm::vec3 &impulse) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::addImpulse);
+    return fn && (*fn)(entity, impulse);
+}
+bool addForce(World &world, EntityId entity, const glm::vec3 &force) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::addForce);
+    return fn && (*fn)(entity, force);
+}
+std::optional<QueryHit> sphereCast(World &world, const glm::vec3 &origin, float radius, const glm::vec3 &direction, float maxDistance, const PhysicsQuery &query) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::sphereCast);
+    return fn ? (*fn)(origin, radius, direction, maxDistance, query) : std::nullopt;
+}
+std::vector<EntityId> overlapSphere(World &world, const glm::vec3 &center, float radius, const PhysicsQuery &query) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::overlapSphere);
+    return fn ? (*fn)(center, radius, query) : std::vector<EntityId>{};
+}
+std::vector<EntityId> overlapBox(World &world, const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation, const PhysicsQuery &query) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::overlapBox);
+    return fn ? (*fn)(center, halfExtents, rotation, query) : std::vector<EntityId>{};
+}
+std::vector<QueryHit> raycastAll(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQuery &query) {
+    STOK_PROFILE_ZONE("Game.Physics");
+    const auto *fn = physicsFn(world, &PhysicsBackend::raycastAll);
+    return fn ? (*fn)(origin, direction, maxDistance, query) : std::vector<QueryHit>{};
 }
 
 namespace {

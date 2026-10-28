@@ -113,6 +113,15 @@ class Entity {
         return out;
     }
 
+    // ---- physics (Task 13.3d; need the program's physics backend, a dead or non-physical entity gives false / nullopt)
+    std::optional<CharacterInfo> characterState() const { return valid() ? ::stok::game::characterState(*world_, id()) : std::nullopt; }
+    bool moveCharacter(const glm::vec3 &velocity) const { return valid() && ::stok::game::moveCharacter(*world_, id(), velocity); }
+    bool teleport(const glm::vec3 &position) const { return valid() && ::stok::game::teleport(*world_, id(), position); }
+    bool setVelocity(const glm::vec3 &velocity) const { return valid() && ::stok::game::setVelocity(*world_, id(), velocity); }
+    std::optional<glm::vec3> velocity() const { return valid() ? ::stok::game::velocity(*world_, id()) : std::nullopt; }
+    bool addImpulse(const glm::vec3 &impulse) const { return valid() && ::stok::game::addImpulse(*world_, id(), impulse); }
+    bool addForce(const glm::vec3 &force) const { return valid() && ::stok::game::addForce(*world_, id(), force); }
+
     // ---- transform
     STOK_FORCE_INLINE glm::vec3 position() const {
         const Transform *t = tryGet<Transform>();

@@ -196,6 +196,14 @@ struct CharacterController {
     float stepHeight = 0.4f;
     float maxSlopeDegrees = 45.0f;
     bool playerControlled = false;
+    // Decision 124. customMovement: the engine moves nothing; game code sets the full 3D velocity each tick
+    // (game::moveCharacter) and owns gravity, jumping and air control. The three values below shape the
+    // built-in player/NPC movement instead: m/s^2 the horizontal velocity approaches the wanted one on the
+    // ground / in the air, and m/s^2 it is braked when nothing is wanted on the ground. 0 = instant (the old behaviour).
+    bool customMovement = false;
+    float groundAcceleration = 0.0f;
+    float airAcceleration = 0.0f;
+    float friction = 0.0f;
 };
 
 // Task 9.9 (decision 075). Next to a CharacterController that is not playerControlled: the

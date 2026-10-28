@@ -60,6 +60,46 @@ struct RayHit {
     std::string surface; // the hit body's surface name ("default", "stone", ...), for footsteps and impacts
 };
 
+// Task 13.3d (decision 124): physics for game code. Game code never sees the physics types.
+enum class GroundState : uint8_t { Air, Steep, Ground }; // Steep = touching ground that is too steep to stand on
+
+struct CharacterInfo {
+    GroundState ground = GroundState::Air;
+    glm::vec3 groundNormal{0.0f, 1.0f, 0.0f};
+    EntityId groundEntity = NO_ENTITY; // the entity under the feet (NO_ENTITY: none or no entity body)
+    glm::vec3 velocity{0.0f};          // what the last step really achieved (never into the ground)
+    glm::vec3 position{0.0f};          // the feet
+    bool crouched = false;
+    float height = 0.0f;
+    bool grounded() const { return ground == GroundState::Ground; }
+};
+
+struct QueryHit {
+    EntityId entity = NO_ENTITY;
+    glm::vec3 point{0.0f};
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    float distance = 0.0f;
+};
+
+struct PhysicsQuery {
+    uint32_t layerMask = 0xFFFFFFFFu; // bit n = physics layer n
+    EntityId ignore = NO_ENTITY;      // that entity's body (or character) is skipped
+};
+
+struct PhysicsBackend {
+    std::function<std::optional<CharacterInfo>(EntityId)> characterState;
+    std::function<bool(EntityId, const glm::vec3 &)> moveCharacter; // full velocity for the next ticks (CharacterController::customMovement)
+    std::function<bool(EntityId, const glm::vec3 &)> teleport;
+    std::function<bool(EntityId, const glm::vec3 &)> setVelocity; // a rigid body, or a customMovement character
+    std::function<std::optional<glm::vec3>(EntityId)> velocity;
+    std::function<bool(EntityId, const glm::vec3 &)> addImpulse;
+    std::function<bool(EntityId, const glm::vec3 &)> addForce;
+    std::function<std::optional<QueryHit>(const glm::vec3 &, float, const glm::vec3 &, float, const PhysicsQuery &)> sphereCast;
+    std::function<std::vector<EntityId>(const glm::vec3 &, float, const PhysicsQuery &)> overlapSphere;
+    std::function<std::vector<EntityId>(const glm::vec3 &, const glm::vec3 &, const glm::quat &, const PhysicsQuery &)> overlapBox;
+    std::function<std::vector<QueryHit>(const glm::vec3 &, const glm::vec3 &, float, const PhysicsQuery &)> raycastAll;
+};
+
 // Published on the world's EventBus by emit(), so engine code can listen too.
 struct GameEvent {
     std::string name;
@@ -107,6 +147,13 @@ class STOK_API Gameplay {
     Gameplay &operator=(const Gameplay &) = delete;
 
     void setRaycastBackend(RaycastBackend backend) { raycast_ = std::move(backend); }
+    World &world() const { return world_; }
+    void setPhysicsBackend(PhysicsBackend backend) { physics_ = std::move(backend); }
+    // The backend for the free physics functions; empty functions inside mean "not connected". Counts game.physics_calls.
+    const PhysicsBackend &physicsBackend() const {
+        ++physicsCalls_;
+        return physics_;
+    }
     void setNavPathBackend(NavPathBackend backend) { navPath_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
@@ -199,6 +246,8 @@ class STOK_API Gameplay {
     World &world_;
     EventBus::Subscription subscription_;
     RaycastBackend raycast_;
+    PhysicsBackend physics_;
+    mutable int64_t physicsCalls_ = 0;
     NavPathBackend navPath_;
     SoundBackend sound_;
     LookBackend look_;
@@ -265,6 +314,20 @@ STOK_API void setRotation(World &world, EntityId entity, const glm::quat &rotati
 STOK_API std::optional<RayHit> raycast(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance,
                                        EntityId ignore = NO_ENTITY); // `ignore`: that entity's body is not hit (a shooter's own capsule)
 STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &position);
+// Task 13.3d physics (decision 124). Run movement code in the fixed update (sim.tick_rate). Every call accepts a dead entity (false / nullopt / empty).
+STOK_API std::optional<CharacterInfo> characterState(World &world, EntityId entity);
+STOK_API bool moveCharacter(World &world, EntityId entity, const glm::vec3 &velocity); // CharacterController::customMovement only
+STOK_API bool teleport(World &world, EntityId entity, const glm::vec3 &position);
+STOK_API bool setVelocity(World &world, EntityId entity, const glm::vec3 &velocity);
+STOK_API std::optional<glm::vec3> velocity(World &world, EntityId entity);
+STOK_API bool addImpulse(World &world, EntityId entity, const glm::vec3 &impulse); // N*s, dynamic RigidBody
+STOK_API bool addForce(World &world, EntityId entity, const glm::vec3 &force);     // N for the next step
+STOK_API std::optional<QueryHit> sphereCast(World &world, const glm::vec3 &origin, float radius, const glm::vec3 &direction, float maxDistance,
+                                            const PhysicsQuery &query = {});
+STOK_API std::vector<EntityId> overlapSphere(World &world, const glm::vec3 &center, float radius, const PhysicsQuery &query = {});
+STOK_API std::vector<EntityId> overlapBox(World &world, const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation = glm::quat(1, 0, 0, 0),
+                                          const PhysicsQuery &query = {});
+STOK_API std::vector<QueryHit> raycastAll(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQuery &query = {});
 // Task 11.5: sticks a decal (the built-in bullet hole, `size` metres wide) on a surface: `normal` is the surface normal at `position` (RayHit::point and
 // ::normal). At most render.decals.max decals live, the oldest is reused. NO_ENTITY without gameplay services attached.
 STOK_API EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size = 0.25f);

@@ -654,6 +654,15 @@ bool PhysicsWorld::updateCharacter(PhysicsCharacterId id, const PhysicsCharacter
     const JPH::Vec3 groundVelocity = ch.GetGroundVelocity();
     const float vertical = ch.GetLinearVelocity().Dot(up);
     const bool towardsGround = vertical - groundVelocity.Dot(up) < 0.1f;
+    if (input.fullVelocity) {
+        ch.SetLinearVelocity(JPH::Vec3(input.velocity.x, input.velocity.y, input.velocity.z));
+        JPH::CharacterVirtual::ExtendedUpdateSettings custom;
+        custom.mStickToFloorStepDown = input.velocity.y > 0.0f ? JPH::Vec3::sZero() : -up * c.stepHeight;
+        custom.mWalkStairsStepUp = up * c.stepHeight;
+        ch.ExtendedUpdate(dt, gravity, custom, broadPhase, objects, self, shapes, *impl.tempAllocator);
+        ++impl.stats.characterUpdates;
+        return true;
+    }
     JPH::Vec3 velocity = up * vertical;
     if (ch.GetGroundState() == JPH::CharacterBase::EGroundState::OnGround && towardsGround) {
         velocity = groundVelocity;

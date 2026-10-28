@@ -12,6 +12,7 @@
 #include <glm/glm.hpp>
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -59,6 +60,7 @@ struct PlayerRuntimeStats {
     int64_t jumps = 0;       // jump requests handed to the character
     int64_t cameraUpdates = 0;
     int64_t footsteps = 0;
+    int64_t customUpdates = 0; // steps of customMovement characters
 };
 
 class STOK_API PlayerRuntime {
@@ -98,6 +100,11 @@ public:
         rig_.setLook(0.0f, 0.0f);
         rigBound_ = false;
     }
+    // Task 13.3d (decision 124): characters with customMovement. The velocity is the full 3D velocity used for every
+    // following tick (after each step it becomes the velocity the character really had, so game code can read it, change it and set it back).
+    bool setCharacterVelocity(Entity entity, const glm::vec3 &velocity);
+    std::optional<PhysicsCharacterState> characterStateOf(Entity entity) const;
+    bool teleportCharacter(Entity entity, const glm::vec3 &feet);
     glm::vec2 lookAngles() const { return {rig_.yaw(), rig_.pitch()}; }
     // Turns the look by a delta (radians, yaw turns left, pitch looks up; pitch stays clamped).
     // Weapon recoil (Task 9.8) kicks and recovers with it.
@@ -119,6 +126,7 @@ private:
     World &world_;
     PhysicsRuntime &physics_;
     std::unordered_map<uint32_t, PhysicsCharacterId> characters_; // by entity id
+    std::unordered_map<uint32_t, glm::vec3> velocities_; // by entity id: customMovement velocity, or the smoothed horizontal one
     EventBus::Subscription destroyed_;
     CameraRig rig_;
     bool rigBound_ = false;  // yaw was taken from the followed entity once

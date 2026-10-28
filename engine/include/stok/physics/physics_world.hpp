@@ -153,6 +153,10 @@ struct PhysicsCharacterInput {
     glm::vec3 velocity{0.0f}; // wanted horizontal velocity in m/s (y is ignored); applied fully, also in the air
     bool jump = false;        // honoured while standing on walkable ground
     bool crouch = false;      // held
+    // Custom movement (decision 124): `velocity` is the complete 3D velocity in m/s for this step; the world adds no gravity and ignores `jump`.
+    // The caller owns gravity, jumping, friction and air control. Collision, step-up and sliding still happen; sticking to the floor
+    // only applies while the velocity does not point upward.
+    bool fullVelocity = false;
 };
 
 enum class PhysicsGround : uint8_t { Air, Steep, Ground };

@@ -220,7 +220,7 @@ Acceptance:
   2. perf harness (decision 079): each effect <= 0.6 ms at 1080p on the RTX 3060 Ti.
 Human check: yes (looks, no ghosting with TAA).
 
-TASK 13.3d: Physics in game code (custom movement)
+TASK 13.3d: Physics in game code (custom movement) - DONE 2026-10-28 (decision 124; fast suite 866/866; overlap/sphere-cast glue and the probe-module air-strafe test are covered only by the bit-identical fullVelocity test)
 Read first: engine/include/stok/physics/physics_world.hpp (characters, bodies, queries), engine/src/physics/physics_world.cpp
   (updateCharacter), engine/src/runtime/player_runtime.cpp (move), engine/include/stok/game/gameplay.hpp, engine/src/runtime/gameplay_glue.cpp,
   decisions 051, 065, 108, the installed Jolt header Jolt/Physics/Character/CharacterVirtual.h (rule 7).

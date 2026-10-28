@@ -434,3 +434,73 @@ TEST_CASE("Camera: the spring arm stops in front of a wall behind the character 
     CHECK(up.armBlocked);
     CHECK(up.position.y >= 0.2f - 0.01f); // sphere radius above the floor
 }
+
+TEST_CASE("Physics: fullVelocity keeps the vertical speed and leaves gravity to the game") {
+    auto world = makeWorld();
+    floor(*world);
+    PhysicsCharacterDesc d;
+    d.position = {0.0f, 5.0f, 0.0f};
+    const PhysicsCharacterId id = spawn(*world, d);
+    PhysicsCharacterInput in;
+    in.fullVelocity = true;
+    in.velocity = {3.0f, 0.0f, 0.0f};
+    run(*world, id, in, 0.5f); // no engine gravity: stays in the air
+    PhysicsCharacterState s = *world->characterState(id);
+    CHECK_FALSE(s.grounded());
+    CHECK(s.position.y == doctest::Approx(5.0f).epsilon(0.01));
+    CHECK(s.position.x == doctest::Approx(1.5f).epsilon(0.05));
+    in.velocity = {0.0f, -10.0f, 0.0f}; // the game's own gravity
+    run(*world, id, in, 1.0f);
+    s = *world->characterState(id);
+    CHECK(s.grounded());
+    CHECK(std::fabs(s.position.y) < 0.05f);
+}
+
+TEST_CASE("Physics: fullVelocity movement is bit identical across two runs") {
+    auto once = [] {
+        auto world = makeWorld();
+        floor(*world);
+        PhysicsCharacterDesc d;
+        d.position = {0.0f, 0.2f, 0.0f};
+        const PhysicsCharacterId id = spawn(*world, d);
+        PhysicsCharacterInput in;
+        in.fullVelocity = true;
+        glm::vec3 v(0.0f);
+        for (int i = 0; i < 240; ++i) {
+            const bool grounded = world->characterState(id)->grounded();
+            const float wish = (i % 60) < 30 ? 1.0f : -0.5f;
+            v.x += wish * 30.0f * DT; // air-strafe style accumulation
+            v.y = grounded && i % 90 == 0 ? 6.0f : v.y - 20.0f * DT;
+            if (grounded && v.y < 0.0f) {
+                v.y = 0.0f;
+            }
+            in.velocity = v;
+            REQUIRE(world->updateCharacter(id, in, DT));
+            REQUIRE(world->step(DT));
+            v = world->characterState(id)->velocity;
+        }
+        return world->characterState(id)->position;
+    };
+    const glm::vec3 a = once();
+    const glm::vec3 b = once();
+    CHECK(a.x == b.x);
+    CHECK(a.y == b.y);
+    CHECK(a.z == b.z);
+}
+
+TEST_CASE("Physics: an impulse changes a body's velocity by impulse over mass") {
+    PhysicsConfig config;
+    config.gravity = {0.0f, 0.0f, 0.0f};
+    std::string error;
+    auto world = PhysicsWorld::create(config, &error);
+    REQUIRE_MESSAGE(world != nullptr, error);
+    PhysicsBodyDesc desc;
+    desc.type = PhysicsBodyType::Dynamic;
+    desc.shape = PhysicsShapeDesc::box({0.5f, 0.5f, 0.5f});
+    desc.mass = 4.0f;
+    const PhysicsBodyId id = world->createBody(desc, &error);
+    REQUIRE_MESSAGE(id.valid(), error);
+    CHECK(world->addImpulse(id, {8.0f, 0.0f, 0.0f}));
+    CHECK(world->step(DT));
+    CHECK(world->linearVelocity(id).x == doctest::Approx(2.0f).epsilon(0.001));
+}
