@@ -443,4 +443,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_test(NAME sdk_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/sdk_scenario.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
     set_tests_properties(sdk_scenario PROPERTIES LABELS slow TIMEOUT 1800 SKIP_RETURN_CODE 77)
+    # the menu tutorial page end to end: its code blocks are built and played headless (Task H6)
+    add_test(NAME tutorial_scenario COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tutorial_scenario.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+    set_tests_properties(tutorial_scenario PROPERTIES LABELS slow TIMEOUT 1800 SKIP_RETURN_CODE 77)
 endif()

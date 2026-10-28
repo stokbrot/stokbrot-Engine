@@ -197,11 +197,11 @@ Note what needs tuning (cvar and the value you prefer); the defaults and the pre
 
 ## 12. Shipping (Phase 12)
 
-- **Clean PC run (12.2):** `buildeleasein\stok_cooker.exe export --project projects/fps_game --out C:	empps --zip` from a VS shell, copy the zip to a PC
+- **Clean PC run (12.2):** `build\release\bin\stok_cooker.exe export --project projects/fps_game --out C:\temp\fps --zip` from a VS shell, copy the zip to a PC
   without Visual Studio, unzip anywhere (also a read-only folder), start `stok_player.exe`. Expect: the menu appears, the level plays, no missing-DLL
   message. Windows Sandbox has no Vulkan GPU and cannot replace this. Note the real zip size.
 - **Crash message box (12.3):** `stok_player.exe --crash-test exception` (windowed). Expect a message box naming the crash folder; open the `.dmp` and `.log`
-  there; `python tools/symbolize_dump.py <dmp> build\devin` (needs cdb) shows a `stok::` stack. Tell me how the text reads.
+  there; `python tools/symbolize_dump.py <dmp> build\dev\bin` (needs cdb) shows a `stok::` stack. Tell me how the text reads.
 - **No GPU message (12.3):** `set STOK_TEST_FAIL_GPU=1` and start the player windowed: readable message, exit code 4.
 - **SDK from a fresh folder (12.4):** follow docs/SDK.md in an empty folder (install from the release build, create a project (`--new-project`),
   build, run). Report every step that needed guessing.
@@ -213,13 +213,21 @@ Note what needs tuning (cvar and the value you prefer); the defaults and the pre
 Windowed checks, on the real PC after rebuilding and re-installing the SDK (`cmake --preset release --fresh`, build, `cmake --install build/release --prefix C:\stokbrot-sdk`):
 
 - **U1 Play Standalone:** add a cube and a plane to a new project, press Play Standalone. Expect: no grey "Not Responding" window, the player window appears once it draws; Stop ends it.
-- **U2 Rename on create:** Entity > Add > Empty/Cube/Plane and Create Child: the name box is active right away; Enter keeps, Esc keeps the default.
+- **U2 Create entity:** + Entity (Hierarchy) > Empty/Cube/Plane and Create Child: the new entity is selected and not renamed (F2 renames).
 - **U3 Hierarchy:** the tree reads like the VS Code explorer (arrows, guide lines, child count, search). Tell me what looks wrong.
 - **U4 Snapping:** magnet on: Move snaps to 0.5 m, Rotate to 15 degrees, Scale to 0.1; Ctrl flips it. Does it feel right?
 - **U5 Delete:** Delete Scene... and asset Delete go to the Recycle Bin and can be restored; the start scene is refused.
 - **U6 Input tab:** Project Settings > Input: add a binding with press-a-key, save, Play uses it.
 - **U7 Code workflow:** Code > New Component (Door, a few fields), save (the first build takes about a minute and starts by itself; Ctrl+B also works), double-click a deliberate error in the Console, fix it and save, the status bar says the module reloaded and the component is in Add Component. Report every step that needed guessing.
 - **G1 to G3 Simple game code:** follow docs/TUTORIAL_CODE_FROM_SCRATCH.md in VS Code (open `code/`): `self.` completes with the engine API, saving rebuilds and reloads while the editor runs, the cube spins/bobs and the button opens the door. Report every step that needed guessing.
+
+## 14. Menu, player and levels (Tasks H1 to H6)
+
+- **H-A Font:** a new UI document (Assets > Create > UI Document > Main Menu) shows readable text in the player with no font set up (the built-in Lilita One).
+- **H-B Tutorial:** follow docs/TUTORIAL_MENUS_PLAYER_SAVES.html from a new project to the door: menu, Start, walking, 30 s checkpoint + Continue, E at the door loads level2. Report every step that needed guessing.
+- **H-C Level switch in the editor:** Play, walk to the door, E: level2 appears; Stop restores the scene you were editing.
+- **H-D SDK script:** on a clean clone `python tools/make_sdk.py --out C:\sdk_test --zip` from a normal terminal (no VS shell) builds and installs; the editor from that folder creates a project and builds code.
+- **H-E Premade entities:** + Entity gives Cube, Sphere, Plane, three lights, Camera and Player; the Player walks in Play.
 
 ## 6. Things that need other machines or tools
 

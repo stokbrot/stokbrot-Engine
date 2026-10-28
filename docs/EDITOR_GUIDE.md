@@ -51,8 +51,8 @@ layout is saved between runs.
 8. **Play.** Press Play: the simulation runs in the editor world. Stop restores the scene exactly as it was; edits
    made during Play are not recorded and are lost.
 
-Next: **[TUTORIAL_DOOR_FULL.md](TUTORIAL_DOOR_FULL.md)** starts a new project from the SDK and teaches the editor step by step (player,
-scenes, a Door and a Button in C++ in three stages, export) and builds a small room with a door that opens when the player presses a button and shows a popup. Components
+Next: **[TUTORIAL_MENUS_PLAYER_SAVES.html](TUTORIAL_MENUS_PLAYER_SAVES.html)** starts a new project and builds a main menu, a player, checkpoints and a
+door that switches levels, almost all with clicks. Components
 defined by a game module are found in **Add Component**; after rebuilding the game restart the editor (it loads the
 module dll once).
 
@@ -117,7 +117,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 
 `--headless`, `--frames N`, `--width/--height`, `--screenshot out.png`, `--stats out.json`, `--user-dir DIR`
 (never use your real user folder in tests), `--input-script file.json`, `--wait-for-cook`, `--reset-layout`,
-`--perf-panel`, `--list-templates`, `--new-project`, `--templates-dir`, `--help`.
+`--perf-panel`, `--list-templates`, `--new-project`, `--templates-dir`, `--help` (there is one project template, `default`; `empty` and `game_code` are aliases).
 
 ## 9. What is NOT there (yet)
 

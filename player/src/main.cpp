@@ -1798,7 +1798,9 @@ int main(int argc, char **argv) {
                         }
                         return true;
                     }};
-                stok::game::applyLevelRequest(world, levelLoader);
+                if (stok::game::applyLevelRequest(world, levelLoader) && sceneRuntime) {
+                    sceneRuntime->buildRenderList(step.alpha); // the list made before the switch holds meshes of destroyed entities
+                }
             }
             if (!audio->hasDevice()) {
                 audio->renderOffline(

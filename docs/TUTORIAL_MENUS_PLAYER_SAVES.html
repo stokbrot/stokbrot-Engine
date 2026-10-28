@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stokbrot: menus, player and saves</title>
+<title>Stokbrot: menu, player, levels</title>
 <style>
   :root {
     --bg: #fafaf7; --fg: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc; --card: #ffffff;
@@ -67,275 +67,82 @@
 <body>
 <div class="wrap">
 
-<h1>Menus, a player, and saves</h1>
-<p class="lead">This tutorial builds the basic loop of a game: a main menu, a player you control, a checkpoint that saves
-your progress, and a continue button that loads it. It uses the same game code as
-<a href="TUTORIAL_CODE_FROM_SCRATCH.md">the first tutorial</a>, so read that one first if you have not built a spinning cube yet.</p>
+<h1>A menu, a player, saves and levels</h1>
+<p class="lead">You build the basic loop of a game in the editor: a main menu, a player you control, a checkpoint that saves
+your progress, and a door that takes you to a second level. Almost everything is a click; you write about 60 lines of C++.</p>
 
 <nav class="toc">
   <strong>Contents</strong>
   <ol>
-    <li><a href="#setup">Setup: the project and the menu file</a></li>
-    <li><a href="#menu">Lesson 1: the main menu</a></li>
-    <li><a href="#player">Lesson 2: creating the player</a></li>
-    <li><a href="#saves">Lesson 3: checkpoints, continue and quit</a></li>
-    <li><a href="#levels">Lesson 4: switching levels (not possible yet)</a></li>
-    <li><a href="#full">The whole file</a></li>
+    <li><a href="#project">1. A new project and a first level</a></li>
+    <li><a href="#menu">2. The main menu</a></li>
+    <li><a href="#player">3. The player</a></li>
+    <li><a href="#saves">4. Checkpoints and Continue</a></li>
+    <li><a href="#levels">5. A second level</a></li>
     <li><a href="#check">Checklist</a></li>
     <li><a href="#trouble">When something goes wrong</a></li>
   </ol>
 </nav>
 
-<section id="setup">
-<h2>Setup: the menu files</h2>
-<p>Your project folder holds <code>code/</code>, and <code>code/src/</code> is where the game code goes. The menu needs
-three things besides the code: a folder <code>ui/</code>, a font, and two files that describe how the menu looks. You make
-all of them by hand.</p>
-
-<h3>Step 1: the ui folder and a font</h3>
-<p>In the project folder (the one that contains <code>code/</code>), create a folder named <code>ui</code>. Inside it, create a
-folder named <code>fonts</code>. Copy one <code>.ttf</code> font file into <code>ui/fonts/</code>. For example,
-<code>C:\Windows\Fonts\arial.ttf</code> works. The menu uses the font name <code>Arial</code>; if you pick another font, change
-the <code>font-family</code> line in Step 3 to the name of that font.</p>
-<p>Without a font the menu text does not show.</p>
-
-<h3>Step 2: the layout, <code>ui/main_menu.rml</code></h3>
-<p>Create the file <code>ui/main_menu.rml</code> and paste this in:</p>
-<div class="file">ui/main_menu.rml</div>
-<pre>&lt;rml&gt;
-&lt;head&gt;
-    &lt;title&gt;Main menu&lt;/title&gt;
-    &lt;link type="text/rcss" href="menu.rcss"/&gt;
-&lt;/head&gt;
-&lt;body&gt;
-    &lt;div class="title"&gt;STOKBROT&lt;/div&gt;
-    &lt;div class="column"&gt;
-        &lt;div class="button" id="start" data-event="start"&gt;Start&lt;/div&gt;
-        &lt;div class="button" id="continue" data-event="continue"&gt;Continue&lt;/div&gt;
-        &lt;div class="button" id="quit" data-event="quit"&gt;Quit&lt;/div&gt;
-    &lt;/div&gt;
-&lt;/body&gt;
-&lt;/rml&gt;</pre>
-<p>Each <code>data-event</code> is the name your code receives when that button is clicked.</p>
-
-<h3>Step 3: the look, <code>ui/menu.rcss</code></h3>
-<p>Create the file <code>ui/menu.rcss</code> next to it and paste this in:</p>
-<div class="file">ui/menu.rcss</div>
-<pre>div {
-    display: block; /* a div is inline unless told otherwise */
-}
-body {
-    font-family: Arial;
-    font-size: 24dp;
-    color: #f2f2f2;
-    width: 100%;
-    height: 100%;
-    background-color: #0a0f18e0;
-}
-.title {
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 90dp;
-    font-size: 72dp;
-    text-align: center;
-    color: #ffd24a;
-}
-.column {
-    position: absolute;
-    left: 50%;
-    top: 240dp;
-    width: 320dp;
-    margin-left: -160dp;
-}
-.button {
-    width: 320dp;
-    height: 52dp;
-    margin-bottom: 14dp;
-    line-height: 52dp;
-    text-align: center;
-    background-color: #25354a;
-}
-.button:hover {
-    background-color: #3f6aa0;
-}</pre>
-
-<h3>Step 4: check the files</h3>
-<p>Your project folder should now look like this:</p>
-<pre>MenuDemo/
-    MenuDemo.stokproj
-    code/src/
-    ui/
-        main_menu.rml
-        menu.rcss
-        fonts/
-            arial.ttf</pre>
-
-<div class="card">
-  <ul class="check">
-    <li><code>ui/main_menu.rml</code> and <code>ui/menu.rcss</code> exist and contain the text above.</li>
-    <li><code>ui/fonts/</code> contains one <code>.ttf</code> file.</li>
-    <li><code>code/src/</code> is where the code of Lesson 1 to 3 goes.</li>
-  </ul>
-</div>
+<section id="project">
+<h2>1. A new project and a first level</h2>
+<ol>
+  <li>Start <code>stok_editor.exe</code> from the engine SDK. In the project browser click <strong>New project</strong>, type the name
+  <code>MenuDemo</code> and click Create. Every project already has a scene with a camera and a sun, and a <code>code/</code> folder.</li>
+  <li>In the Hierarchy click <strong>+ Entity</strong> and choose <strong>3D Objects &gt; Plane</strong>. This is the floor. In the Inspector set
+  <code>Transform.scale</code> to 20, 1, 20.</li>
+  <li>Click <strong>+ Entity</strong> again and choose <strong>Player (first person)</strong>. Move it up a little, for example to y = 1.</li>
+  <li>Press <strong>Play</strong>. You walk with W A S D, jump with Space and look with the mouse. Press Esc to give the mouse back, then Stop.</li>
+  <li>Save with <strong>Ctrl+S</strong>.</li>
+</ol>
+<div class="note">The player here is an ordinary entity: a <code>CharacterController</code> with <code>playerControlled</code> set, and a child
+camera. In the next lessons the menu creates the player by code instead, so select the <strong>Player</strong> entity, press Delete and save again.</div>
 </section>
 
 <section id="menu">
-<h2>Lesson 1: the main menu</h2>
-<p>A menu is a piece of game code that does three things: it shows the menu document when the game starts, it pauses the game
-while the menu is open, and it reacts to the buttons. Everything the menu does lives in one component,
-<code>MainMenu</code>.</p>
+<h2>2. The main menu</h2>
+<h3>The layout</h3>
+<p>In the <strong>Assets</strong> panel click <strong>Create &gt; UI Document...</strong>, type <code>main_menu</code>, choose
+<strong>Main Menu</strong> and click Create. The editor writes <code>ui/main_menu.rml</code> and <code>ui/main_menu.rcss</code> and opens the
+<code>.rml</code>. It has a title and three buttons. The engine ships a default font, so the text shows without any setup.</p>
+<p>Each button has a <code>data-event</code> (<code>start</code>, <code>continue</code>, <code>quit</code>). That is the name your code receives
+when the button is clicked.</p>
 
-<h3>The start hook: show the menu</h3>
-<pre>struct MainMenu {
-    void start(game::Entity self) {
-        game::uiShow(self.world(), "main_menu");
-        game::setMenuOpen(self.world(), true); // pauses the fixed ticks, frees the mouse
-    }
-    ...
-};</pre>
-<p><code>start</code> runs once, before the first tick of this component. <code>uiShow</code> opens
-<code>ui/main_menu.rml</code>; the name has no folder and no extension. <code>setMenuOpen(world, true)</code> switches the input to
-the menu and stops the game's simulation, so the player does not walk into a wall while reading the menu.</p>
-
-<h3>The frame hook: react to the buttons</h3>
-<pre>    void frame(game::Entity self, float dt) {
-        (void)dt;
-        for (const std::string &event : game::uiEvents(self.world())) {
-            if (event == "start") {
-                startGame(self.world());
-            } else if (event == "continue") {
-                // Lesson 3
-            } else if (event == "quit") {
-                game::quitGame(self.world());
-            }
-        }
-    }</pre>
-<p><code>frame</code> runs every rendered frame, also while the game is paused, which is why menus belong there.
-<code>uiEvents</code> returns the names of the buttons clicked since the last call, so each click is handled once. Give the
-button in the file the same name: <code>data-event="start"</code> gives the event <code>"start"</code>.</p>
-
-<div class="note">Lesson 1 is done when the menu appears. Clicking Quit closes the game.
-Start does nothing yet until Lesson 2.</div>
-</section>
-
-<section id="player">
-<h2>Lesson 2: creating the player</h2>
-<p>There is no special player object in Stokbrot. A player is an ordinary entity with a
-<code>CharacterController</code> that has <code>playerControlled</code> set. The controller is a capsule that walks, jumps and
-crouches with the actions of the input map (move, jump, crouch). The camera follows the first entity whose controller is
-player-controlled, so you do not have to attach a camera yourself.</p>
-
-<pre>void spawnPlayer(stok::World &amp;world) {
-    game::Entity player(world, game::spawn(world, "player", glm::vec3(0.0f, 1.0f, 0.0f)));
-    player.add&lt;stok::CharacterController&gt;().playerControlled = true;
-    player.add&lt;stok::Saved&gt;(); // Lesson 3: saves keep the player
-}</pre>
-
-<ul>
-  <li><code>game::spawn</code> creates an entity with a name and a position. The position is the player's feet, one metre up.</li>
-  <li><code>add&lt;T&gt;()</code> attaches a component and returns it. Setting <code>playerControlled</code> on the returned reference is
-  the same as writing it in the inspector.</li>
-  <li>Name the entity <code>"player"</code>. Other code finds it with <code>game::find(world, "player")</code>, which is how
-  enemies and the HUD refer to it later.</li>
-</ul>
-
-<h3>Start the game from the menu</h3>
-<pre>void startGame(stok::World &amp;world) {
-    game::setMenuOpen(world, false);   // back to the game input, the simulation runs again
-    game::uiHide(world, "main_menu");
-    spawnPlayer(world);
-    // (Lesson 3 adds the autosave timer here)
-    game::emit(world, "game.start");   // any other code can react to "game.start"
-}</pre>
-
-<div class="note">The player is created when you click Start, not when the game loads. Lesson 3 keeps it in saves.</div>
-
-<div class="card">
-  <ul class="check">
-    <li>Start hides the menu, and you can walk, jump and crouch.</li>
-    <li>The camera follows the player.</li>
-  </ul>
-</div>
-</section>
-
-<section id="saves">
-<h2>Lesson 3: checkpoints, continue and quit</h2>
-<p>A save is a file in <code>user://saves/</code>. It holds every entity that carries the <code>Saved</code> tag, with its
-components. That is why <code>spawnPlayer</code> adds <code>stok::Saved</code>. Entities without the tag (the menu, for
-example) are not saved.</p>
-
-<h3>Autosave every 30 seconds</h3>
-<pre>    stok::World *target = &amp;world;
-    (void)game::every(world, 30.0, [target] { (void)game::saveGame(*target, "checkpoint"); });</pre>
-<p><code>every</code> runs the function every 30 seconds. Timers are cleared when you reload the code, so start them in the function that starts the game (as above) rather than in <code>start</code> of a
-component that is always there.</p>
-
-<h3>Continue loads the checkpoint</h3>
-<pre>            } else if (event == "continue") {
-                if (game::loadGame(self.world(), "checkpoint")) {
-                    game::setMenuOpen(self.world(), false);
-                    game::uiHide(self.world(), "main_menu");
-                }
-            }</pre>
-<p><code>loadGame</code> replaces the saved entities with the ones in the file and returns <code>false</code> if there is no usable
-file. It does nothing in that case, so the menu stays open. To grey out the Continue button when there is no save, call
-<code>game::hasSave(world, "checkpoint")</code> when the menu opens and set the button's text with
-<code>game::uiSetText</code>.</p>
-
-<div class="note">Quit closes the game, as in Lesson 1. Save before quitting if you want the progress: call
-<code>game::saveGame</code> in the Quit branch before <code>quitGame</code>.</div>
-
-<div class="card">
-  <ul class="check">
-    <li>After 30 seconds of play, <code>user://saves/checkpoint.save</code> exists.</li>
-    <li>Continue from the menu puts the player back where the checkpoint was.</li>
-  </ul>
-</div>
-</section>
-
-<section id="levels">
-<h2>Lesson 4: switching levels (not possible yet)</h2>
-<p>A level in Stokbrot is a <code>.scene</code> file, and the editor opens one at a time. Game code cannot switch to another
-level yet: the game facade has no call that replaces the level, so this lesson has no code. The save functions above only
-replace the saved entities, not the whole level.</p>
-<p>The right way is one public function, for example <code>game::loadLevel(world, "project://scenes/castle.scene")</code>, that
-clears the level and loads the file, implemented in the program the same way as the other façade calls (a backend the player and the
-editor provide). It needs a small engine change and a decision note, so it is a separate step. Until it exists, a level change
-means restarting the program with a different scene.</p>
-</section>
-
-<section id="full">
-<h2>The whole file</h2>
-<p>This is <code>code/src/menu.cpp</code> with all three lessons. It compiles at <code>/W4 /WX</code> against the engine
-headers.</p>
-<div class="file">code/src/menu.cpp</div>
-<pre>#include "stok/game.hpp"
+<h3>The code</h3>
+<p>Choose <strong>Code &gt; New Component...</strong>, type the name <code>MainMenu</code> and click Create. The file
+<code>code/src/main_menu.cpp</code> opens. Replace everything in it with this:</p>
+<div class="file">code/src/main_menu.cpp</div>
+<pre data-file="code/src/main_menu.cpp">#include "stok/game.hpp"
 
 #include &lt;string&gt;
 
 namespace {
 
-// Lesson 2: the player is an entity with a CharacterController. The camera follows the first playerControlled one.
+// Lesson 3: the player is an entity with a CharacterController. The camera follows the first playerControlled one.
 void spawnPlayer(stok::World &amp;world) {
     game::Entity player(world, game::spawn(world, "player", glm::vec3(0.0f, 1.0f, 0.0f)));
     player.add&lt;stok::CharacterController&gt;().playerControlled = true;
-    player.add&lt;stok::Saved&gt;(); // Lesson 3: saves keep the player
+    player.add&lt;stok::Saved&gt;(); // lesson 4: saves keep the player
 }
 
-// Lesson 3: every 30 seconds the game saves a checkpoint.
 void startGame(stok::World &amp;world) {
-    game::setMenuOpen(world, false);
+    game::setMenuOpen(world, false); // back to the game input, the simulation runs again
     game::uiHide(world, "main_menu");
     spawnPlayer(world);
     stok::World *target = &amp;world;
+    // Lesson 4: a checkpoint every 30 seconds
     (void)game::every(world, 30.0, [target] { (void)game::saveGame(*target, "checkpoint"); });
+    // Lesson 5: a level switch destroys every entity, so the player is made again
+    (void)game::onEvent(world, "level.loaded", [target](game::EntityId) {
+        if (game::find(*target, "player") == game::NO_ENTITY) {
+            spawnPlayer(*target);
+        }
+    });
     game::emit(world, "game.start");
 }
 
 } // namespace
 
-// Lesson 1: the main menu. It is project://ui/main_menu.rml with buttons data-event="start", "continue", "quit".
 struct MainMenu {
     void start(game::Entity self) {
         game::uiShow(self.world(), "main_menu");
@@ -359,27 +166,102 @@ struct MainMenu {
     }
 };
 STOK_COMPONENT(MainMenu)</pre>
+<p>Save the file. The status bar says the code is building; when it is done the component is available.</p>
+<ul>
+  <li><code>start</code> runs once for the entity. <code>uiShow("main_menu")</code> opens <code>ui/main_menu.rml</code> (name without folder or extension).
+  <code>setMenuOpen(world, true)</code> pauses the simulation and frees the mouse.</li>
+  <li><code>frame</code> runs every rendered frame, also while paused, so menus belong there. <code>uiEvents</code> returns the buttons clicked since the last
+  call, so each click is handled once.</li>
+</ul>
 
 <h3>Put the menu in the scene</h3>
-<p>The menu component needs an entity in the scene, or the game never shows the menu.</p>
+<p>Click <strong>+ Entity &gt; Empty</strong>, rename it to <code>menu</code> (F2), then <strong>Add Component &gt; MainMenu</strong> in the Inspector. Save the scene
+and press <strong>Play</strong>: the menu shows. Quit closes the game. Start hides the menu and creates the player (lesson 3).</p>
+</section>
+
+<section id="player">
+<h2>3. The player</h2>
+<p>You made a player with a click in lesson 1. <code>spawnPlayer</code> does the same thing at runtime:</p>
+<ul>
+  <li><code>game::spawn</code> creates an entity with a name and a position (the feet, one metre up).</li>
+  <li><code>add&lt;T&gt;()</code> attaches a component and returns it. Setting <code>playerControlled</code> is the same as ticking it in the Inspector.</li>
+  <li>The camera follows the first entity whose controller is player-controlled. Other code finds the player with <code>game::find(world, "player")</code>.</li>
+</ul>
+<p>The player is created when you click Start, not when the scene loads, so the menu is the only thing on screen first.</p>
+<div class="card">
+  <ul class="check">
+    <li>Play, click Start: the menu goes away and you walk, jump and look around.</li>
+  </ul>
+</div>
+</section>
+
+<section id="saves">
+<h2>4. Checkpoints and Continue</h2>
+<p>A save is a file in <code>user://saves/</code>. It holds every entity that carries the <code>Saved</code> tag, with its components, and the name of the
+current level. That is why <code>spawnPlayer</code> adds <code>stok::Saved</code>; the menu is not saved.</p>
+<ul>
+  <li><code>game::every(world, 30.0, ...)</code> saves the slot <code>"checkpoint"</code> every 30 seconds. It is started in <code>startGame</code>, because timers
+  belong to a running game.</li>
+  <li><strong>Continue</strong> calls <code>game::loadGame</code>. It returns <code>false</code> when there is no usable file; then nothing happens and the menu stays open.
+  <code>game::hasSave(world, "checkpoint")</code> tells you in advance (for example to change the button text with <code>game::uiSetText</code>).</li>
+  <li>For a manual checkpoint call <code>game::saveGame(world, "checkpoint")</code> wherever you want, for example when the player enters a room.</li>
+</ul>
+<p>Try it: Play, Start, walk away from the start, wait 30 seconds, stop. Play again and click Continue: you are where the checkpoint was.</p>
+</section>
+
+<section id="levels">
+<h2>5. A second level</h2>
+<p>A level is a <code>.scene</code> file. <code>game::loadLevel(world, "scenes/level2.scene")</code> swaps the whole level after the current frame:
+every entity is destroyed and the new scene is loaded. Timers, event handlers and saved progress survive the switch, and the event
+<code>level.loaded</code> fires (the handler you already wrote in <code>startGame</code> makes the player again). A save remembers its level, so Continue
+brings you back to the right one.</p>
+
+<h3>The second scene</h3>
 <ol>
-  <li>Save the code file. Wait for the status bar to say the code was built and reloaded.</li>
-  <li>In the editor, click <strong>+ Entity</strong> in the Hierarchy. Rename the new entity to <code>menu</code>.</li>
-  <li>With <code>menu</code> selected, click <strong>Add Component</strong> in the Inspector and choose <code>MainMenu</code>.</li>
+  <li><strong>File &gt; New Scene...</strong>, name it <code>level2</code>. A new scene has a camera and a sun.</li>
+  <li>Add a <strong>Plane</strong> (scale 20, 1, 20) and a <strong>Point</strong> light. Save.</li>
+  <li><strong>File &gt; Open Scene...</strong> and go back to <code>main</code>.</li>
 </ol>
-<p>If <code>MainMenu</code> does not appear in the list, the code is not built yet. Check the Console for errors.</p>
+
+<h3>The door</h3>
+<p>Choose <strong>Code &gt; New Component...</strong>, name it <code>LevelDoor</code>, and replace the file <code>code/src/level_door.cpp</code> with:</p>
+<div class="file">code/src/level_door.cpp</div>
+<pre data-file="code/src/level_door.cpp">#include "stok/game.hpp"
+
+#include &lt;string&gt;
+
+// Stand within `reach` metres of this entity and press E: the game switches to `level`.
+struct LevelDoor {
+    std::string level = "scenes/level2.scene";
+    float reach = 2.5f;
+
+    void update(game::Entity self, float dt) {
+        (void)dt;
+        if (!game::actionPressed(self.world(), "Interact")) {
+            return;
+        }
+        const game::Entity player(self.world(), game::find(self.world(), "player"));
+        if (player.valid() &amp;&amp; glm::distance(player.position(), self.position()) &lt;= reach) {
+            game::loadLevel(self.world(), level);
+        }
+    }
+};
+STOK_COMPONENT(LevelDoor, level, reach)</pre>
+<p>Save the file and wait for the build. Then, in the first scene: <strong>+ Entity &gt; 3D Objects &gt; Cube</strong>, move it a few metres in front of the start
+(for example x = 0, y = 1, z = -4), rename it <code>door</code>, and <strong>Add Component &gt; LevelDoor</strong>. Its two fields show up in the Inspector, so a
+second door can point to another level without new code.</p>
+<p>Save, Play, click Start, walk to the cube and press E. The second level appears and you stand in it.</p>
+<div class="note">Play inside the editor swaps the scene in the play world; Stop brings back the scene you were editing.</div>
 </section>
 
 <section id="check">
 <h2>Checklist</h2>
 <ul class="check">
-  <li>The menu appears when the game starts, with the title and three buttons.</li>
-  <li>Start hides the menu and spawns the player; the player walks, jumps and crouches.</li>
-  <li>The camera follows the player.</li>
-  <li>After 30 seconds, <code>checkpoint.save</code> exists in <code>user://saves/</code>.</li>
-  <li>Continue loads the checkpoint, and a missing save leaves the menu open.</li>
-  <li>Quit closes the game.</li>
-  <li>Saving a file in <code>code/src/</code> reloads the game, and the menu still works afterwards.</li>
+  <li>New project, Plane and Player made by clicks; Play lets you walk.</li>
+  <li>Assets &gt; Create &gt; UI Document made <code>ui/main_menu.rml</code> and the menu shows with readable text.</li>
+  <li>Start hides the menu and creates the player; Quit closes the game.</li>
+  <li>After 30 seconds <code>checkpoint.save</code> exists in <code>user://saves/</code>; Continue loads it.</li>
+  <li>E at the door loads <code>level2</code>; Stop returns the editor to the scene you were editing.</li>
 </ul>
 </section>
 
@@ -387,17 +269,14 @@ STOK_COMPONENT(MainMenu)</pre>
 <h2>When something goes wrong</h2>
 <table>
   <tr><th>What you see</th><th>Likely cause and fix</th></tr>
-  <tr><td>The menu does not appear</td><td>The <code>menu</code> entity has no <code>MainMenu</code> component, or the
-  file is not <code>ui/main_menu.rml</code>. Check the names and the Console.</td></tr>
-  <tr><td>A button does nothing</td><td>The <code>data-event</code> name and the text in <code>uiEvents</code> must match
-  exactly, including case.</td></tr>
-  <tr><td>The game keeps running behind the menu</td><td><code>setMenuOpen(world, true)</code> must be called
-  in <code>start</code>.</td></tr>
-  <tr><td>Start works but the player is not there</td><td>Did you call <code>spawnPlayer</code> inside
-  <code>startGame</code>? Is the entity named <code>player</code>?</td></tr>
-  <tr><td>Continue says nothing happens</td><td>There is no <code>checkpoint</code> save yet. Play for 30 seconds
-  first, or check <code>user://saves/</code>.</td></tr>
-  <tr><td>Build error after a save</td><td>The Console shows the line. Fix it and save again; the build starts by itself.</td></tr>
+  <tr><td><code>MainMenu</code> is not in the Add Component list</td><td>The code is not built yet or has an error. The Console shows the line; fix it and save.</td></tr>
+  <tr><td>The menu does not appear</td><td>The <code>menu</code> entity has no <code>MainMenu</code> component, or the document name differs from
+  <code>ui/main_menu.rml</code>.</td></tr>
+  <tr><td>A button does nothing</td><td>The <code>data-event</code> text and the string in <code>uiEvents</code> must match exactly, including case.</td></tr>
+  <tr><td>Continue does nothing</td><td>There is no <code>checkpoint</code> save yet. Play for 30 seconds first.</td></tr>
+  <tr><td>E at the door does nothing</td><td>You are further than <code>reach</code> metres away, the player is not named <code>player</code>, or
+  <code>level</code> names a scene that does not exist (the Console says so).</td></tr>
+  <tr><td>Level 2 has no player</td><td>The <code>level.loaded</code> handler is missing from <code>startGame</code>.</td></tr>
 </table>
 </section>
 

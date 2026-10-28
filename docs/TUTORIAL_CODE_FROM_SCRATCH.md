@@ -334,7 +334,7 @@ component can open a door, start an alarm or switch on a light.
 if (!self.pressed("Interact")) { return; }
 ```
 `pressed` is true in the one tick in which the key goes **down** (`down` is true while held, `released` when it comes up).
-`"Interact"` is an **action** of the project's input settings (**File > Project Settings > Input**, bound to **E** by the template).
+`"Interact"` is an **action** of the project's input settings (**File > Project Settings > Input**, bound to **E** in every new project).
 Code asks for the action, never for the key, so keys can be rebound without touching code. `return` leaves the function for this
 tick, so on the ticks where nobody pressed anything the button costs almost nothing.
 
