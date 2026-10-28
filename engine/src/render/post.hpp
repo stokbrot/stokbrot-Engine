@@ -8,6 +8,7 @@
 #include "gpu/gpu_device_impl.hpp"
 #include "stok/render/renderer.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@ class Post {
         uint32_t tonemap = 0;
         bool bloom = false;
         bool autoExposure = false;
+        ColorGrading grading; // Task 13.2a
     };
 
     bool create(GpuDevice &device, Vfs &vfs, std::string *error);
@@ -43,6 +45,9 @@ class Post {
     // (right after resize).
     void setInput(uint32_t index, VkImageView view);
     VkImageView exposureView() const { return exposureView_; }
+    // Task 13.2a: the LUT of the grading (null = the identity LUT). Waits for the GPU when the LUT changes.
+    bool setLut(const std::shared_ptr<const GradingLut> &lut, std::string *error);
+    uint64_t lutUploads() const { return lutUploads_; }
 
     // The compute half (histogram, exposure, bloom chain). Every image the graph declared for it is in VK_IMAGE_LAYOUT_GENERAL here and after.
     void recordCompute(VkCommandBuffer commands, const Params &params, uint32_t input = 0);
@@ -70,6 +75,10 @@ class Post {
     VkImageView bloomViews_[MAX_BLOOM_LEVELS] = {};
     VkImageView histogramView_ = VK_NULL_HANDLE;
     VkImageView exposureView_ = VK_NULL_HANDLE;
+    GpuImageHandle lut_;
+    VkImageView lutView_ = VK_NULL_HANDLE;
+    std::shared_ptr<const GradingLut> lutData_;
+    uint64_t lutUploads_ = 0;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkShaderModule module_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;

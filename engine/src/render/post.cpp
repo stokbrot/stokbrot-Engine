@@ -17,16 +17,22 @@ namespace stok {
 
 namespace {
 
-// What shaders/post.slang reads from the push constants (48 bytes)
+// What shaders/post.slang reads from the push constants (112 bytes)
 struct PostPush {
     float params[4]; // x: manual exposure, y: bloom strength, z: delta seconds, w: adaptation speed
     uint32_t ints[4]; // x: tonemapper, y: flags (1 bloom, 2 auto exposure), z, w: size of the scene target
     uint32_t more[4]; // x, y: size of the destination, z: 1 = the exposure image was never written
+    float grade[4];   // Task 13.2a: x: temperature, y: tint, z: contrast, w: saturation
+    float lift[4];    // xyz: lift, w: LUT strength
+    float gamma[4];   // xyz: gamma
+    float gain[4];    // xyz: gain
 };
-static_assert(sizeof(PostPush) == 48);
+static_assert(sizeof(PostPush) == 112);
 
 constexpr VkShaderStageFlags PUSH_STAGES = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-constexpr uint32_t BINDING_COUNT = 7;
+constexpr uint32_t BINDING_COUNT = 8;
+constexpr uint32_t LUT_STRIP_WIDTH = GRADING_LUT_SIZE * GRADING_LUT_SIZE; // a 32^3 LUT as a strip of 32 slices
+constexpr uint32_t GRADE_FLAG = 4u, GRADE_LUT_FLAG = 8u;                 // PostPush::ints[1]
 
 bool failWith(std::string *error, const std::string &message) {
     if (error != nullptr) {
@@ -51,6 +57,43 @@ float halfToFloat(uint16_t h) {
 }
 
 uint32_t ceilDiv(uint32_t value, uint32_t by) { return (value + by - 1) / by; }
+
+uint16_t floatToHalf(float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, 4);
+    const uint32_t sign = (bits >> 16) & 0x8000u;
+    const int32_t exponent = static_cast<int32_t>((bits >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mantissa = bits & 0x7FFFFFu;
+    if (exponent <= 0) {
+        if (exponent < -10) {
+            return static_cast<uint16_t>(sign);
+        }
+        mantissa = (mantissa | 0x800000u) >> (1 - exponent);
+        return static_cast<uint16_t>(sign | ((mantissa + 0x1000u) >> 13));
+    }
+    if (exponent >= 31) {
+        return static_cast<uint16_t>(sign | 0x7C00u);
+    }
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10) | ((mantissa + 0x1000u) >> 13));
+}
+
+void fillPushGrading(PostPush &push, const ColorGrading &g) {
+    if (!g.enabled) {
+        return;
+    }
+    push.ints[1] |= GRADE_FLAG;
+    push.grade[0] = g.temperature;
+    push.grade[1] = g.tint;
+    push.grade[2] = g.contrast;
+    push.grade[3] = g.saturation;
+    push.lift[0] = g.lift.x, push.lift[1] = g.lift.y, push.lift[2] = g.lift.z;
+    push.gamma[0] = g.gamma.x, push.gamma[1] = g.gamma.y, push.gamma[2] = g.gamma.z;
+    push.gain[0] = g.gain.x, push.gain[1] = g.gain.y, push.gain[2] = g.gain.z;
+    if (g.lut && g.lutStrength > 0.0f) {
+        push.ints[1] |= GRADE_LUT_FLAG;
+        push.lift[3] = std::min(g.lutStrength, 1.0f);
+    }
+}
 
 } // namespace
 
@@ -118,7 +161,7 @@ bool Post::create(GpuDevice &device, Vfs &vfs, std::string *error) {
     const VkDescriptorType types[BINDING_COUNT] = {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
                                                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                                   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE};
+                                                   VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE};
     VkDescriptorSetLayoutBinding bindings[BINDING_COUNT]{};
     VkDescriptorBindingFlags bindingFlags[BINDING_COUNT];
     for (uint32_t i = 0; i < BINDING_COUNT; ++i) {
@@ -204,6 +247,56 @@ bool Post::create(GpuDevice &device, Vfs &vfs, std::string *error) {
     if (tonemapPipeline_ == VK_NULL_HANDLE) {
         return failWith(error, message);
     }
+    GpuImageDesc lutDesc;
+    lutDesc.width = LUT_STRIP_WIDTH;
+    lutDesc.height = GRADING_LUT_SIZE;
+    lutDesc.format = GpuFormat::Rgba16Float;
+    lutDesc.usage = GpuImageUsage::Sampled | GpuImageUsage::TransferDst;
+    lutDesc.tag = GpuMemoryTag::RenderTarget;
+    lutDesc.name = "renderer.post_grading_lut";
+    lut_ = device.createImage(lutDesc, error);
+    if (lut_.isNull()) {
+        return false;
+    }
+    GpuImageViewDesc lutView;
+    lutView.name = "post.grading_lut.view";
+    lutView_ = gpu.createImageView(lut_, lutView, message);
+    if (lutView_ == VK_NULL_HANDLE) {
+        return failWith(error, message);
+    }
+    bytes_ += gpuImageLevelBytes(GpuFormat::Rgba16Float, LUT_STRIP_WIDTH, GRADING_LUT_SIZE);
+    return setLut(nullptr, error);
+}
+
+bool Post::setLut(const std::shared_ptr<const GradingLut> &lutIn, std::string *error) {
+    STOK_PROFILE_ZONE("post set lut");
+    const std::shared_ptr<const GradingLut> lut = lutIn ? lutIn : identityGradingLut();
+    if (lut == lutData_) {
+        return true;
+    }
+    if (lut->size != GRADING_LUT_SIZE || lut->rgb.size() != static_cast<size_t>(GRADING_LUT_SIZE) * GRADING_LUT_SIZE * GRADING_LUT_SIZE * 3) {
+        return failWith(error, "the grading LUT is not 32^3");
+    }
+    device_->waitIdle(); // a frame in flight may still sample the old one
+    constexpr uint32_t N = GRADING_LUT_SIZE;
+    std::vector<uint16_t> halves(static_cast<size_t>(LUT_STRIP_WIDTH) * N * 4);
+    for (uint32_t b = 0; b < N; ++b) {
+        for (uint32_t g = 0; g < N; ++g) {
+            for (uint32_t r = 0; r < N; ++r) {
+                const size_t source = ((static_cast<size_t>(b) * N + g) * N + r) * 3;
+                const size_t texel = (static_cast<size_t>(g) * LUT_STRIP_WIDTH + b * N + r) * 4;
+                for (uint32_t c = 0; c < 3; ++c) {
+                    halves[texel + c] = floatToHalf(lut->rgb[source + c]);
+                }
+                halves[texel + 3] = floatToHalf(1.0f);
+            }
+        }
+    }
+    if (!device_->uploadToImage(lut_, halves.data(), halves.size() * sizeof(uint16_t), false, error)) {
+        return false;
+    }
+    lutData_ = lut;
+    ++lutUploads_;
     return true;
 }
 
@@ -241,6 +334,15 @@ void Post::destroy() {
     destroySizeDependent();
     GpuDevice::Impl &gpu = gpuInternal(*device_);
     VkDevice vk = gpu.device.device;
+    if (lutView_ != VK_NULL_HANDLE) {
+        vkDestroyImageView(vk, lutView_, nullptr);
+        lutView_ = VK_NULL_HANDLE;
+    }
+    if (!lut_.isNull()) {
+        device_->destroyImage(lut_);
+        lut_ = {};
+    }
+    lutData_.reset();
     for (const VkPipeline pipeline : {histogramPipeline_, exposurePipeline_, downPipeline_, upPipeline_, tonemapPipeline_}) {
         if (pipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(vk, pipeline, nullptr);
@@ -368,6 +470,7 @@ void Post::setInput(uint32_t input, VkImageView view) {
     writeImage(tonemapSets_[input], 1, SAMPLED, bloomViews_[0], READ_ONLY);
     writeSampler(tonemapSets_[input]);
     writeImage(tonemapSets_[input], 6, SAMPLED, exposureView_, READ_ONLY);
+    writeImage(tonemapSets_[input], 7, SAMPLED, lutView_, READ_ONLY);
 }
 
 void Post::recordCompute(VkCommandBuffer commands, const Params &params, uint32_t input) {
@@ -447,6 +550,7 @@ void Post::recordTonemap(VkCommandBuffer commands, VkImageView targetView, const
     push.ints[1] = (params.bloom ? 1u : 0u) | (params.autoExposure ? 2u : 0u);
     push.ints[2] = width_;
     push.ints[3] = height_;
+    fillPushGrading(push, params.grading);
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline_);
     vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &tonemapSets_[input], 0, nullptr);
     vkCmdPushConstants(commands, layout_, PUSH_STAGES, 0, sizeof(push), &push);

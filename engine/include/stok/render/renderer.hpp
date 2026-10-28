@@ -5,6 +5,7 @@
 #include "stok/core/handle.hpp"
 #include "stok/core/image.hpp"
 #include "stok/gpu/gpu_device.hpp"
+#include "stok/render/color_grading.hpp"
 #include "stok/render/hdr_image.hpp"
 
 #include <cstdint>
@@ -474,6 +475,15 @@ struct RenderFogVolume {
 inline constexpr uint32_t MAX_FOG_VOLUMES =
     32; // volumes shaded at once (the first ones of the list)
 
+// Task 13.2a (decision 125): a box of color grading, same box as RenderFogVolume. The camera inside blends `grading` over the
+// global grading (the volumes arrive sorted by priority).
+struct RenderPostVolume {
+    float model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; // column-major
+    float blendDistance = 1.0f;
+    ColorGrading grading;
+};
+inline constexpr uint32_t MAX_POST_VOLUMES = 16;
+
 struct RenderList {
     RenderCamera camera;
     uint32_t owner = 0; // Task 5.9: the owner of this view (see DrawFlags); 0 = none, then no draw
@@ -493,6 +503,7 @@ struct RenderList {
     std::span<const RenderReflectionProbe>
         reflectionProbes; // Task 11.8a: at most MAX_REFLECTION_PROBES are read
     std::span<const RenderFogVolume> fogVolumes; // Task 11.10: at most MAX_FOG_VOLUMES are read
+    std::span<const RenderPostVolume> postVolumes; // Task 13.2a: blended by the caller (the player), the renderer ignores them
 };
 
 // Task 5.5: the sun's cascaded shadow maps. The first directional light with
@@ -566,6 +577,7 @@ struct PostSettings {
                                   // by this fraction (energy conserving)
     float deltaSeconds =
         0.0f; // time since the last frame, for the adaptation; 0 jumps straight to the target
+    ColorGrading grading; // Task 13.2a: after the tonemapper; disabled = identical to the ungraded picture
 };
 // The post chain's own images, for tests and tools: the bloom level `mip` (RGBA floats) or the
 // adapted exposure (one float).

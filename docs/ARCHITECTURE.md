@@ -922,6 +922,15 @@ so it is deterministic with `--fixed-dt`. A `CharacterController` with `customMo
 controller can use `groundAcceleration`, `airAcceleration` and `friction` (all 0 = the old instant behaviour). Stats: `game.physics_calls`,
 `physics.characters.custom`; Tracy zone `Game.Physics`.
 
+### Color grading (decision 125, Task 13.2a)
+
+`stok/render/color_grading.hpp`: `ColorGrading` (temperature, tint, lift, gamma, gain, contrast, saturation, optional 32^3 LUT), `parseCubeLut`,
+`blendGrading`, `boxVolumeWeight` and `gradeColor` (the CPU mirror of the shader). `Post` applies it in `fsPost` after the tonemapper
+(`RenderView::post.grading`); the LUT is a 1024x32 RGBA16F strip uploaded when the pointer changes. The player reads the `render.grading.*` cvars every
+frame and blends the `PostVolume` boxes (`RenderList::postVolumes`, sorted by priority) around the camera over them; a volume changes the numbers,
+the LUT comes from the cvar. Disabled grading is pixel identical to no grading. Stats: `render.post.grading`, `render.post.grading_lut`,
+`render.post.lut_uploads`, `runtime.extract.postVolumes`; Tracy zones `grading` (player) and `parseCubeLut`.
+
 ## Phase 11 showcase (`projects/showcase`, `tools/make_showcase_project.py`, `tools/showcase.py`)
 
 A generated demo project of all Phase 11 visuals (scene, glTF shapes, particles, baked lightmaps). `tools/showcase.py` renders deterministic headless OFF/ON screenshots into `docs/showcase/`; gallery, cvars and costs in [SHOWCASE.md](SHOWCASE.md). Windowed: `stok_player --project projects/showcase`.

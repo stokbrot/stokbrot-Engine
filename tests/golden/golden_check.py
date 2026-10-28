@@ -182,8 +182,8 @@ with tempfile.TemporaryDirectory() as tmp:
     c = c.get("counters", c)
     check("cube: zero validation errors and warnings, nothing leaked",
           c.get("gpu.validation.errors") == 0 and c.get("gpu.validation.warnings") == 0 and c.get("gpu.leaks") == 0, c)
-    check("cube: 4 uploads (1304 bytes: the cube and the two 1x1 fallback textures), 1 mesh, 3 draw calls of 12 triangles, staging freed",
-          c.get("gpu.uploads") == 4 and c.get("gpu.upload.bytes") == 1304 and c.get("render.meshes") == 1
+    check("cube: 5 uploads (263448 bytes: the cube, the two 1x1 fallback textures and the identity grading LUT), 1 mesh, 3 draw calls of 12 triangles, staging freed",
+          c.get("gpu.uploads") == 5 and c.get("gpu.upload.bytes") == 263448 and c.get("render.meshes") == 1
           and c.get("render.drawCalls") == 3 and c.get("render.triangles") == 36 and c.get("gpu.memory.staging.count") == 0,
           {k: v for k, v in c.items() if "upload" in k or k.startswith("render.") or "staging" in k})
 

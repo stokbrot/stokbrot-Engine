@@ -138,6 +138,21 @@ struct FogVolume {
     float blendDistance = 1.0f;
 };
 
+// A box of color grading (Task 13.2a, decision 125): the entity's transform places the box, `size` is its full size in metres. The
+// camera inside blends the grade in over `blendDistance` metres from the faces (the global render.grading.* cvars are the base).
+struct PostVolume {
+    glm::vec3 size{10.0f, 5.0f, 10.0f};
+    float blendDistance = 1.0f;
+    int priority = 0; // overlapping volumes: applied in ascending priority, each blended over the previous result
+    float temperature = 0.0f;
+    float tint = 0.0f;
+    glm::vec3 lift{0.0f};
+    glm::vec3 gamma{1.0f};
+    glm::vec3 gain{1.0f};
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+};
+
 // A GPU particle emitter (Task 11.6, decision 097): the entity's transform places it, the effect
 // points along local +Z. `effect` is the name of a project://particles/<name>.json; an unknown name
 // emits nothing. The burst of the effect fires when the entity first shows up in a frame.

@@ -254,6 +254,9 @@ int main(int argc, char **argv) {
     stok::RenderView renderView;
     std::string qualityStartSignature; // Task 11.11: the render cvars that are read only at start,
                                        // as they were then
+    std::string gradingLutPath;                               // Task 13.2a
+    std::shared_ptr<const stok::GradingLut> gradingLut;
+    std::function<void()> updateGrading = [] {};              // set once the renderer exists
     bool renderSettingsDirty = false;  // a render.* cvar changed through the settings menu: re-read
                                        // the live ones into renderView
     stok::World world; // entities and the stage schedule (Task 4.1); its systems come with
@@ -1254,6 +1257,55 @@ int main(int argc, char **argv) {
             static_cast<float>(std::get<double>(cvars.info("render.exposure.speed")->value));
         renderView.post.bloomStrength =
             static_cast<float>(std::get<double>(cvars.info("render.bloom.strength")->value));
+        // Task 13.2a (decision 125): color grading from the cvars, blended with the PostVolume boxes around the camera
+        updateGrading = [&] {
+            STOK_PROFILE_ZONE("grading");
+            auto number = [&](const char *name) { return static_cast<float>(std::get<double>(cvars.info(name)->value)); };
+            auto vector = [&](const char *name) {
+                float v[3] = {0, 0, 0};
+                stok::parseVec3(std::get<std::string>(cvars.info(name)->value), v, nullptr);
+                return glm::vec3(v[0], v[1], v[2]);
+            };
+            stok::ColorGrading base;
+            base.enabled = std::get<bool>(cvars.info("render.grading.enabled")->value);
+            base.temperature = number("render.grading.temperature");
+            base.tint = number("render.grading.tint");
+            base.contrast = number("render.grading.contrast");
+            base.saturation = number("render.grading.saturation");
+            base.lutStrength = number("render.grading.lut_strength");
+            base.lift = vector("render.grading.lift");
+            base.gamma = vector("render.grading.gamma");
+            base.gain = vector("render.grading.gain");
+            const std::string lutPath = std::get<std::string>(cvars.info("render.grading.lut")->value);
+            if (lutPath != gradingLutPath) {
+                gradingLutPath = lutPath;
+                gradingLut.reset();
+                if (!lutPath.empty()) {
+                    std::string error;
+                    const std::optional<std::string> text = vfs.readText(lutPath, &error);
+                    stok::GradingLut parsed;
+                    if (text && stok::parseCubeLut(*text, &parsed, &error)) {
+                        gradingLut = std::make_shared<const stok::GradingLut>(std::move(parsed));
+                    } else {
+                        STOK_LOG_WARN(Player, "render.grading.lut '{}': {}", lutPath, error);
+                    }
+                }
+            }
+            base.lut = gradingLut;
+            const glm::vec3 eye(renderView.list.camera.position[0], renderView.list.camera.position[1],
+                                renderView.list.camera.position[2]);
+            stok::ColorGrading result = base;
+            for (const stok::RenderPostVolume &volume : renderView.list.postVolumes) {
+                const float weight = stok::boxVolumeWeight(volume.model, volume.blendDistance, eye);
+                if (weight > 0.0f) {
+                    stok::ColorGrading target = volume.grading;
+                    target.lut = result.lut;
+                    target.lutStrength = result.lutStrength;
+                    result = stok::blendGrading(result, target, weight);
+                }
+            }
+            renderView.post.grading = result;
+        };
         {
             // Task 5.7: the environment light; an HDRI is read and decoded here, once (a failure is
             // logged and the player runs without it)
@@ -1825,6 +1877,7 @@ int main(int argc, char **argv) {
                 }
                 if (renderer && sceneRuntime) {
                     renderView.list = sceneRuntime->renderList();
+                    updateGrading(); // Task 13.2a: the cvars, then the post volumes around the camera
                     if (sceneLightmaps) {
                         renderView.lightmapTextures = sceneLightmaps->textures();
                     }

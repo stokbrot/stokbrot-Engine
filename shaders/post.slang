@@ -12,6 +12,10 @@ struct PostPush {
     float4 params; // x: manual exposure (linear, 2^EV), y: bloom strength, z: seconds since the last frame (0 = jump), w: adaptation speed (1/s)
     uint4 ints;    // x: tonemapper, y: flags (1 bloom, 2 auto exposure), z: width of the scene target, w: height of the scene target
     uint4 more;    // x: width of the destination, y: height of the destination, z: 1 = the exposure image was never written, w: unused
+    float4 grade;  // Task 13.2a: x: temperature, y: tint, z: contrast, w: saturation
+    float4 lift;   // xyz: lift, w: LUT strength
+    float4 gamma;  // xyz: gamma
+    float4 gain;   // xyz: gain
 };
 [[vk::push_constant]] PostPush pc;
 
@@ -22,6 +26,7 @@ struct PostPush {
 [[vk::binding(4, 0)]] [format("r32ui")] RWTexture2D<uint> histogram;
 [[vk::binding(5, 0)]] [format("r32f")] RWTexture2D<float> exposureStore;
 [[vk::binding(6, 0)]] Texture2D<float> exposureSampled;
+[[vk::binding(7, 0)]] Texture2D<float4> gradingLut; // a 32^3 LUT as a 1024 x 32 strip (red inside a slice, blue picks the slice)
 
 static const float HISTOGRAM_MIN_LOG2 = -8.0;
 static const float HISTOGRAM_RANGE_LOG2 = 16.0;
@@ -183,6 +188,41 @@ PostVsOut vsPost(uint vertexId : SV_VertexID) {
     return output;
 }
 
+float3 srgbEncode(float3 c) {
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055);
+}
+float3 srgbDecode(float3 c) {
+    return select(c <= 0.04045, c / 12.92, pow((max(c, 0.0) + 0.055) / 1.055, 2.4));
+}
+
+float3 sampleGradingLut(float3 c) {
+    c = saturate(c);
+    float b = c.b * 31.0;
+    float s0 = floor(b);
+    float s1 = min(s0 + 1.0, 31.0);
+    float f = b - s0;
+    float v = (c.g * 31.0 + 0.5) / 32.0;
+    float u0 = (s0 * 32.0 + c.r * 31.0 + 0.5) / 1024.0;
+    float u1 = (s1 * 32.0 + c.r * 31.0 + 0.5) / 1024.0;
+    return lerp(gradingLut.SampleLevel(linearSampler, float2(u0, v), 0).rgb, gradingLut.SampleLevel(linearSampler, float2(u1, v), 0).rgb, f);
+}
+
+// Mirrors gradeColor() in engine/src/render/color_grading.cpp
+float3 colorGrade(float3 c) {
+    c *= float3(1.0 + 0.3 * pc.grade.x, 1.0 - 0.3 * pc.grade.y, 1.0 - 0.3 * pc.grade.x);
+    c = c * pc.gain.xyz;
+    c = c + pc.lift.xyz * (1.0 - c);
+    c = pow(max(c, 0.0), 1.0 / max(pc.gamma.xyz, 0.01));
+    c = 0.18 * pow(max(c, 0.0) / 0.18, max(pc.grade.z, 0.01));
+    float luma = luminance(c);
+    c = saturate(lerp(float3(luma, luma, luma), c, pc.grade.w));
+    if ((pc.ints.y & 8u) != 0u) {
+        float3 encoded = srgbEncode(c);
+        c = srgbDecode(lerp(encoded, sampleGradingLut(encoded), pc.lift.w));
+    }
+    return c;
+}
+
 [shader("fragment")]
 float4 fsPost(PostVsOut input) : SV_Target {
     float3 color = hdr.Load(int3(int2(input.position.xy), 0)).rgb;
@@ -193,5 +233,9 @@ float4 fsPost(PostVsOut input) : SV_Target {
     if ((pc.ints.y & 2u) != 0u) {
         exposure *= exposureSampled.Load(int3(0, 0, 0));
     }
-    return float4(tonemap(color * exposure, pc.ints.x), 1.0);
+    float3 mapped = tonemap(color * exposure, pc.ints.x);
+    if ((pc.ints.y & 4u) != 0u) {
+        mapped = colorGrade(mapped);
+    }
+    return float4(mapped, 1.0);
 }

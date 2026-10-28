@@ -17,8 +17,8 @@ namespace {
 
 using namespace stok;
 // The renderer uploads two 1x1 fallback textures (white, flat normal) when it is created (Task 5.1).
-constexpr uint64_t FALLBACK_UPLOADS = 2;
-constexpr uint64_t FALLBACK_BYTES = 8;
+constexpr uint64_t FALLBACK_UPLOADS = 3; // 2 fallback textures + the identity grading LUT (Task 13.2a)
+constexpr uint64_t FALLBACK_BYTES = 8 + 1024 * 32 * 8;
 constexpr uint64_t FALLBACK_TEXTURES = 2;
 
 namespace fs = std::filesystem;

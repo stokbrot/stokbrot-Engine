@@ -91,6 +91,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/render/particles.cpp
     src/render/gpu_culling.cpp
     src/render/hiz.cpp
+    src/render/color_grading.cpp
     src/render/post.cpp
     src/render/quality.cpp
     src/render/skinning.cpp

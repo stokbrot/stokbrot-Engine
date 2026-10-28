@@ -3172,6 +3172,14 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         postParams.deltaSeconds = std::max(view.post.deltaSeconds, 0.0f);
         postParams.adaptationSpeed = std::max(view.post.adaptationSpeed, 0.0f);
         postParams.tonemap = static_cast<uint32_t>(view.post.tonemap);
+        postParams.grading = view.post.grading;
+        if (postParams.grading.enabled) {
+            std::string lutError;
+            if (!impl_->post.setLut(postParams.grading.lut, &lutError)) {
+                STOK_LOG_WARN(Render, "grading LUT refused: {}", lutError);
+                postParams.grading.lut = nullptr;
+            }
+        }
     }
     impl_->postParams = postParams;
     const bool postCompute = impl_->postThisFrame && (postParams.bloom || postParams.autoExposure);
@@ -6992,6 +7000,9 @@ void Renderer::reportStats(FrameStats &stats) const {
     stats.setCounter("render.post.tonemap",
                      impl_->postThisFrame ? static_cast<int64_t>(impl_->postParams.tonemap) : 0);
     stats.setCounter("render.post.bytes", static_cast<int64_t>(impl_->post.bytes()));
+    stats.setCounter("render.post.grading", impl_->postThisFrame && impl_->postParams.grading.enabled ? 1 : 0);
+    stats.setCounter("render.post.grading_lut", impl_->postThisFrame && impl_->postParams.grading.enabled && impl_->postParams.grading.lut ? 1 : 0);
+    stats.setCounter("render.post.lut_uploads", static_cast<int64_t>(impl_->post.lutUploads()));
     stats.setCounter("render.ibl.recomputes", impl_->environment.recomputes());
     stats.setCounter("render.ibl.bytes", static_cast<int64_t>(impl_->environment.bytes()));
     stats.setCounter("render.ibl.active",
@@ -7341,6 +7352,27 @@ void registerRenderCVars(CVarRegistry &registry) {
                              return (v >= 0.0 && v <= 1.0) ? std::string()
                                                            : "must be between 0 and 1";
                          });
+    // Task 13.2a (decision 125): color grading, read every frame by the player
+    registry.add<bool>("render.grading.enabled", false,
+                       "Color grading after the tonemapper (Task 13.2a); off = the picture is identical to the ungraded one");
+    {
+        auto range = [&](const char *name, double value, double lo, double hi, const char *description) {
+            registry.add<double>(name, value, description, CVAR_NONE, [lo, hi](const CVarValue &v) -> std::string {
+                const double x = std::get<double>(v);
+                return (x >= lo && x <= hi) ? std::string() : "must be between " + std::to_string(lo) + " and " + std::to_string(hi);
+            });
+        };
+        range("render.grading.temperature", 0.0, -1.0, 1.0, "White balance, -1 cooler .. 1 warmer (Task 13.2a)");
+        range("render.grading.tint", 0.0, -1.0, 1.0, "White balance tint, -1 green .. 1 magenta (Task 13.2a)");
+        range("render.grading.contrast", 1.0, 0.1, 3.0, "Contrast around middle gray (Task 13.2a)");
+        range("render.grading.saturation", 1.0, 0.0, 3.0, "Saturation, 0 = black and white (Task 13.2a)");
+        range("render.grading.lut_strength", 1.0, 0.0, 1.0, "How much of the 3D LUT is applied (Task 13.2a)");
+    }
+    registry.add<std::string>("render.grading.lut", "",
+                              "Virtual path of a .cube 3D LUT, e.g. project://grading/warm.cube; empty = none (Task 13.2a)");
+    vec3("render.grading.lift", "0 0 0", "Added to the shadows \"r g b\" (Task 13.2a)");
+    vec3("render.grading.gamma", "1 1 1", "Midtones \"r g b\", above 1 brightens (Task 13.2a)");
+    vec3("render.grading.gain", "1 1 1", "Multiplies the highlights \"r g b\" (Task 13.2a)");
     vec3("render.ambient", "0.2 0.2 0.25",
          "Constant ambient radiance \"r g b\" of the lit view, linear (Task 5.2; read when the "
          "player starts)");

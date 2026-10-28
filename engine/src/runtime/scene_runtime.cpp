@@ -302,6 +302,33 @@ void SceneRuntime::buildRenderList(double alpha) {
         fogVolumes_.push_back(volume);
     }
 
+    // Task 13.2a: the post volumes (the first MAX_POST_VOLUMES, sorted by priority then entity id)
+    postVolumes_.clear();
+    {
+        std::vector<std::pair<int, RenderPostVolume>> found;
+        for (auto [entity, component, wt] : reg.view<PostVolume, WorldTransform>().each()) {
+            if (found.size() >= MAX_POST_VOLUMES) {
+                break;
+            }
+            RenderPostVolume volume;
+            copyMatrix(wt.world * glm::scale(glm::mat4(1.0f), glm::max(component.size, glm::vec3(0.01f))), volume.model);
+            volume.blendDistance = std::max(component.blendDistance, 0.0f);
+            volume.grading.enabled = true;
+            volume.grading.temperature = component.temperature;
+            volume.grading.tint = component.tint;
+            volume.grading.lift = component.lift;
+            volume.grading.gamma = component.gamma;
+            volume.grading.gain = component.gain;
+            volume.grading.contrast = component.contrast;
+            volume.grading.saturation = component.saturation;
+            found.emplace_back(component.priority, volume);
+        }
+        std::stable_sort(found.begin(), found.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (auto &entry : found) {
+            postVolumes_.push_back(entry.second);
+        }
+    }
+
     // Task 11.6: the particle emitters. The id says "the same emitter as last frame"; a spawned
     // effect has its own serial (bit 31 clear), any other emitter takes the entity (bit 31 set), so
     // an entity slot that is reused never looks like the emitter that was there before.
@@ -334,6 +361,8 @@ void SceneRuntime::buildRenderList(double alpha) {
     list_.particles = particles_;
     list_.reflectionProbes = reflectionProbes_;
     list_.fogVolumes = fogVolumes_;
+    list_.postVolumes = postVolumes_;
+    stats_.postVolumes = static_cast<int64_t>(postVolumes_.size());
     stats_.fogVolumes = static_cast<int64_t>(fogVolumes_.size());
     stats_.reflectionProbes = static_cast<int64_t>(reflectionProbes_.size());
     stats_.particles = static_cast<int64_t>(particles_.size());
@@ -352,6 +381,7 @@ void SceneRuntime::publishStats(FrameStats &out) const {
     out.setCounter("runtime.extract.decals", stats_.decals);
     out.setCounter("runtime.extract.reflectionProbes", stats_.reflectionProbes);
     out.setCounter("runtime.extract.fogVolumes", stats_.fogVolumes);
+    out.setCounter("runtime.extract.postVolumes", stats_.postVolumes);
     out.setCounter("runtime.extract.particles", stats_.particles);
     out.setCounter("runtime.extract.us", stats_.extractMicroseconds);
     out.setCounter("runtime.renderers", stats_.renderers);

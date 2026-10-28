@@ -198,7 +198,7 @@ Status: closed without code. The gap was already closed by decision 108 (player/
   connectGameplay and connectGameplayAudio); physics_world_scenario (game.raycasts through the façade) and audio_runtime_scenario
   (game.sounds == 3, audio.runtime.played == 3) prove it and pass. Stale notes removed from CLAUDE.md and EDITOR_GUIDE.md.
 
-TASK 13.2a: Color grading
+TASK 13.2a: Color grading - DONE 2026-10-28 (decision 125; Grading: 6/6; no golden scene and LUT not per volume, see the decision; human check of the look open)
 Read first: engine/src/render/post.cpp, shaders/post.slang, decision 037, engine/src/render/quality.cpp.
 Goal: the look of a game can be graded without touching shaders.
 Deliverables: 3D LUT from a `.cube` file (cooked to a 32^3 RGBA16F texture, engine:// default = identity), white balance,

@@ -92,6 +92,7 @@ add_executable(stok_tests
     render/pbr_tests.cpp
     render/environment_tests.cpp
     render/post_tests.cpp
+    render/grading_tests.cpp
     render/owner_tests.cpp
     render/skinning_tests.cpp
     render/gpu_scene_tests.cpp
