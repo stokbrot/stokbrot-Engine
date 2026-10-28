@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The gameplay façade (Task 8.6, decision 065): free functions over handles, the only engine surface a game module (fps_game) uses besides
@@ -94,9 +95,10 @@ class STOK_API Gameplay {
         std::function<std::string(std::string_view action)> bindingName;
         std::function<void()> resetBindings;
         // Save games (Task 9.7): the program writes the Saved entities plus `progress`; a load replaces them and fills `progress`.
-        std::function<bool(std::string_view slot, const std::map<std::string, std::string> &progress)> saveGame;
+        std::function<bool(std::string_view slot, std::string_view level, const std::map<std::string, std::string> &progress)> saveGame;
         std::function<bool(std::string_view slot, std::map<std::string, std::string> *progress)> loadGame;
         std::function<bool(std::string_view slot)> hasSave;
+        std::function<std::string(std::string_view slot)> saveLevel; // the level a slot was saved in ("" if unknown): loadGame switches to it first (decision 121)
     };
 
     explicit Gameplay(World &world);
@@ -122,6 +124,16 @@ class STOK_API Gameplay {
     std::vector<uint32_t> &behaviourState(const void *key) { return behaviourState_[key]; }
     // The game's own saved state (Task 9.7): key/value text that goes into every save and comes back with a load.
     std::map<std::string, std::string> &progress() { return progress_; }
+    // Levels (decision 121): a request made by game code, applied by the program after the frame (applyLevelRequest).
+    struct LevelRequest {
+        std::string path;     // project://... scene; empty = no request
+        std::string thenLoad; // a save slot to load once the level is in
+    };
+    void requestLevel(std::string path, std::string thenLoad = {}) { request_ = {std::move(path), std::move(thenLoad)}; }
+    LevelRequest takeLevelRequest() { return std::exchange(request_, {}); }
+    const std::string &level() const { return level_; }
+    void setLevel(std::string path) { level_ = std::move(path); }
+    void countLevelLoad() { ++levelLoads_; }
     // The program's action state (Task 9.2); it must outlive the services or be reset to null first.
     void setActions(const ActionState *actions) { actions_ = actions; }
     const ActionState *actions() const { return actions_; }
@@ -199,6 +211,9 @@ class STOK_API Gameplay {
     std::map<const void *, std::vector<uint32_t>> behaviourState_;
     HandlerId nextAnyHandler_ = 1;
     std::map<std::string, std::string> progress_;
+    LevelRequest request_;
+    std::string level_;
+    int64_t levelLoads_ = 0;
     const ActionState *actions_ = nullptr;
     std::vector<Timer> timers_;
     std::vector<Handler> handlers_;
@@ -296,6 +311,21 @@ STOK_API void resetBindings(World &world);
 STOK_API bool saveGame(World &world, std::string_view slot);
 STOK_API bool loadGame(World &world, std::string_view slot);
 STOK_API bool hasSave(World &world, std::string_view slot);
+
+// Levels (decision 121). loadLevel("scenes/level2.scene") or loadLevel("project://scenes/level2.scene") asks for another scene; nothing happens
+// at the call, the program applies it after the frame (applyLevelRequest): every entity is destroyed, the scene is loaded, behaviours start on the
+// new entities and "level.loaded" is emitted. Timers, event handlers and progress carry over. A save remembers its level: loadGame switches to it
+// first (and finishes after the switch). currentLevel is "" until the program has loaded a scene.
+STOK_API void loadLevel(World &world, std::string_view path);
+STOK_API std::string currentLevel(World &world);
+// Program side. The scene the program has just loaded by itself (start scene, --scene).
+STOK_API void setCurrentLevel(World &world, std::string_view path);
+struct LevelLoader {
+    std::function<bool(const std::string &path)> exists; // a level that is missing is refused before anything is destroyed
+    std::function<bool(const std::string &path)> load;   // loads the scene into the (now empty) world and does the program's own follow-up
+};
+// Applies a pending request: true if a level was loaded. Call it between frames, never from inside a system.
+STOK_API bool applyLevelRequest(World &world, const LevelLoader &loader);
 STOK_API void setProgress(World &world, std::string_view key, std::string_view value);
 STOK_API std::string progress(World &world, std::string_view key); // "" if never set
 

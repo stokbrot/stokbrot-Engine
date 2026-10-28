@@ -253,3 +253,42 @@ TEST_CASE("Gameplay: spawnEffect without services does nothing") {
     stok::World world;
     CHECK(game::spawnEffect(world, "sparks", {0, 0, 0}, {0, 1, 0}) == game::NO_ENTITY);
 }
+
+TEST_CASE("Gameplay: a level request waits for the program and a switch keeps timers handlers and progress") {
+    GameFixture f;
+    int fired = 0;
+    int loadedEvents = 0;
+    game::after(f.world, 0.5, [&] { ++fired; });
+    game::onEvent(f.world, "level.loaded", [&](game::EntityId) { ++loadedEvents; });
+    game::setProgress(f.world, "coins", "7");
+    f.world.create();
+    f.world.create();
+
+    game::setCurrentLevel(f.world, "project://scenes/a.scene");
+    game::loadLevel(f.world, "scenes/b.scene");
+    CHECK(f.world.stats().entities == 2); // nothing happens at the call
+    CHECK(game::currentLevel(f.world) == "project://scenes/a.scene");
+
+    std::string loaded;
+    const game::LevelLoader missing{.exists = [](const std::string &) { return false; }, .load = [](const std::string &) { return true; }};
+    CHECK_FALSE(game::applyLevelRequest(f.world, missing));
+    CHECK(f.world.stats().entities == 2); // a level that is not there destroys nothing
+
+    game::loadLevel(f.world, "scenes/b.scene");
+    const game::LevelLoader loader{.exists = [](const std::string &) { return true; },
+                                   .load = [&](const std::string &path) {
+                                       loaded = path;
+                                       CHECK(f.world.stats().entities == 0); // the old level is gone when the new one loads
+                                       f.world.create();
+                                       return true;
+                                   }};
+    CHECK(game::applyLevelRequest(f.world, loader));
+    CHECK(loaded == "project://scenes/b.scene");
+    CHECK(game::currentLevel(f.world) == "project://scenes/b.scene");
+    CHECK(f.world.stats().entities == 1);
+    CHECK(loadedEvents == 1);
+    CHECK(game::progress(f.world, "coins") == "7");
+    CHECK_FALSE(game::applyLevelRequest(f.world, loader)); // the request was taken
+    f.ticks(6);
+    CHECK(fired == 1); // the timer survived the switch
+}

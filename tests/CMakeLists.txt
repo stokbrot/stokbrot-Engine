@@ -24,6 +24,12 @@ if(STOK_SHARED_ENGINE)
     stok_target_defaults(stok_data_probe_module)
     set_target_properties(stok_data_probe_module PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules
                           RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules)
+    # decision 121: ticks, then asks for another level, saves, switches back and loads the save from the other level
+    add_library(stok_level_probe_module MODULE game/level_probe_module.cpp)
+    target_link_libraries(stok_level_probe_module PRIVATE stok::engine)
+    stok_target_defaults(stok_level_probe_module)
+    set_target_properties(stok_level_probe_module PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules
+                          RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_modules)
 endif()
 
 add_executable(stok_tests
@@ -209,6 +215,11 @@ if(STOK_SHARED_ENGINE)
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/data_reload_smoke.py
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_data_probe_module>)
     set_tests_properties(data_reload_smoke PROPERTIES LABELS fast TIMEOUT 180)
+    # decision 121: game::loadLevel destroys and reloads, progress carries over, a save loads across levels
+    add_test(NAME level_switch_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/level_switch_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_level_probe_module>)
+    set_tests_properties(level_switch_scenario PROPERTIES LABELS fast TIMEOUT 180)
     # Task 8.6: the door and the alarm of fps_game, from the module plus project://data/alarm.json, deterministic with --fixed-dt
     add_test(NAME door_alarm_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/door_alarm_scenario.py

@@ -300,12 +300,14 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.navPaths", navPaths_);
     out.setCounter("game.ui_calls", uiCalls_);
     out.setCounter("game.system_calls", systemCalls_);
+    out.setCounter("game.level_loads", levelLoads_);
     out.setCounter("game.behaviour_hooks", behaviourHooks_);
     std::string log;
     for (const std::string &entry : soundLog_) {
         log += (log.empty() ? "" : ",") + entry;
     }
     out.setRunValue("game.sound_log", log);
+    out.setRunValue("game.level", level_);
 }
 
 void attachGameplay(World &world, Gameplay *gameplay) {
@@ -612,7 +614,7 @@ bool saveGame(World &world, std::string_view slot) {
         return false;
     }
     g->countSystemCall();
-    return g->system().saveGame && g->system().saveGame(slot, g->progress());
+    return g->system().saveGame && g->system().saveGame(slot, g->level(), g->progress());
 }
 
 bool loadGame(World &world, std::string_view slot) {
@@ -621,12 +623,75 @@ bool loadGame(World &world, std::string_view slot) {
         return false;
     }
     g->countSystemCall();
+    if (g->system().saveLevel && g->system().hasSave && g->system().hasSave(slot)) { // a save from another level: go there first
+        const std::string level = g->system().saveLevel(slot);
+        if ((level.find("://") != std::string::npos || level.ends_with(".scene")) && level != g->level()) {
+            g->requestLevel(level, std::string(slot));
+            return true;
+        }
+    }
     std::map<std::string, std::string> loaded;
     if (!g->system().loadGame || !g->system().loadGame(slot, &loaded)) {
         return false;
     }
     g->progress() = std::move(loaded);
     g->emit("game.loaded", NO_ENTITY);
+    return true;
+}
+
+static std::string levelPath(std::string_view path) {
+    return path.find("://") == std::string_view::npos ? "project://" + std::string(path) : std::string(path);
+}
+
+void loadLevel(World &world, std::string_view path) {
+    if (Gameplay *g = gameplay(world)) {
+        g->requestLevel(levelPath(path));
+    }
+}
+
+std::string currentLevel(World &world) {
+    Gameplay *g = gameplay(world);
+    return g ? g->level() : std::string();
+}
+
+void setCurrentLevel(World &world, std::string_view path) {
+    if (Gameplay *g = gameplay(world)) {
+        g->setLevel(std::string(path));
+    }
+}
+
+bool applyLevelRequest(World &world, const LevelLoader &loader) {
+    Gameplay *g = gameplay(world);
+    if (g == nullptr) {
+        return false;
+    }
+    Gameplay::LevelRequest request = g->takeLevelRequest();
+    if (request.path.empty()) {
+        return false;
+    }
+    STOK_PROFILE_ZONE("Game.LoadLevel");
+    if (!loader.exists || !loader.load || !loader.exists(request.path)) {
+        STOK_LOG_WARN(GameLog, "level {} does not exist: staying in {}", request.path, g->level());
+        return false;
+    }
+    std::vector<stok::Entity> all;
+    for (const stok::Entity e : world.registry().view<entt::entity>()) {
+        all.push_back(e);
+    }
+    for (const stok::Entity e : all) {
+        world.destroy(e); // also the children: those that went with their parent are ignored
+    }
+    if (!loader.load(request.path)) {
+        STOK_LOG_ERROR(GameLog, "level {} could not be loaded", request.path);
+        return false;
+    }
+    g->setLevel(request.path);
+    g->countLevelLoad();
+    STOK_LOG_INFO(GameLog, "level {}", request.path);
+    g->emit("level.loaded", NO_ENTITY);
+    if (!request.thenLoad.empty()) {
+        loadGame(world, request.thenLoad); // same level now: the plain load
+    }
     return true;
 }
 

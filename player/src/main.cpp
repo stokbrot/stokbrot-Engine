@@ -79,6 +79,22 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Decision 121: a save stores the level as project://scenes/x.scene, not as a path of this machine.
+std::string levelName(const fs::path &root, const fs::path &scene) {
+    if (scene.generic_string().find("://") != std::string::npos) {
+        return scene.generic_string();
+    }
+    if (!root.empty()) {
+        std::error_code ec;
+        const fs::path relative = fs::relative(scene, root, ec);
+        const std::string text = relative.generic_string();
+        if (!ec && !text.empty() && text.rfind("..", 0) != 0 && !relative.is_absolute()) {
+            return "project://" + text;
+        }
+    }
+    return scene.generic_string();
+}
+
 volatile std::sig_atomic_t g_interrupted = 0;
 
 void onInterrupt(int) {
@@ -991,14 +1007,14 @@ int main(int argc, char **argv) {
                      }
                  },
              .saveGame =
-                 [&](std::string_view slot, const std::map<std::string, std::string> &progress) {
+                 [&](std::string_view slot, std::string_view level, const std::map<std::string, std::string> &progress) {
                      if (!saves()) {
                          return false;
                      }
                      std::string error;
                      const bool ok = saveGames->save(
                          slot,
-                         {.level = project ? project->name() : std::string(), .progress = progress},
+                         {.level = std::string(level), .progress = progress},
                          &error);
                      if (!ok) {
                          STOK_LOG_WARN(Player, "cannot save slot {}: {}", slot, error);
@@ -1019,7 +1035,12 @@ int main(int argc, char **argv) {
                      *progress = std::move(data.progress);
                      return true;
                  },
-             .hasSave = [&](std::string_view slot) { return saves() && saveGames->exists(slot); }});
+             .hasSave = [&](std::string_view slot) { return saves() && saveGames->exists(slot); },
+             .saveLevel = [&](std::string_view slot) {
+                 std::string error;
+                 const std::optional<stok::SaveHeader> header = saves() ? saveGames->header(slot, &error) : std::nullopt;
+                 return header ? header->level : std::string();
+             }});
     }
     if (options.relativeMouse) {
         const bool on = window->setRelativeMouseMode(true);
@@ -1386,6 +1407,9 @@ int main(int argc, char **argv) {
             if (!loadSceneFile(*scenePath)) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
+            if (gameplay) {
+                stok::game::setCurrentLevel(world, levelName(project ? project->rootDirectory() : fs::path(), *scenePath));
+            }
             stok::updateTransforms(world);
             // Task 11.9c: the scene's baked lightmaps (only with render.lightmaps on and a sidecar
             // next to the scene; otherwise nothing is created)
@@ -1476,6 +1500,9 @@ int main(int argc, char **argv) {
         if (!scenePath || !loadSceneFile(*scenePath)) {
             STOK_LOG_ERROR(Player, "cannot open the scene: {}", sceneError);
             return finish(EXIT_RUNTIME_FAILURE);
+        }
+        if (gameplay) {
+            stok::game::setCurrentLevel(world, levelName(project ? project->rootDirectory() : fs::path(), *scenePath));
         }
     }
 
@@ -1744,6 +1771,35 @@ int main(int argc, char **argv) {
             }
             world.runFrame(static_cast<double>(deltaNanoseconds) * 1e-9,
                            step.alpha); // Presentation (fly camera), Extraction (render list)
+            if (gameplay) { // decision 121: a level switch asked for by the game runs here, between frames
+                const stok::game::LevelLoader levelLoader{
+                    .exists = [&](const std::string &path) { return vfs.exists(path); },
+                    .load = [&](const std::string &path) {
+                        if (sceneLightmaps) { // belonged to the old level
+                            sceneLightmaps.reset();
+                            if (assets) {
+                                assets->setLightmapUvs(false);
+                            }
+                        }
+                        if (!loadSceneFile(path)) {
+                            return false;
+                        }
+                        stok::updateTransforms(world);
+                        if (sceneRuntime) {
+                            sceneRuntime->resolveModels();
+                        }
+                        cameraEntity = entt::null;
+                        cameraIsRuntimeOnly = false;
+                        for (auto [entity, camera] : world.registry().view<stok::CameraComponent>().each()) {
+                            if (camera.active) {
+                                cameraEntity = entity;
+                                break;
+                            }
+                        }
+                        return true;
+                    }};
+                stok::game::applyLevelRequest(world, levelLoader);
+            }
             if (!audio->hasDevice()) {
                 audio->renderOffline(
                     static_cast<double>(deltaNanoseconds) *

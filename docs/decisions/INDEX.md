@@ -124,3 +124,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [118](118-build-on-save.md) | Build on save | accepted (Task G2) |
 | [119](119-one-project-kind.md) | One project kind | accepted (Task H1) |
 | [120](120-ui-documents.md) | UI documents without hand work | accepted (Task H3) |
+| [121](121-levels.md) | Switching levels | accepted (Task H4) |

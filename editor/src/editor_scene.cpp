@@ -179,6 +179,23 @@ void EditorScene::update(double deltaSeconds, float aspect, InputState *input) {
         alpha = step.alpha;
     }
     world_.runFrame(deltaSeconds, alpha);
+    if (playState_ == PlayState::Playing) { // decision 121: game::loadLevel runs between frames; Stop brings the edited scene back
+        const auto onDisk = [&](const std::string &path) {
+            std::string error;
+            const std::optional<std::filesystem::path> real = vfs_.resolveToDisk(path, false, &error);
+            std::error_code ec;
+            return real && std::filesystem::exists(*real, ec) ? real : std::nullopt;
+        };
+        game::applyLevelRequest(world_, {.exists = [&](const std::string &path) { return onDisk(path).has_value(); },
+                                         .load = [&](const std::string &path) {
+                                             std::string error;
+                                             const bool ok = load(*onDisk(path), &error);
+                                             if (!ok) {
+                                                 STOK_LOG_ERROR(Editor, "level {}: {}", path, error);
+                                             }
+                                             return ok;
+                                         }});
+    }
     playCamera_.reset();
     if (playState_ != PlayState::Stopped) {
         if (audio_ && !audio_->hasDevice() && playState_ == PlayState::Playing) {
