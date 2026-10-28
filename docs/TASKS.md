@@ -174,7 +174,7 @@ Phases 0 to 12 and the usability round H are done. Full task text and reports: [
 ## Phase 13: Engine features (decision 123)
 
 Goal: close the gaps every game made with the engine hits, whatever its genre. Features that only some games need are listed under
-"Later" and are built when a game asks for them. Order: 13.1, 13.2a, 13.2b, 13.3a, 13.3b, 13.3c, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10.
+"Later" and are built when a game asks for them. Order: 13.1, 13.2a, 13.2b, 13.3d, 13.3a, 13.3b, 13.3c, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10.
 Every task: decision note (124 on), ARCHITECTURE section, log category + stats + Tracy zone (rule 9), façade functions in
 `stok/game/gameplay.hpp` where game code needs them, `check_deps`, the task's tests, full `ctest --preset dev -L fast` before the commit,
 zero validation errors. Visual tasks: a cvar that switches the effect off gives an image identical to the current goldens.
@@ -219,6 +219,34 @@ Acceptance:
   1. golden test scenes `dof` and `motion_blur` (a camera move with --fixed-dt) match; both off = current goldens.
   2. perf harness (decision 079): each effect <= 0.6 ms at 1080p on the RTX 3060 Ti.
 Human check: yes (looks, no ghosting with TAA).
+
+TASK 13.3d: Physics in game code (custom movement)
+Read first: engine/include/stok/physics/physics_world.hpp (characters, bodies, queries), engine/src/physics/physics_world.cpp
+  (updateCharacter), engine/src/runtime/player_runtime.cpp (move), engine/include/stok/game/gameplay.hpp, engine/src/runtime/gameplay_glue.cpp,
+  decisions 051, 065, 108, the installed Jolt header Jolt/Physics/Character/CharacterVirtual.h (rule 7).
+Goal: a game can write any movement model (Quake/Source air strafe and bunny hop, Apex slide/wall run/momentum, a platformer, a vehicle-like
+  ball) in its own code, and push, query and drive rigid bodies, without engine changes.
+Deliverables:
+  - CharacterController.customMovement (default false): when set the engine's player_move leaves that character alone except for
+    stepping it with the velocity the game gave it.
+  - PhysicsCharacterInput gets a full 3D velocity mode (vertical velocity kept, the game owns gravity and jumping); the old horizontal
+    mode stays the default so nothing changes for existing projects.
+  - Façade (stok/game/gameplay.hpp + Entity shortcuts): game::characterState(e) -> grounded / steep / air, ground normal, ground entity,
+    velocity, crouched; game::moveCharacter(e, velocity) for the current tick; game::teleport(e, pos); game::setVelocity, game::velocity,
+    game::addImpulse, game::addForce for RigidBody entities; game::sphereCast, game::overlapSphere, game::overlapBox (return entities,
+    layer mask filter, ignore entity), game::raycastAll.
+  - The default controller gets groundAcceleration, airAcceleration, friction (0 = today's instant behaviour, so defaults do not change),
+    so a smoother player needs no code.
+  - A fixed tick (sim.tick_rate) is documented as the place movement code runs (fixed update), like CS at 64/128.
+  - stats game.physics_calls, physics.characters.custom; Tracy zone Game.Physics.
+Constraints: game code still never sees Jolt types; every façade call accepts a dead entity; deterministic with --fixed-dt.
+Acceptance:
+  1. ctest --preset dev -R "Physics" -> 3D velocity mode keeps vertical speed, ground state after a jump, impulse changes a body's velocity
+     by impulse/mass, overlap and sphere cast return the expected entities, acceleration 0 = old behaviour bit-identical.
+  2. a probe module with a Source-style air-strafe controller (written in the test, about 50 lines): scripted strafe + mouse turn in the
+     air gains horizontal speed over plain forward, bit-identical second run; player_character_scenario unchanged.
+  3. ctest --preset dev -R "player_character_scenario|physics_world_scenario|level_scenario" -> unchanged results.
+Out of scope: vehicles, ragdolls (13.4), network prediction. Human check: yes (does a custom controller feel responsive).
 
 TASK 13.3a: Blend spaces
 Read first: engine/include/stok/anim/animator.hpp, engine/src/anim/animator.cpp, engine/src/runtime/animation_runtime.cpp, decision 070.

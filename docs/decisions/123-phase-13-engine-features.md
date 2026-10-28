@@ -2,7 +2,8 @@
 
 Status: accepted (Phase 13 plan)
 
-- Phase 13 builds what every game made with the engine needs, whatever its genre: color grading, depth of field, motion blur, blend
+- Phase 13 builds what every game made with the engine needs, whatever its genre: color grading, depth of field, motion blur, physics and custom movement
+  in game code, blend
   spaces, root motion, IK, ragdolls, editor prefabs, multi-selection and copy/paste, a material editor, localization, audio spaces,
   and a complete engine manual as a PDF (docs/TASKS.md, Phase 13).
 - Game dependent, built only when a game asks for it: terrain, foliage, water, vehicles, AI perception, behaviour trees, morph targets,
