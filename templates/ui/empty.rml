@@ -1,0 +1,9 @@
+<rml>
+<head>
+    <title>{{name}}</title>
+    <link type="text/rcss" href="{{name}}.rcss"/>
+</head>
+<body>
+    <div id="hello">{{name}}</div>
+</body>
+</rml>

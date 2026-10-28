@@ -1,0 +1,38 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 26dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+    background-color: #0a0f18e0;
+}
+.title {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 90dp;
+    font-size: 84dp;
+    text-align: center;
+    color: #ffd24a;
+}
+.column {
+    position: absolute;
+    left: 50%;
+    top: 250dp;
+    width: 360dp;
+    margin-left: -180dp;
+}
+.button {
+    width: 360dp;
+    height: 52dp;
+    margin-bottom: 14dp;
+    line-height: 52dp;
+    text-align: center;
+    background-color: #25354a;
+}
+.button:hover {
+    background-color: #3f6aa0;
+}

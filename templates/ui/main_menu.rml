@@ -1,0 +1,14 @@
+<rml>
+<head>
+    <title>{{name}}</title>
+    <link type="text/rcss" href="{{name}}.rcss"/>
+</head>
+<body>
+    <div class="title">{{name}}</div>
+    <div class="column">
+        <div class="button" id="start" data-event="start">Start</div>
+        <div class="button" id="continue" data-event="continue">Continue</div>
+        <div class="button" id="quit" data-event="quit">Quit</div>
+    </div>
+</body>
+</rml>

@@ -1,0 +1,15 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 26dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+}
+#hello {
+    position: absolute;
+    left: 32dp;
+    top: 32dp;
+}

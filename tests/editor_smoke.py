@@ -476,6 +476,19 @@ with tempfile.TemporaryDirectory() as tmp:
     c = counters(stats)
     check("editor.code.auto_build=false requests no build besides the first one", off_run.returncode == EXIT_OK and c.get("editor.code.auto_builds") == 1, str({k: v for k, v in c.items() if "code" in k}))
 
+    # Decision 120: Assets > Create > UI Document writes ui/<name>.rml + .rcss from templates/ui (nobody makes folders by hand)
+    ui_dir = projects / "UiProject"
+    run("--new-project", "UiProject", "--dir", str(projects))
+    ui_run = run(*common, "--project", str(ui_dir / "UiProject.stokproj"), "--frames", "30",
+                 "--test-do", "5:new_ui:main_menu:main_menu", "--test-do", "6:new_ui:hud_a:hud", "--test-do", "7:new_ui:main_menu:empty")
+    c = counters(stats)
+    menu_text = (ui_dir / "ui" / "main_menu.rml").read_text(encoding="utf-8") if (ui_dir / "ui" / "main_menu.rml").exists() else ""
+    check("Create > UI Document writes the rml and rcss, a second one with the same name is refused",
+          ui_run.returncode == EXIT_OK and 'data-event="start"' in menu_text and "main_menu.rcss" in menu_text
+          and (ui_dir / "ui" / "main_menu.rcss").exists() and (ui_dir / "ui" / "hud_a.rml").exists() and (ui_dir / "ui" / "hud_a.rcss").exists()
+          and c.get("editor.ui_documents") == 2 and "exists already" in ui_run.stdout + ui_run.stderr,
+          str({k: v for k, v in c.items() if "ui_doc" in k}) + (ui_run.stdout + ui_run.stderr)[-400:])
+
     # Editor round 1 (decision 099): a project with an uncooked model (and a source without a .meta). Nobody runs the cooker: the editor does it in the
     # background, the cooked file appears in .cache, the status is reported and the asset manager hot-reloads the model.
     cook_dir = projects / "AutoCookProject"

@@ -12,6 +12,7 @@
 #include "project_browser.hpp"
 #include "project_settings.hpp"
 #include "project_templates.hpp"
+#include "ui_documents.hpp"
 #include "scene_files.hpp"
 #include "stok/core/crash.hpp"
 #include "stok/core/cvar.hpp"
@@ -361,6 +362,23 @@ int main(int argc, char **argv) {
     });
     shell.setPanelContent("Console", [&] { console.draw(); });
     console.setOpenHandler([](const std::string &file, int line) { CodeMenu::openSource(file, line); });
+    // decision 120: Create > UI Document in the Assets panel (and --test-do new_ui) writes ui/<name>.rml + .rcss and opens the .rml
+    const auto createUiDocumentHere = [&](const std::string &name, stok::editor::UiKind kind, std::string *uiError) {
+        if (!project) {
+            *uiError = "no project is open.";
+            return false;
+        }
+        const fs::path templatesRoot = options.templatesDir ? *options.templatesDir : executableDirectory(argv[0]) / "templates";
+        fs::path rml;
+        if (!stok::editor::createUiDocument(templatesRoot, project->rootDirectory(), name, kind, &rml, uiError)) {
+            return false;
+        }
+        saveNotice = "Created ui/" + name + ".rml and .rcss.";
+        saveNoticeIsError = false;
+        saveNoticeTime = std::chrono::steady_clock::now();
+        CodeMenu::openSource(rml.string(), 1);
+        return true;
+    };
     codeMenu.setNotify([&](std::string text, bool isError) {
         saveNotice = std::move(text);
         saveNoticeIsError = isError;
@@ -1068,6 +1086,13 @@ int main(int argc, char **argv) {
                 scene->assetBrowser().setCookProgress(cook.progress, cook.fraction);
                 scene->assetBrowser().setCookActions([&] { autoCooker->cancel(); },
                                                      [&] { autoCooker->requestCook(); });
+                AssetBrowser::CreateActions create;
+                create.newScene = [&] { sceneFiles.request(SceneFiles::Action::NewScene); };
+                create.newComponent = [&] { codeMenu.openComponentWindow(); };
+                create.newUiDocument = createUiDocumentHere;
+                create.openFile = [](const std::string &file) { CodeMenu::openSource(file, 1); };
+                create.projectRoot = project ? project->rootDirectory() : fs::path();
+                scene->assetBrowser().setCreateActions(std::move(create));
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height, gameInput ? &input : nullptr);
@@ -1253,6 +1278,16 @@ int main(int argc, char **argv) {
                 std::string componentError;
                 if (!codeMenu.createComponent(test.arg, {}, &componentError)) {
                     STOK_LOG_ERROR(Editor, "--test-do new_component: {}", componentError);
+                }
+            } else if (what == "new_ui") { // tests: Assets > Create > UI Document; arg = name:kind (empty, main_menu or hud)
+                const size_t colon = test.arg.rfind(':');
+                const std::string kindWord = colon == std::string::npos ? "empty" : test.arg.substr(colon + 1);
+                const stok::editor::UiKind kind = kindWord == "main_menu" ? stok::editor::UiKind::MainMenu
+                                                  : kindWord == "hud"     ? stok::editor::UiKind::Hud
+                                                                          : stok::editor::UiKind::Empty;
+                std::string uiError;
+                if (!createUiDocumentHere(test.arg.substr(0, colon), kind, &uiError)) {
+                    STOK_LOG_ERROR(Editor, "--test-do new_ui: {}", uiError);
                 }
             } else if (what == "play_in_player") {
                 launchPlayer();

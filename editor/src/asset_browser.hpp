@@ -1,6 +1,7 @@
 #pragma once
 
 #include "scene_editing.hpp"
+#include "ui_documents.hpp"
 
 #include "stok/asset/asset_database.hpp"
 #include "stok/asset/asset_manager.hpp"
@@ -49,6 +50,25 @@ class AssetBrowser {
     // what the Cancel button (while cooking) and the Cook now button (assets wait, nothing runs, e.g. after a cancel) do
     void setCookActions(std::function<void()> cancel, std::function<void()> cookNow);
 
+    // Decision 120: what the Create button and the right click on empty space do. The editor sets them; an action that is empty is left out of the menu.
+    struct CreateActions {
+        std::function<void()> newScene;
+        std::function<void()> newComponent;
+        std::function<bool(const std::string &name, UiKind kind, std::string *error)> newUiDocument; // writes ui/<name>.rml + .rcss and opens it
+        std::function<void(const std::string &file)> openFile;                                       // opens a file in the code editor
+        std::filesystem::path projectRoot;                                                           // where ui/*.rml are listed
+    };
+    void setCreateActions(CreateActions actions) {
+        create_ = std::move(actions);
+        if (create_.newUiDocument) { // counts every document made, from the dialog or from --test-do
+            create_.newUiDocument = [this, inner = std::move(create_.newUiDocument)](const std::string &name, UiKind kind, std::string *error) {
+                const bool made = inner(name, kind, error);
+                uiCreated_ += made ? 1 : 0;
+                return made;
+            };
+        }
+    }
+
     // Assets (and files without a .meta) that wait for the cook, as of the last refresh
     size_t pendingCook() const { return uncooked_.size() + missingMetas_; }
     size_t listed() const { return database_.size(); }
@@ -59,6 +79,9 @@ class AssetBrowser {
 
   private:
     void addToScene(const AssetRecord &record);
+    void drawCreateItems();
+    void drawUiTiles(const std::string &filter);
+    void drawCreateDialog();
     // U5: the confirm windows of the tile menu (Delete... goes to the Recycle Bin, with its .meta and cooked file)
     void drawFileDialogs();
     bool deleteAsset(const AssetRecord &record, std::string *error);
@@ -69,6 +92,12 @@ class AssetBrowser {
     AssetRecord target_;
     std::string renameText_, targetError_;
     int64_t deleted_ = 0, renamed_ = 0;
+    CreateActions create_;
+    bool wantUiDialog_ = false;
+    char uiName_[48] = "";
+    int uiKind_ = 0; // UiKind
+    std::string uiError_;
+    int64_t uiCreated_ = 0, uiListed_ = 0;
 
     Renderer &renderer_;
     Vfs &vfs_;
@@ -77,7 +106,7 @@ class AssetBrowser {
     AssetDatabase database_;
     std::unordered_map<Guid, TextureRef> thumbnails_; // the textures of the tiles that are visible
     char filterText_[64] = "";
-    int typeFilter_ = 0; // 0 all, 1 models, 2 textures, 3 materials
+    int typeFilter_ = 0; // 0 all, 1 models, 2 textures, 3 materials, 4 UI documents
     float tileSize_ = 96.0f;
     Guid selected_;
     std::string message_;

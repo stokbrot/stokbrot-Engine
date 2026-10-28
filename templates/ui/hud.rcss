@@ -1,0 +1,32 @@
+div {
+    display: block; /* RmlUi has no default stylesheet: a div is inline until told otherwise */
+}
+body {
+    font-family: "Lilita One";
+    font-size: 28dp;
+    color: #f2f2f2;
+    width: 100%;
+    height: 100%;
+}
+#health_panel {
+    position: absolute;
+    left: 32dp;
+    bottom: 32dp;
+    width: 300dp;
+    height: 44dp;
+    background-color: #000000a0;
+    padding: 6dp;
+}
+#health_bar {
+    width: 100%;
+    height: 12dp;
+    background-color: #3a1010;
+}
+#health_fill {
+    width: 100%;
+    height: 12dp;
+    background-color: #d83a3a;
+}
+#health_text {
+    margin-top: 2dp;
+}

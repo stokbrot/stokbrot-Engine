@@ -121,7 +121,9 @@ add_executable(stok_tests
     editor/file_ops_tests.cpp
     editor/code_tools_tests.cpp
     editor/project_templates_tests.cpp
+    editor/ui_documents_tests.cpp
     ../editor/src/project_templates.cpp
+    ../editor/src/ui_documents.cpp
     editor/input_config_tests.cpp
     ../editor/src/file_ops.cpp
     ../editor/src/code_tools.cpp

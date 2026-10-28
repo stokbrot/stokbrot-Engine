@@ -481,10 +481,15 @@ std::unique_ptr<UiRuntime> UiRuntime::create(Renderer &renderer, Vfs &vfs, std::
     impl.clickListener.queue = &impl.events;
     impl.clickListener.count = &impl.stats.events;
     std::string listError;
-    if (const auto fonts = vfs.listDirectory(std::string(UI_FOLDER) + "/fonts", &listError)) {
+    // The engine ships a default font; a project font in project://ui/fonts is loaded after it.
+    for (const std::string folder : {std::string("engine://ui/fonts"), std::string(UI_FOLDER) + "/fonts"}) {
+        const auto fonts = vfs.listDirectory(folder, &listError);
+        if (!fonts) {
+            continue;
+        }
         for (const VfsEntry &entry : *fonts) {
             if (!entry.isDirectory && (hasExtension(entry.name, ".ttf") || hasExtension(entry.name, ".otf"))) {
-                const std::string path = std::string(UI_FOLDER) + "/fonts/" + entry.name;
+                const std::string path = folder + "/" + entry.name;
                 if (Rml::LoadFontFace(path)) {
                     STOK_LOG_INFO(Ui, "font {}", path);
                 } else {

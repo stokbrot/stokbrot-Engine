@@ -25,7 +25,8 @@ add_executable(stok_editor
     src/editor_shell.cpp
     src/main.cpp
     src/project_browser.cpp
-    src/project_templates.cpp)
+    src/project_templates.cpp
+    src/ui_documents.cpp)
 target_link_libraries(stok_editor PRIVATE stok::engine)
 add_dependencies(stok_editor stok_shaders stok_engine_assets stok_templates)
 stok_target_defaults(stok_editor)

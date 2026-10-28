@@ -95,8 +95,118 @@ void AssetBrowser::setCookActions(std::function<void()> cancel, std::function<vo
     cookNow_ = std::move(cookNow);
 }
 
+void AssetBrowser::drawCreateItems() {
+    if (create_.newUiDocument && ImGui::MenuItem("UI Document...")) {
+        wantUiDialog_ = true;
+        uiError_.clear();
+    }
+    if (create_.newScene && ImGui::MenuItem("Scene...")) {
+        create_.newScene();
+    }
+    if (create_.newComponent && ImGui::MenuItem("C++ Component...")) {
+        create_.newComponent();
+    }
+}
+
+void AssetBrowser::drawCreateDialog() {
+    if (wantUiDialog_) {
+        ImGui::OpenPopup("New UI Document");
+        wantUiDialog_ = false;
+        uiName_[0] = '\0';
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal("New UI Document", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+    ImGui::TextUnformatted("Name (e.g. main_menu):");
+    ImGui::SetNextItemWidth(300.0f);
+    if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+    }
+    const bool entered = ImGui::InputText("##uiname", uiName_, sizeof(uiName_), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SetNextItemWidth(300.0f);
+    ImGui::Combo("##uikind", &uiKind_, "Empty\0Main Menu (title, Start / Continue / Quit)\0HUD (health bar)\0");
+    ImGui::TextDisabled("Writes ui/<name>.rml and ui/<name>.rcss and opens the .rml.");
+    ImGui::Spacing();
+    bool close = false;
+    if (ImGui::Button("Create", ImVec2(100, 0)) || entered) {
+        if (create_.newUiDocument && create_.newUiDocument(uiName_, static_cast<UiKind>(uiKind_), &uiError_)) {
+            close = true;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        close = true;
+    }
+    if (!uiError_.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", uiError_.c_str());
+    }
+    if (close) {
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// UI documents (ui/*.rml) are not assets (no GUID, no cook): their own row of tiles below the assets. Double click opens the file.
+void AssetBrowser::drawUiTiles(const std::string &filter) {
+    std::vector<std::string> names = create_.projectRoot.empty() ? std::vector<std::string>() : listUiDocuments(create_.projectRoot);
+    names.erase(std::remove_if(names.begin(), names.end(),
+                               [&](const std::string &name) {
+                                   return !filter.empty() && name.find(filter) == std::string::npos;
+                               }),
+                names.end());
+    uiListed_ = static_cast<int64_t>(names.size());
+    if (names.empty() || (typeFilter_ >= 1 && typeFilter_ <= 3)) {
+        return;
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("UI documents (double click to edit)");
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float labelHeight = ImGui::GetTextLineHeight();
+    const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + spacing) / (tileSize_ + spacing)));
+    int index = 0;
+    for (const std::string &name : names) {
+        if (index % columns != 0) {
+            ImGui::SameLine();
+        }
+        ImGui::PushID(name.c_str());
+        ImGui::BeginGroup();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("ui_tile", ImVec2(tileSize_, tileSize_ + labelHeight + 2.0f));
+        const bool hovered = ImGui::IsItemHovered();
+        ImDrawList *list = ImGui::GetWindowDrawList();
+        const ImVec2 corner(origin.x + tileSize_, origin.y + tileSize_);
+        list->AddRectFilled(origin, corner, IM_COL32(70, 96, 66, 255), 4.0f);
+        const ImVec2 size = ImGui::CalcTextSize("UI");
+        list->AddText(ImVec2(origin.x + (tileSize_ - size.x) * 0.5f, origin.y + (tileSize_ - size.y) * 0.5f), IM_COL32(200, 205, 215, 255), "UI");
+        if (hovered) {
+            list->AddRect(origin, corner, IM_COL32(170, 175, 190, 255), 4.0f, 0, 2.0f);
+        }
+        list->PushClipRect(ImVec2(origin.x, corner.y + 2.0f), ImVec2(corner.x, corner.y + 2.0f + labelHeight), true);
+        list->AddText(ImVec2(origin.x + 2.0f, corner.y + 2.0f), IM_COL32(220, 222, 228, 255), (name + ".rml").c_str());
+        list->PopClipRect();
+        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && create_.openFile) {
+            create_.openFile((create_.projectRoot / "ui" / (name + ".rml")).string());
+        }
+        if (hovered) {
+            ImGui::SetItemTooltip("ui/%s.rml and .rcss", name.c_str());
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+        ++index;
+    }
+}
+
 void AssetBrowser::draw() {
     STOK_PROFILE_ZONE("asset browser panel");
+    if (ImGui::SmallButton("Create")) {
+        ImGui::OpenPopup("create_menu");
+    }
+    if (ImGui::BeginPopup("create_menu")) {
+        drawCreateItems();
+        ImGui::EndPopup();
+    }
+    ImGui::SameLine();
     if (ImGui::SmallButton("Refresh")) {
         refresh();
     }
@@ -105,7 +215,7 @@ void AssetBrowser::draw() {
     ImGui::InputTextWithHint("##filter", "filter by name", filterText_, sizeof(filterText_));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110.0f);
-    ImGui::Combo("##type", &typeFilter_, "All types\0Models\0Textures\0Materials\0");
+    ImGui::Combo("##type", &typeFilter_, "All types\0Models\0Textures\0Materials\0UI documents\0");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90.0f);
     ImGui::SliderFloat("##size", &tileSize_, 56.0f, 160.0f, "%.0f px");
@@ -143,10 +253,11 @@ void AssetBrowser::draw() {
                                           : typeFilter_ == 2 ? std::optional(AssetType::Texture)
                                           : typeFilter_ == 3 ? std::optional(AssetType::Material)
                                                              : std::nullopt;
-    const std::vector<const AssetRecord *> shown = filterAssets(database_.report().assets, filterText_, type);
+    const std::vector<const AssetRecord *> shown =
+        typeFilter_ == 4 ? std::vector<const AssetRecord *>() : filterAssets(database_.report().assets, filterText_, type);
     shown_ = static_cast<int64_t>(shown.size());
     thumbnailsShown_ = 0;
-    if (shown.empty()) {
+    if (shown.empty() && typeFilter_ != 4) {
         ImGui::TextDisabled(database_.size() == 0 ? "No assets in the project's assets folder." : "No asset matches the filter.");
     }
 
@@ -243,6 +354,13 @@ void AssetBrowser::draw() {
     for (auto it = thumbnails_.begin(); it != thumbnails_.end();) {
         it = visible.contains(it->first) ? std::next(it) : thumbnails_.erase(it);
     }
+    drawUiTiles(filterText_);
+    if (ImGui::BeginPopupContextWindow("create_empty", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
+        ImGui::TextDisabled("Create");
+        drawCreateItems();
+        ImGui::EndPopup();
+    }
+    drawCreateDialog();
     drawFileDialogs();
 }
 
@@ -369,6 +487,8 @@ void AssetBrowser::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.assets.added_to_scene", addedToScene_);
     stats.setCounter("editor.assets.deleted", deleted_);
     stats.setCounter("editor.assets.renamed", renamed_);
+    stats.setCounter("editor.ui_documents", create_.projectRoot.empty() ? 0 : static_cast<int64_t>(listUiDocuments(create_.projectRoot).size()));
+    stats.setCounter("editor.ui_documents_created", uiCreated_);
 }
 
 } // namespace stok::editor

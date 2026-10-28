@@ -63,6 +63,11 @@ class CodeMenu {
     // Off in headless runs (tests never open another program's window); openSource then only logs.
     static void setOpenSourceEnabled(bool enabled) { openSourceEnabled_ = enabled; }
     void openCodeFolder();
+    // The Assets panel's Create > C++ Component...
+    void openComponentWindow() {
+        wantComponentWindow_ = true;
+        componentError_.clear();
+    }
 
     // editor.code.builds, .auto_builds, .build_failures, .components_created (+ editor.code_build.* of the process)
     void publishStats(FrameStats &stats) const;

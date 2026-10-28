@@ -23,7 +23,7 @@ The window title and the status bar show the project name. A trailing ` *` means
 | **Hierarchy** (left) | The entity tree (arrows fold children, guide lines, a kind tag and child count, a search box). Click selects; selecting in the viewport unfolds the parents. `+ Entity` opens the premade list (Empty, 3D Objects, Lights, Camera, Player) and selects the new entity; rename with F2 or a double click; right click gives Create Child / Delete; drag one entity onto another to make it a child (drop on empty space = root). |
 | **Viewport** (middle) | The scene as the renderer draws it. Toolbar: Move (W), Rotate (E), Scale (R), the snap magnet (Move 0.5 m, Rotate 15 degrees, Scale 0.1; **Ctrl** while dragging flips it; cvars `editor.snap.*`), Play, Pause/Resume, Stop, Play Standalone. |
 | **Inspector** (right) | Every component of the selected entity, a widget per field. `Add Component` at the bottom; right click a component header to remove it. |
-| **Assets** (bottom tab) | Tiles for everything in `assets/`, name and type filter, size slider, cook progress. |
+| **Assets** (bottom tab) | Tiles for everything in `assets/`, name and type filter, size slider, cook progress. **Create** (or right click on empty space): UI Document (Empty, Main Menu or HUD: writes `ui/<name>.rml` and `.rcss` and opens the `.rml`), Scene, C++ Component. `ui/*.rml` shows as "UI" tiles; double click opens the file. The default font (Lilita One) is built in. |
 | **Console** (bottom tab) | Tabs: Log (level, category and text filter), CVars (edit values live), Stats (frame times and counters). |
 
 Panels can be dragged, docked and toggled in the View menu; View > Reset Layout restores the default. The
