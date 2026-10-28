@@ -404,7 +404,8 @@ Plan: decision 091. User decisions (2026-10-25): FSR 1 (RCAS sharpening, EASU wh
 
 **11.9d-style fixes (2026-10-26, decision 107).** (1) Baker noise: the short box's open sides got no direct light, so their indirect-only values had heavy-tailed variance that the luminance-guided denoiser could not smooth, and seam texels sitting exactly on a chart edge shot rays from the neighbouring surface's plane (random hit or miss, dark outliers). The baker now accumulates the exact direct light apart from the noisy indirect light and denoises only the indirect part (looser luminance stop), and pulls rasterised sample positions 0.2 texel inside the triangle. gi_box before to after, neighbour relative luminance difference: short box mean 0.112 to 0.056, p90 0.238 to 0.053, its +Z face 0.211 to 0.036; dark outliers on the back wall 80 to 0, right wall 27 to 0. The accumulation buffer doubled to 32 bytes per texel. Same seed is still bit-identical (atlas and cooked BC6H). `tests/lightmap_bake.py` has a new smoothness check (short box mean < 0.08, p90 < 0.15, no dark outliers on the walls); `gi_box_reference.json` and the goldens `gi_box_lit_480x270.png` and `gi_box_lightmap_debug_480x270.png` were regenerated. (2) Mips: atlases are cooked with a full mip chain (box filter on linear HDR by the cooker texture importer, `mips: true` in the `.meta`), `pbr.slang` samples with `SampleGrad` (derivatives computed outside the divergent branch); all other scene goldens are unchanged at tolerance 0 and gi_box_lit shows no seam artefacts. (3) Editor: `MeshRenderer::lightmap` and `lightmapScaleOffset` are shown read-only in the inspector (a read-only vec4 is drawn as four numbers); editor goldens `editor_inspector_1280x720.png` and `editor_gizmo_1280x720.png` regenerated after viewing (only the two new rows differ). Run: build, check_deps, `lightmap_bake`, golden_check once, editor_smoke once; not run (testing budget): full ctest, perf, flake hunts. Known: mips can bleed across chart borders beyond the dilation padding at far LODs; determinism is per GPU and driver. Implemented by a Sonnet 5.5 subagent.
 
-**11.10 report (2026-10-26).** Volumetric fog (decision 106): 160x90x64 froxel volume (RGBA16F 2D arrays with a manual z-lerp, no 3D images in the GPU layer), exponential slices, density from height fog (`render.fog.density/height/height_falloff/color/anisotropy/max_distance`) and up to 32 `FogVolume` ECS boxes (extracted into `RenderList::fogVolumes`, stat `runtime.extract.fogVolumes`), in-scattering of the sun with the cascaded shadow maps (Henyey-Greenstein) plus the unshadowed cluster lights plus an irradiance ambient, jittered and clamped temporal reprojection (weight 0 on the first frame, after a frame without fog, on reset), front-to-back integration into a second volume that the lit shader (set 2, binding 12), the sky and Blend materials apply. Files: `engine/src/render/fog.{hpp,cpp}`, `shaders/fog.slang`, `shaders/lib/fog_volume.slang`, `shaders/lib/gpu_records.slang`, `shaders/pbr.slang`, `shaders/sky.slang`, `engine/src/render/renderer.cpp`, `engine/include/stok/render/renderer.hpp`, `engine/src/render/light_clusters.cpp` (barrier now also to compute), `engine/src/render/quality.cpp` (`render.fog` row, all false), `engine/src/render/test_scene.{hpp,cpp}` (scene `fog`), `engine/include/stok/scene/components.hpp`, `engine/src/scene/reflection.cpp`, `engine/src/runtime/scene_runtime.cpp` and its header, `player/src/main.cpp`, `tests/render/fog_tests.cpp`, `tests/CMakeLists.txt`, `tests/golden/golden_check.py`, goldens `fog_320x180.png` and `fog_debug_320x180.png`, `docs/decisions/106-volumetric-fog.md`, `docs/ARCHITECTURE.md`. Debug view `fog`, stats `render.fog.active/frames/bytes/volumes/farMm/us`, GPU passes `fog_scatter` and `fog_integrate`, log category `fog`, Tracy zones in the record functions. Checks: 4 `Fog: ...` doctests and the 3 quality tests passed (the high preset equals the code defaults); golden_check.py: 0 failures, including fog lit and debug goldens (zero validation errors and warnings), `render.fog=false` differs from the golden and creates nothing (bytes 0), and with `render.fog=true` and density 0 gtao, spheres_sky and probes are identical to their goldens at tolerance 0 (no golden changed, so no before images were needed); check_deps OK. Cost (release, 1080p, `level`, `tools/perf_run.py` 3 runs each, both reported noisy at 6.6-7.3 percent spread, so read the difference as about 0.1-0.2 ms): GPU p50 1.479 ms with `render.fog=false`, 1.628 ms with true (default density 0.02); passes `fog_scatter` 0.101 ms and `fog_integrate` 0.036 ms, the scene pass +0.01 ms; well under the 1-2 ms budget. Default: `render.fog` stays off in every preset (not for cost: a default density would change every scene and golden, so fog is an opt-in look). Not run (testing budget): full ctest, the editor goldens. Known: particles and the view model are not fogged; the sky takes the last slice (the volume's far end); the volume range is the cluster range (clamped by `max_distance`), so an orthographic view has no fog; the first fog use creates 21 MiB of volumes and two pipelines (a short hitch). During the build a mixed line-ending edit broke `player/src/main.cpp` once (fixed; the file is CRLF with the original lone CR constant now written `''`). Implemented by a Sonnet 5.5 subagent.
+**11.10 report (2026-10-26).** Volumetric fog (decision 106): 160x90x64 froxel volume (RGBA16F 2D arrays with a manual z-lerp, no 3D images in the GPU layer), exponential slices, density from height fog (`render.fog.density/height/height_falloff/color/anisotropy/max_distance`) and up to 32 `FogVolume` ECS boxes (extracted into `RenderList::fogVolumes`, stat `runtime.extract.fogVolumes`), in-scattering of the sun with the cascaded shadow maps (Henyey-Greenstein) plus the unshadowed cluster lights plus an irradiance ambient, jittered and clamped temporal reprojection (weight 0 on the first frame, after a frame without fog, on reset), front-to-back integration into a second volume that the lit shader (set 2, binding 12), the sky and Blend materials apply. Files: `engine/src/render/fog.{hpp,cpp}`, `shaders/fog.slang`, `shaders/lib/fog_volume.slang`, `shaders/lib/gpu_records.slang`, `shaders/pbr.slang`, `shaders/sky.slang`, `engine/src/render/renderer.cpp`, `engine/include/stok/render/renderer.hpp`, `engine/src/render/light_clusters.cpp` (barrier now also to compute), `engine/src/render/quality.cpp` (`render.fog` row, all false), `engine/src/render/test_scene.{hpp,cpp}` (scene `fog`), `engine/include/stok/scene/components.hpp`, `engine/src/scene/reflection.cpp`, `engine/src/runtime/scene_runtime.cpp` and its header, `player/src/main.cpp`, `tests/render/fog_tests.cpp`, `tests/CMakeLists.txt`, `tests/golden/golden_check.py`, goldens `fog_320x180.png` and `fog_debug_320x180.png`, `docs/decisions/106-volumetric-fog.md`, `docs/ARCHITECTURE.md`. Debug view `fog`, stats `render.fog.active/frames/bytes/volumes/farMm/us`, GPU passes `fog_scatter` and `fog_integrate`, log category `fog`, Tracy zones in the record functions. Checks: 4 `Fog: ...` doctests and the 3 quality tests passed (the high preset equals the code defaults); golden_check.py: 0 failures, including fog lit and debug goldens (zero validation errors and warnings), `render.fog=false` differs from the golden and creates nothing (bytes 0), and with `render.fog=true` and density 0 gtao, spheres_sky and probes are identical to their goldens at tolerance 0 (no golden changed, so no before images were needed); check_deps OK. Cost (release, 1080p, `level`, `tools/perf_run.py` 3 runs each, both reported noisy at 6.6-7.3 percent spread, so read the difference as about 0.1-0.2 ms): GPU p50 1.479 ms with `render.fog=false`, 1.628 ms with true (default density 0.02); passes `fog_scatter` 0.101 ms and `fog_integrate` 0.036 ms, the scene pass +0.01 ms; well under the 1-2 ms budget. Default: `render.fog` stays off in every preset (not for cost: a default density would change every scene and golden, so fog is an opt-in look). Not run (testing budget): full ctest, the editor goldens. Known: particles and the view model are not fogged; the sky takes the last slice (the volume's far end); the volume range is the cluster range (clamped by `max_distance`), so an orthographic view has no fog; the first fog use creates 21 MiB of volumes and two pipelines (a short hitch). During the build a mixed line-ending edit broke `player/src/main.cpp` once (fixed; the file is CRLF with the original lone CR constant now written `'
+'`). Implemented by a Sonnet 5.5 subagent.
 
 **11.11 report, Phase 11 end (2026-10-26).** Settings menu (decision note in ARCHITECTURE "Quality presets", no new decision): fps_game's settings screen got a Graphics block (Quality low/medium/high/ultra or Custom, Render scale 50-100 percent, TAA, Occlusion, Reflections (SSR), Fog; Back moved to the left column). The player's façade backend knows `render.quality` (`setQualityLevel`, `qualityIsCustom`) and `render.quality.restart` (`qualityStartSignature`); the live rows are re-read into `RenderView` at once, the rows read only at renderer creation (shadow map and atlas size, anisotropy, particle pool) make the menu say "Restart needed for some changes"; persistence is `user://user.cfg` on Back and Quit. Files: `engine/include/stok/render/quality.hpp`, `engine/src/render/quality.cpp`, `player/src/main.cpp`, `projects/fps_game/code/src/menu.cpp`, `projects/fps_game/ui/settings.rml`, `projects/fps_game/ui/menu.rcss`, `tests/render/quality_tests.cpp` (2 new doctests: a pick sets every cvar as the table says for all four levels, a toggle gives Custom, the start-time signature), `tests/golden/menu_golden.py`, goldens `menu_settings_640x360.png` (changed) and `menu_graphics_low_640x360.png` (new: two scripted clicks on Quality, then the stats must show render scale 0.64-0.70 and `render.taa.active` 0), `tests/menu_scenario.py` (Back click moved). Run: `Quality*` doctests 5/5, `menu_golden` 13 PASS (zero validation errors), `menu_scenario` pass, `check_deps` OK.
 
@@ -452,3 +453,79 @@ Noise: the user plays on this PC, so the machine is noisy. The first set was run
 **11.10 Volumetric fog (done).** Froxel volume (160x90x64): density (height fog + fog volumes), in-scattering of the sun with the cascades and of the cluster lights, temporal reprojection, front-to-back integration applied in the lit and sky shaders; cvars `render.fog.*`, debug view `fog`. Acceptance: golden of test scene `fog`; zero density = image unchanged; before/after.
 **11.11 Phase end. (done)** Quality preset in the settings menu (golden), the phase report with a frame-time table per preset, and a visual-quality gate in docs/HUMAN_CHECKS.md.
 
+### Phase 12: Shipping (decision 110)
+
+Order: 12.0, 12.3, 12.1a, 12.1b, 12.2, 12.4, 12.5. Every task: decision note, ARCHITECTURE section, log category + stats + Tracy zone
+(rule 9), `check_deps`, the task's tests, full `ctest --preset dev -L fast` before the commit.
+
+```
+TASK 12.0: Phase 12 plan
+Goal: user decisions and task list written down. Deliverables: decision 110, this section, editor round 1 comments renamed.
+Acceptance: link check of docs/ passes. Human check: no.
+
+TASK 12.3: Crash reports and first-launch checks
+Read first: engine/src/core/crash.cpp, stok/core/log.hpp, player/src/main.cpp (startup, user mount), CMakePresets.json (release flags).
+Goal: every crash (SEH, uncaught C++ exception, abort, invalid parameter, pure call) leaves a minidump and the last log lines in
+  user://crashes and tells the user where; a missing Vulkan 1.3 GPU or an unwritable user dir gives a readable message, not a silent exit.
+Deliverables: installCrashHandler(CrashConfig) (dbghelp MiniDumpWriteDump, std::set_terminate, SIGABRT, _set_invalid_parameter_handler,
+  _set_purecall_handler, re-entrancy guard, chains to the previous filter), log ring buffer for the last ~200 lines, message box unless
+  headless, player and editor wired, release preset keeps PDBs, hidden `--crash-test access|abort|exception`, env STOK_TEST_FAIL_GPU=1,
+  tools/symbolize_dump.py (cdb from the Windows Kits), tests/crash_scenario.py.
+Constraints: no upload; never write outside --user-dir in tests; no new vcpkg dependency.
+Acceptance:
+  1. ctest --preset dev -R crash_scenario -> each crash kind leaves a .dmp and a .log, exit code non-zero; with cdb installed the stack
+     names the stok:: crash-test function (else that check SKIPs).
+  2. STOK_TEST_FAIL_GPU=1 stok_player --headless -> exit code 4 and the message on stderr.
+Out of scope: crash upload, symbol server. Human check: yes (how the message box reads).
+
+TASK 12.1a: Pak format, writer and VFS archive mount
+Read first: stok/core/vfs.hpp, engine/src/core/vfs.cpp, cooker/src/export.cpp (folder list), decision 077.
+Goal: a read-only .stokpak that the VFS mounts beside folders.
+Deliverables: stok/core/pak.hpp (format STOKPAK\0 v1: header, entries `scheme/relative` + offset + size + xxh64, uncompressed, 16-byte
+  aligned), PakWriter, PakReader, Vfs::mountArchive (exists/readFile/readText/listDirectory; resolveToDisk says "inside an archive";
+  loose folders win at equal scheme), stats vfs.archive.*, `stok_cooker pack --project P --out F.stokpak`.
+Acceptance:
+  1. ctest --preset dev -R "^Pak:" -> round trip, folder-over-pak priority, truncated/corrupt index refused, bad hash detected, path
+     validation, merged listing.
+  2. stok_cooker pack --project projects/fps_game --out <tmp>/fps_game.stokpak -> exit 0.
+Out of scope: compression, encryption, streaming. Human check: no.
+
+TASK 12.1b: Runtime reads only through the VFS
+Read first: player/src/main.cpp (loadSceneFile, start scene), engine/src/runtime/scene_lightmaps.cpp, engine/src/game/data_store.cpp,
+  engine/src/asset/asset_watcher.cpp, engine/src/runtime/ui_runtime.cpp (disk scan).
+Goal: a game whose runtime folders exist only inside a pak runs unchanged.
+Deliverables: start scene through vfs.readText + loadSceneFromString (a real --scene path still works), SceneLightmaps reads through the
+  VFS, DataStore loads pak files once (no hot reload from a pak), watchers switch off without a disk folder, the player mounts
+  `*.stokpak` in the project root and engine.stokpak next to the exe.
+Acceptance:
+  1. ctest --preset dev -R pak_scenario -> fps_game packed, scenes/ ui/ data/ config/ sounds/ anim/ .cache/cooked deleted, the
+     level_scenario input script passes the same checks, vfs.archive.reads > 0, zero validation errors.
+Human check: no.
+
+TASK 12.2: Export with pak, zip, read-only folder and editor button
+Read first: cooker/src/export.cpp, decision 077, editor/src/player_process.cpp, tests/export_scenario.py.
+Goal: one command (or one editor click) gives a zip a player unpacks anywhere and runs.
+Deliverables: export writes game/<name>.stokproj + game/<name>.stokpak; `--zip` via tar.exe -a; the module loads in place when
+  game.hot_reload is off; cache:// writes go to the user dir when the game folder is read-only; MSVC runtime DLLs copied app-local;
+  editor File > Export... runs the cooker as a child process, output in the Console, stats editor.export.*.
+Acceptance:
+  1. ctest --preset dev -R export_scenario -> no loose scenes or cooked files in the export, the read-only folder runs the level
+     script, the zip lists the same files.
+  2. ctest --preset dev -R editor_smoke -> the Export click produces the folder.
+Human check: yes (unzip and play on a clean Windows PC; Windows Sandbox has no Vulkan GPU).
+
+TASK 12.4: Engine SDK
+Read first: CMakeLists.txt, engine/CMakeLists.txt, cmake/StokTargetDefaults.cmake, projects/fps_game/code/CMakeLists.txt, templates/empty.
+Goal: a project outside the repo builds a game module with find_package(Stokbrot).
+Deliverables: install() rules (stok headers, stok_engine.lib/.dll, glm and EnTT headers, exes + runtime DLLs + engine_assets,
+  templates), StokbrotConfig.cmake + version file (stok::engine, stok_add_game_module()), templates/empty/code skeleton, docs/SDK.md.
+Acceptance:
+  1. ctest --preset dev -L slow -R sdk_scenario -> install from build/release to a temp prefix, a template project outside the repo
+     configures, builds and runs headless with game.module.loaded == 1.
+Human check: yes (follow docs/SDK.md in a fresh folder).
+
+TASK 12.5: Phase end
+Goal: docs and gates current. Deliverables: ARCHITECTURE (pak, export, crashes, SDK), CONVENTIONS (.stokpak done), HUMAN_CHECKS
+  section 12, CLAUDE.md status. Acceptance: full ctest per preset (dev, debug, release) in the background, all green.
+Status: Phase 12 done (12.0 to 12.4 committed one by one, 12.5 docs).
+```

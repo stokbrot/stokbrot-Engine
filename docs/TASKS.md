@@ -1,6 +1,6 @@
 Each task should take one agent session. If a task fails twice, split it instead of retrying.
 
-Phases 0 to 11 are done. Full task text and reports: [docs/archive/TASKS_done.md](archive/TASKS_done.md).
+Phases 0 to 12 and the usability round H are done. Full task text and reports: [docs/archive/TASKS_done.md](archive/TASKS_done.md).
 
 ## Index of finished tasks
 
@@ -154,81 +154,191 @@ Phases 0 to 11 are done. Full task text and reports: [docs/archive/TASKS_done.md
 - 11.10 Volumetric fog (dec 106): done
 - 11.11 Phase end: done
 
-## Phase 12: Shipping (decision 110)
+### Phase 12: Shipping
+- 12.0 Phase 12 plan (dec 110): done
+- 12.3 Crash reports and first-launch checks: done
+- 12.1a Pak format, writer and VFS archive mount: done
+- 12.1b Runtime reads only through the VFS: done
+- 12.2 Export with pak, zip, read-only folder and editor button: done
+- 12.4 Engine SDK: done
+- 12.5 Phase end: done
 
-Order: 12.0, 12.3, 12.1a, 12.1b, 12.2, 12.4, 12.5. Every task: decision note, ARCHITECTURE section, log category + stats + Tracy zone
-(rule 9), `check_deps`, the task's tests, full `ctest --preset dev -L fast` before the commit.
+### Usability round H (after Phase 12, no phase number)
+- H1 One project kind, code always there (dec 119): done
+- H2 Premade entities, no Entity menu, no auto-rename: done
+- H3 UI documents from the Assets panel, built-in default font (dec 120): done
+- H4 Switching levels (dec 121): done
+- H5 One-command SDK (dec 122): done
+- H6 Menu/player/levels tutorial on the click flow: done
+
+## Phase 13: Engine features (decision 123)
+
+Goal: close the gaps every game made with the engine hits, whatever its genre. Features that only some games need are listed under
+"Later" and are built when a game asks for them. Order: 13.1, 13.2a, 13.2b, 13.3a, 13.3b, 13.3c, 13.4, 13.5, 13.6, 13.7, 13.8, 13.9, 13.10.
+Every task: decision note (124 on), ARCHITECTURE section, log category + stats + Tracy zone (rule 9), façade functions in
+`stok/game/gameplay.hpp` where game code needs them, `check_deps`, the task's tests, full `ctest --preset dev -L fast` before the commit,
+zero validation errors. Visual tasks: a cvar that switches the effect off gives an image identical to the current goldens.
+
+Later (game dependent, built when a game needs them): terrain + sculpting, foliage, water, vehicles, AI perception, behaviour trees,
+morph targets / facial animation, sequencer / cutscenes, editor plugins, multiplayer networking (a phase of its own).
+Not planned (reasons in decision 123): deferred rendering, virtualized geometry/textures, 2D sprites and tilemaps, cloth, destruction,
+HRTF, platform services, asset store, analytics, version control inside the editor.
 
 ```
-TASK 12.0: Phase 12 plan
-Goal: user decisions and task list written down. Deliverables: decision 110, this section, editor round 1 comments renamed.
-Acceptance: link check of docs/ passes. Human check: no.
-
-TASK 12.3: Crash reports and first-launch checks
-Read first: engine/src/core/crash.cpp, stok/core/log.hpp, player/src/main.cpp (startup, user mount), CMakePresets.json (release flags).
-Goal: every crash (SEH, uncaught C++ exception, abort, invalid parameter, pure call) leaves a minidump and the last log lines in
-  user://crashes and tells the user where; a missing Vulkan 1.3 GPU or an unwritable user dir gives a readable message, not a silent exit.
-Deliverables: installCrashHandler(CrashConfig) (dbghelp MiniDumpWriteDump, std::set_terminate, SIGABRT, _set_invalid_parameter_handler,
-  _set_purecall_handler, re-entrancy guard, chains to the previous filter), log ring buffer for the last ~200 lines, message box unless
-  headless, player and editor wired, release preset keeps PDBs, hidden `--crash-test access|abort|exception`, env STOK_TEST_FAIL_GPU=1,
-  tools/symbolize_dump.py (cdb from the Windows Kits), tests/crash_scenario.py.
-Constraints: no upload; never write outside --user-dir in tests; no new vcpkg dependency.
+TASK 13.1: Physics and audio in the player's façade
+Read first: CLAUDE.md (known gap), engine/include/stok/game/gameplay.hpp (backend hooks), engine/src/runtime/gameplay_glue.cpp,
+  player/src/main.cpp (SystemBackend), editor/src/editor_scene.cpp (how Play connects them).
+Goal: game::raycast, game::playSound and the other physics/audio calls of the façade do the same in stok_player as in editor Play.
+Deliverables: first check whether the gap is still open (a probe module calls raycast and playSound headless and reads the stats);
+  if open, the player wires both backends through the shared gameplay_glue; the CLAUDE.md known-gap line is removed.
 Acceptance:
-  1. ctest --preset dev -R crash_scenario -> each crash kind leaves a .dmp and a .log, exit code non-zero; with cdb installed the stack
-     names the stok:: crash-test function (else that check SKIPs).
-  2. STOK_TEST_FAIL_GPU=1 stok_player --headless -> exit code 4 and the message on stderr.
-Out of scope: crash upload, symbol server. Human check: yes (how the message box reads).
+  1. ctest --preset dev -R player_facade -> game.raycasts > 0 with a hit, audio voices started > 0, same counters as the editor run.
+Out of scope: new façade functions. Human check: no.
 
-TASK 12.1a: Pak format, writer and VFS archive mount
-Read first: stok/core/vfs.hpp, engine/src/core/vfs.cpp, cooker/src/export.cpp (folder list), decision 077.
-Goal: a read-only .stokpak that the VFS mounts beside folders.
-Deliverables: stok/core/pak.hpp (format STOKPAK\0 v1: header, entries `scheme/relative` + offset + size + xxh64, uncompressed, 16-byte
-  aligned), PakWriter, PakReader, Vfs::mountArchive (exists/readFile/readText/listDirectory; resolveToDisk says "inside an archive";
-  loose folders win at equal scheme), stats vfs.archive.*, `stok_cooker pack --project P --out F.stokpak`.
+TASK 13.2a: Color grading
+Read first: engine/src/render/post.cpp, shaders/post.slang, decision 037, engine/src/render/quality.cpp.
+Goal: the look of a game can be graded without touching shaders.
+Deliverables: 3D LUT from a `.cube` file (cooked to a 32^3 RGBA16F texture, engine:// default = identity), white balance,
+  lift/gamma/gain, saturation, contrast, applied after tonemapping; cvars render.grading.*; component PostVolume (global, or a box with a
+  blend distance; the camera blends the volumes by weight) so a level or an area has its own look; reflected so the Inspector edits it.
 Acceptance:
-  1. ctest --preset dev -R "^Pak:" -> round trip, folder-over-pak priority, truncated/corrupt index refused, bad hash detected, path
-     validation, merged listing.
-  2. stok_cooker pack --project projects/fps_game --out <tmp>/fps_game.stokpak -> exit 0.
-Out of scope: compression, encryption, streaming. Human check: no.
+  1. ctest --preset dev -R "Grading:" -> identity LUT is a no-op within 1/255, .cube parser (size, domain, comments, errors), volume weights.
+  2. golden test scene `grading` (a warm LUT and a box volume) matches; render.grading.enabled=0 gives the current goldens.
+Human check: yes (looks).
 
-TASK 12.1b: Runtime reads only through the VFS
-Read first: player/src/main.cpp (loadSceneFile, start scene), engine/src/runtime/scene_lightmaps.cpp, engine/src/game/data_store.cpp,
-  engine/src/asset/asset_watcher.cpp, engine/src/runtime/ui_runtime.cpp (disk scan).
-Goal: a game whose runtime folders exist only inside a pak runs unchanged.
-Deliverables: start scene through vfs.readText + loadSceneFromString (a real --scene path still works), SceneLightmaps reads through the
-  VFS, DataStore loads pak files once (no hot reload from a pak), watchers switch off without a disk folder, the player mounts
-  `*.stokpak` in the project root and engine.stokpak next to the exe.
+TASK 13.2b: Depth of field and motion blur
+Read first: engine/src/render/post.cpp, motion_vectors.cpp, taa.cpp, decisions 092, 093.
+Goal: the two camera effects every engine has, cheap enough for the medium preset.
+Deliverables: DoF: circle of confusion from CameraComponent focusDistance/aperture/focalLength (physical, in metres), half-res gather
+  with near/far separation, composite before TAA; motion blur: per-pixel blur along the existing motion vectors, tile max velocity,
+  shutter cvar, the view model excluded; cvars render.dof.*, render.motion_blur.*; quality presets set them; GPU timings in stats.
 Acceptance:
-  1. ctest --preset dev -R pak_scenario -> fps_game packed, scenes/ ui/ data/ config/ sounds/ anim/ .cache/cooked deleted, the
-     level_scenario input script passes the same checks, vfs.archive.reads > 0, zero validation errors.
+  1. golden test scenes `dof` and `motion_blur` (a camera move with --fixed-dt) match; both off = current goldens.
+  2. perf harness (decision 079): each effect <= 0.6 ms at 1080p on the RTX 3060 Ti.
+Human check: yes (looks, no ghosting with TAA).
+
+TASK 13.3a: Blend spaces
+Read first: engine/include/stok/anim/animator.hpp, engine/src/anim/animator.cpp, engine/src/runtime/animation_runtime.cpp, decision 070.
+Goal: walk/run/strafe driven by one parameter pair instead of hand-made crossfades.
+Deliverables: 1D and 2D blend spaces as a state kind of the state machine (samples at parameter points, 2D by triangulation, synced
+  phase for locomotion), stored in the animation graph JSON, fed by the existing animation parameters; stats anim.blendspaces.
+Acceptance:
+  1. ctest --preset dev -R "BlendSpace:" -> weights sum to 1, a sample point plays that clip alone, 2D triangulation, phase sync.
+  2. headless player run with a scripted speed change: anim.blendspaces > 0, zero errors.
+Human check: yes (a walk-run blend looks smooth).
+
+TASK 13.3b: Root motion
+Read first: engine/src/anim/clip.cpp, animator.cpp, engine/src/runtime/physics_runtime.cpp (CharacterController), decision 051.
+Goal: animations that move the character (attacks, vaults, climbs) move it in the world, not only the mesh.
+Deliverables: per-clip flag rootMotion; the root bone translation/yaw delta is extracted each update and removed from the pose, blended
+  like the pose, and applied to the CharacterController (or the Transform when there is none); game::rootMotionDelta for game code.
+Acceptance:
+  1. ctest --preset dev -R "RootMotion:" -> a clip that walks 2 m moves the entity 2 m (within 1 cm) at any frame rate, looping clips
+     accumulate, a blend of two clips blends the deltas.
 Human check: no.
 
-TASK 12.2: Export with pak, zip, read-only folder and editor button
-Read first: cooker/src/export.cpp, decision 077, editor/src/player_process.cpp, tests/export_scenario.py.
-Goal: one command (or one editor click) gives a zip a player unpacks anywhere and runs.
-Deliverables: export writes game/<name>.stokproj + game/<name>.stokpak; `--zip` via tar.exe -a; the module loads in place when
-  game.hot_reload is off; cache:// writes go to the user dir when the game folder is read-only; MSVC runtime DLLs copied app-local;
-  editor File > Export... runs the cooker as a child process, output in the Console, stats editor.export.*.
+TASK 13.3c: Inverse kinematics
+Read first: animator.cpp, skeleton.hpp, physics_world.hpp (raycast), runtime/animation_runtime.cpp.
+Goal: feet stand on slopes and steps; hands and heads reach for or look at a target.
+Deliverables: two-bone IK (analytic, pole vector), look-at for a bone chain, foot IK (one raycast per foot through the physics world in
+  the runtime glue, pelvis offset, weights), components IKTarget and FootIK editable in the Inspector; stats anim.ik.solves.
 Acceptance:
-  1. ctest --preset dev -R export_scenario -> no loose scenes or cooked files in the export, the read-only folder runs the level
-     script, the zip lists the same files.
-  2. ctest --preset dev -R editor_smoke -> the Export click produces the folder.
-Human check: yes (unzip and play on a clean Windows PC; Windows Sandbox has no Vulkan GPU).
+  1. ctest --preset dev -R "IK:" -> reachable targets reached within 1 mm, unreachable ones fully stretched toward the target, pole respected.
+  2. golden test scene `foot_ik` (a character on a slope) matches.
+Human check: yes (feet on stairs).
 
-TASK 12.4: Engine SDK
-Read first: CMakeLists.txt, engine/CMakeLists.txt, cmake/StokTargetDefaults.cmake, projects/fps_game/code/CMakeLists.txt, templates/empty.
-Goal: a project outside the repo builds a game module with find_package(Stokbrot).
-Deliverables: install() rules (stok headers, stok_engine.lib/.dll, glm and EnTT headers, exes + runtime DLLs + engine_assets,
-  templates), StokbrotConfig.cmake + version file (stok::engine, stok_add_game_module()), templates/empty/code skeleton, docs/SDK.md.
+TASK 13.4: Ragdolls
+Read first: physics_world.hpp/.cpp, the installed Jolt headers Jolt/Physics/Ragdoll/Ragdoll.h and
+  Jolt/Physics/Constraints/SwingTwistConstraint.h (rule 7), skeleton.hpp, animation_runtime.cpp.
+Goal: any skinned character can fall as a ragdoll and blend back.
+Deliverables: a ragdoll description generated from the skeleton (capsules from bone lengths, swing-twist limits per bone kind,
+  overridable in a .ragdoll JSON), game::ragdoll(entity, impulse) and game::endRagdoll, drive toward the animated pose (powered weight),
+  the simulated pose copied to the skin every frame; stats physics.ragdolls, physics.ragdoll_bodies.
 Acceptance:
-  1. ctest --preset dev -L slow -R sdk_scenario -> install from build/release to a temp prefix, a template project outside the repo
-     configures, builds and runs headless with game.module.loaded == 1.
-Human check: yes (follow docs/SDK.md in a fresh folder).
+  1. ctest --preset dev -R "Ragdoll:" -> body count matches the bones, limits valid, a dropped ragdoll rests above the floor within 5 s,
+     deterministic with --fixed-dt.
+  2. headless fps_game run where an enemy dies: physics.ragdolls == 1, zero errors.
+Human check: yes (a death looks right).
 
-TASK 12.5: Phase end
-Goal: docs and gates current. Deliverables: ARCHITECTURE (pak, export, crashes, SDK), CONVENTIONS (.stokpak done), HUMAN_CHECKS
-  section 12, CLAUDE.md status. Acceptance: full ctest per preset (dev, debug, release) in the background, all green.
-Status: Phase 12 done (12.0 to 12.4 committed one by one, 12.5 docs).
+TASK 13.5: Prefabs in the editor
+Read first: engine/include/stok/scene/serialization.hpp (prefabs), editor/src/scene_editing.cpp, asset_browser.cpp, scene_panels.cpp,
+  docs/EDITOR_TODO.md #8.
+Goal: build once, place many times, change all of them at once.
+Deliverables: Hierarchy right click "Create Prefab" (writes assets/<name>.prefab, the entity becomes an instance), prefab tiles in
+  Assets, drag a tile into the viewport (placed at the picked point), instances marked in the Hierarchy, Open Prefab (edit it on its
+  own), saving a prefab updates every instance and keeps per-instance overrides (Transform and changed fields), Unpack; undo for all
+  of it; game::spawnPrefab in the façade.
+Acceptance:
+  1. ctest --preset dev -R "Prefab" -> override diff and apply round trip.
+  2. ctest --preset dev -R editor_smoke -> --test-do create_prefab, place_prefab, edit and save the prefab: both instances change, the
+     override stays.
+Human check: yes.
+
+TASK 13.6: Multi-selection, copy and paste
+Read first: editor/src/scene_editing.cpp (selected_), gizmo.cpp, scene_panels.cpp, docs/EDITOR_TODO.md #2 #7.
+Goal: the editor basics everyone uses in the first hour.
+Deliverables: Ctrl/Shift click in the Hierarchy and the viewport, box select in the viewport, gizmo at the selection centre, the
+  Inspector shows shared components (an edit applies to all, mixed values marked), Delete/Duplicate on all, Ctrl+C/Ctrl+V through the
+  system clipboard as prefab JSON (works between scenes and editor instances), each action one undo step.
+Acceptance:
+  1. ctest --preset dev -R editor_smoke -> select 3, move, undo, copy, paste into another scene; count and positions checked.
+Human check: yes.
+
+TASK 13.7: Material editor
+Read first: engine/include/stok/asset/material_asset.hpp, material_loader.hpp, decisions 024, 030, editor/src/asset_browser.cpp,
+  docs/EDITOR_TODO.md #10.
+Goal: make and change materials without editing text files.
+Deliverables: Assets > Create > Material; double click opens a Material panel (every parameter of the PBR material, colour pickers,
+  texture slots with an asset picker and drag, alpha mode, double sided), a live preview sphere rendered offscreen, edits hot reload
+  into the scene, undo; dropping a material on an entity in the viewport assigns it. No node graph.
+Acceptance:
+  1. ctest --preset dev -R editor_smoke -> create a material, set base colour and a texture, assign by drop; the saved .material file
+     holds the values and the scene screenshot changes colour.
+Human check: yes.
+
+TASK 13.8: Localization
+Read first: engine/src/runtime/ui_runtime.cpp, engine/src/game/gameplay.cpp, engine/src/game/data_store.cpp, decision 071.
+Goal: one game, several languages, switchable at run time.
+Deliverables: string tables project://loc/<lang>.json (key -> text, {0} placeholders, plural forms one/other), cvar game.language,
+  fallback language in the project file, game::tr(key, args...), RmlUi text written as {{tr:key}} replaced on load and on a language
+  change, missing keys logged once and shown as the key; the default font covers Latin-1, a project font covers other scripts;
+  Project Settings shows the language list; stats loc.keys, loc.missing.
+Acceptance:
+  1. ctest --preset dev -R "Loc:" -> lookup, fallback, placeholders, plurals, bad JSON refused.
+  2. headless player run with --set game.language=de: the menu text is German (run value), loc.missing == 0.
+Human check: yes (switch the language in a menu).
+
+TASK 13.9: Audio spaces
+Read first: engine/include/stok/audio/audio_mixer.hpp (the "Not done" line), engine/src/audio/audio_mixer.cpp, decision 056,
+  runtime/audio_runtime.cpp.
+Goal: rooms, distance and walls sound right.
+Deliverables: effects on buses (reverb: a Freeverb-type algorithm with room size, damping, wet; a one-pole low-pass), component
+  ReverbZone (box or sphere, blend distance, sends to a reverb bus), Doppler from listener and source velocity (pitch, clamped),
+  occlusion (one raycast per spatial voice at a cvar rate, low-pass + gain when blocked); cvars audio.doppler.*, audio.occlusion.*;
+  stats audio.effects.*.
+Acceptance:
+  1. ctest --preset dev -R "Audio" -> the reverb impulse response decays, Doppler pitch for a known speed, an occluded voice is quieter,
+     no clicks (sample-to-sample step limit) when a zone or the occlusion changes.
+Human check: yes (listen).
+
+TASK 13.10: Engine manual (PDF)
+Read first: every docs/*.md, docs/SDK.md, docs/EDITOR_GUIDE.md, the tutorial pages, engine/include/stok/**, docs/decisions/INDEX.md.
+Goal: one document that explains every feature of the engine; a reader who works through it can use ALL of them.
+Deliverables: docs/manual/manual.html, one styled source with chapters: install and the SDK; the editor; projects and files; entities
+  and components; game code and the façade (every function in stok/game/gameplay.hpp with an example); scenes, levels, prefabs and
+  saves; input; physics and the character; animation (state machines, blend spaces, root motion, IK, ragdolls); audio; navigation;
+  UI and localization; rendering, lighting, lightmaps, probes, particles, decals, fog and every post effect with its cvars; quality
+  presets; materials; assets and the cooker; debugging (console, cvars, stats, Tracy, debug draw, crash reports); exporting a game;
+  a cvar reference generated from the registry; a command-line reference. tools/make_manual.py prints it to
+  docs/manual/Stokbrot_Engine_Manual.pdf with headless Edge (msedge --headless --print-to-pdf, no new dependency). Code examples are
+  <pre data-file> blocks built against the SDK, like tests/tutorial_scenario.py.
+Constraints: written for game makers, not engine developers; every statement checked against the code (rule 3).
+Acceptance:
+  1. python tools/make_manual.py -> the PDF exists with a table of contents and page numbers.
+  2. python tests/manual_coverage.py -> every public header module, every gameplay.hpp function, every cvar and every reflected
+     component is named in the manual (otherwise it lists the missing ones and fails).
+  3. ctest -L slow -R manual_examples -> every code example builds at /W4 /WX against the SDK and runs headless with zero errors.
+Human check: yes (read it, follow one chapter from zero).
 ```
 
 ---

@@ -126,3 +126,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [120](120-ui-documents.md) | UI documents without hand work | accepted (Task H3) |
 | [121](121-levels.md) | Switching levels | accepted (Task H4) |
 | [122](122-sdk-preset.md) | One-command SDK (preset sdk) | accepted (Task H5) |
+| [123](123-phase-13-engine-features.md) | Phase 13: engine features, what is game dependent, what is not planned | accepted (Phase 13 plan) |
