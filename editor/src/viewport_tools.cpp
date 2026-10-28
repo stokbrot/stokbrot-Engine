@@ -63,23 +63,61 @@ void ViewportTools::apply(const GizmoTarget &moved) {
         }
     }
     std::string error;
+    // The primary entity gets the gizmo's pose; the other selected ones get the same change in local
+    // space (a position offset, a rotation delta, a scale ratio), all in one undo step.
+    const Transform *oldLocal = world.registry().try_get<Transform>(entity);
+    if (!oldLocal) {
+        return;
+    }
+    const Transform before = *oldLocal;
+    const std::vector<Entity> all = editing_.selection();
+    editing_.beginEditGroup();
     switch (gizmo_.mode) {
-    case GizmoMode::Translate:
-        editing_.setField(entity, "Transform", "position",
-                          glm::vec3(glm::inverse(parentWorld) * glm::vec4(moved.position, 1.0f)),
-                          &error);
-        break;
-    case GizmoMode::Rotate:
-        editing_.setField(
-            entity, "Transform", "rotation",
-            glm::normalize(glm::inverse(glm::normalize(fromMatrix(parentWorld).rotation)) *
-                           moved.rotation),
-            &error);
-        break;
-    case GizmoMode::Scale:
-        editing_.setField(entity, "Transform", "scale", moved.scale, &error);
+    case GizmoMode::Translate: {
+        const glm::vec3 position =
+            glm::vec3(glm::inverse(parentWorld) * glm::vec4(moved.position, 1.0f));
+        const glm::vec3 delta = position - before.position;
+        editing_.setField(entity, "Transform", "position", position, &error);
+        for (const Entity other : all) {
+            if (const Transform *t = world.registry().try_get<Transform>(other);
+                other != entity && t) {
+                editing_.setField(other, "Transform", "position", t->position + delta, &error);
+            }
+        }
         break;
     }
+    case GizmoMode::Rotate: {
+        const glm::quat rotation = glm::normalize(
+            glm::inverse(glm::normalize(fromMatrix(parentWorld).rotation)) * moved.rotation);
+        const glm::quat delta = rotation * glm::inverse(before.rotation);
+        editing_.setField(entity, "Transform", "rotation", rotation, &error);
+        for (const Entity other : all) {
+            if (const Transform *t = world.registry().try_get<Transform>(other);
+                other != entity && t) {
+                editing_.setField(other, "Transform", "rotation", glm::normalize(delta * t->rotation),
+                                  &error);
+            }
+        }
+        break;
+    }
+    case GizmoMode::Scale: {
+        editing_.setField(entity, "Transform", "scale", moved.scale, &error);
+        for (const Entity other : all) {
+            if (const Transform *t = world.registry().try_get<Transform>(other);
+                other != entity && t) {
+                glm::vec3 scale = t->scale;
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (std::abs(before.scale[axis]) > 1e-6f) {
+                        scale[axis] *= moved.scale[axis] / before.scale[axis];
+                    }
+                }
+                editing_.setField(other, "Transform", "scale", scale, &error);
+            }
+        }
+        break;
+    }
+    }
+    editing_.endEditGroup();
 }
 
 void ViewportTools::draw() {
@@ -237,7 +275,7 @@ void ViewportTools::draw() {
                 3.0f + 2.0f * std::max({target.scale.x, target.scale.y, target.scale.z})};
         } else if (editing_.selected() != entt::null &&
                    ImGui::IsKeyPressed(ImGuiKey_Delete, false)) { // as in the Hierarchy
-            editing_.destroyEntity(editing_.selected());
+            editing_.destroySelection();
             return;
         }
     }
@@ -273,6 +311,7 @@ void ViewportTools::draw() {
             ++drags_;
         } else {
             pendingClick_ = mouse;
+            pickMode_ = io.KeyCtrl ? PickMode::Toggle : (io.KeyShift ? PickMode::Add : PickMode::Replace);
         }
     }
     if (pendingClick_ && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
@@ -343,7 +382,13 @@ void ViewportTools::pickResolved(Entity entity) {
     if (entity != entt::null) {
         ++pickHits_;
     }
-    editing_.select(entity);
+    if (pickMode_ == PickMode::Replace) {
+        editing_.select(entity);
+    } else if (entity != entt::null) { // Ctrl / Shift on empty space keeps the selection
+        pickMode_ == PickMode::Toggle ? editing_.toggleSelect(entity)
+                                      : editing_.addToSelection(entity);
+    }
+    pickMode_ = PickMode::Replace;
 }
 
 void ViewportTools::publishStats(FrameStats &stats) const {

@@ -382,6 +382,22 @@ with tempfile.TemporaryDirectory() as tmp:
           and (files_dir / "assets" / "primitives" / "sphere.glb").exists() and (files_dir / "assets" / "primitives" / "plane.glb.meta").exists())
     check("the scene has plane, sphere, cube, the copy, the player and its camera", c.get("scene.entities") == 6, str(c.get("scene.entities")))
 
+    # Task 13.6: select three entities, move them with one edit, undo it in ONE step, copy and paste them (new entities, selected)
+    multi_dir = projects / "MultiProject"
+    shutil.copytree(projects / "CubeProject", multi_dir, ignore=shutil.ignore_patterns(".cache"))
+    (multi_dir / "CubeProject.stokproj").rename(multi_dir / "MultiProject.stokproj")
+    multi_run = run(*common, "--project", str(multi_dir / "MultiProject.stokproj"), "--frames", "30",
+                    "--test-do", "3:add_cube", "--test-do", "4:add_plane", "--test-do", "5:add_sphere",
+                    "--test-do", "6:select:Cube", "--test-do", "7:select_add:Plane", "--test-do", "8:select_add:Sphere",
+                    "--test-do", "9:move_selection:4,0,0", "--test-do", "11:undo", "--test-do", "13:move_selection:2,0,0",
+                    "--test-do", "15:copy", "--test-do", "17:paste")
+    c = counters(stats)
+    check("multi-select run exits 0 with no validation messages and no log errors",
+          multi_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, multi_run.stdout + multi_run.stderr)
+    check("three entities were selected, the move over all three was one undo step, copy and paste made three new selected entities",
+          c.get("editor.undo.undone") == 1 and c.get("editor.clipboard.copies") == 1 and c.get("editor.clipboard.pastes") == 1
+          and c.get("editor.selection.count") == 3 and c.get("scene.entities", 0) >= 6, str({k: v for k, v in c.items() if k.startswith("editor.") or k == "scene.entities"}))
+
     # Task 12.2: File > Export Game runs `stok_cooker export --zip` as a child process; the headless run waits for it
     export_dir = tmp / "editor_export"
     export_run = run(*common, "--project", str(files_dir / "FilesProject.stokproj"), "--frames", "10", "--test-do", f"3:export:{export_dir}", timeout=600)

@@ -62,7 +62,7 @@ void ScenePanels::drawHierarchy() {
     ImGui::SameLine();
     ImGui::BeginDisabled(editing_.selected() == entt::null);
     if (ImGui::SmallButton("Delete")) {
-        editing_.destroyEntity(editing_.selected());
+        editing_.destroySelection();
     }
     ImGui::EndDisabled();
     ImGui::Separator();
@@ -128,7 +128,7 @@ void ScenePanels::drawHierarchy() {
         if (leaf) {
             flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
         }
-        if (editing_.selected() == row.entity) {
+        if (editing_.isSelected(row.entity)) {
             flags |= ImGuiTreeNodeFlags_Selected;
         }
         if (const auto pending = pendingOpen_.find(entt::to_integral(row.entity));
@@ -145,7 +145,30 @@ void ScenePanels::drawHierarchy() {
         const ImVec2 itemMin = ImGui::GetItemRectMin();
         const ImVec2 itemMax = ImGui::GetItemRectMax();
         if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-            editing_.select(row.entity);
+            const ImGuiIO &io = ImGui::GetIO();
+            if (io.KeyCtrl) {
+                editing_.toggleSelect(row.entity);
+            } else if (io.KeyShift && editing_.selected() != entt::null) {
+                // the rows between the primary selection and this one (the primary stays the anchor)
+                size_t from = rows.size(), to = index;
+                for (size_t i = 0; i < rows.size(); ++i) {
+                    if (rows[i].entity == editing_.selected()) {
+                        from = i;
+                    }
+                }
+                if (from < rows.size()) {
+                    std::vector<Entity> range{rows[from].entity};
+                    for (size_t i = std::min(from, to); i <= std::max(from, to); ++i) {
+                        if (i != from) {
+                            range.push_back(rows[i].entity);
+                        }
+                    }
+                    editing_.setSelection(range);
+                    editing_.addToSelection(row.entity);
+                }
+            } else {
+                editing_.select(row.entity);
+            }
         }
         if (!renamingRow && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
             beginRename(row.entity);
@@ -163,7 +186,9 @@ void ScenePanels::drawHierarchy() {
             ImGui::EndDragDropTarget();
         }
         if (ImGui::BeginPopupContextItem("row_menu")) {
-            editing_.select(row.entity);
+            if (!editing_.isSelected(row.entity)) {
+                editing_.select(row.entity);
+            }
             if (ImGui::MenuItem("Create Child")) {
                 toCreateUnder = row.entity;
             }
@@ -171,7 +196,7 @@ void ScenePanels::drawHierarchy() {
                 beginRename(row.entity);
             }
             if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
-                editing_.duplicate(row.entity);
+                editing_.duplicateSelection();
             }
             if (ImGui::MenuItem("Delete")) {
                 toDestroy = row.entity;
@@ -249,11 +274,11 @@ void ScenePanels::drawHierarchy() {
         editing_.select(editing_.createEntity("New Entity", toCreateUnder));
     }
     if (toDestroy != entt::null) {
-        editing_.destroyEntity(toDestroy);
+        editing_.destroySelection();
     }
     if (ImGui::IsWindowFocused() && renaming_ == entt::null && editing_.selected() != entt::null) {
         if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-            editing_.destroyEntity(editing_.selected());
+            editing_.destroySelection();
         } else if (ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
             beginRename(editing_.selected());
         }
@@ -462,6 +487,17 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     ImGui::SameLine();
     ImGui::TextUnformatted(label);
+    if (editing_.selection().size() > 1) {
+        for (const Entity other : editing_.selection()) {
+            const std::optional<FieldValue> value = editing_.types().getField(
+                editing_.world().registry(), other, component.name, field.name, nullptr);
+            if (value && !(*value == *current)) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(mixed)");
+                break;
+            }
+        }
+    }
     if (component.name == "Transform" &&
         field.name ==
             "scale") { // uniform scale: editing one number scales the other two by the same ratio
@@ -472,13 +508,32 @@ void ScenePanels::drawField(Entity entity, const ComponentInfo &component, const
     }
     if (edited) {
         std::string error;
-        if (editing_.setField(entity, component.name, field.name, *edited, &error)) {
+        if (editing_.selection().size() > 1) {
+            editing_.setFieldOnSelection(component.name, field.name, *edited, &error);
+            lastError_ = error;
+        } else if (editing_.setField(entity, component.name, field.name, *edited, &error)) {
             lastError_.clear();
         } else {
             lastError_ = error;
         }
     }
     ImGui::PopID();
+}
+
+// The system clipboard carries the copied entities as text, so paste works into another scene or another editor window.
+void ScenePanels::copyToClipboard() {
+    const std::string text = editing_.copySelection();
+    if (!text.empty()) {
+        ImGui::SetClipboardText(text.c_str());
+    }
+}
+
+void ScenePanels::pasteFromClipboard() {
+    const char *text = ImGui::GetClipboardText();
+    std::string error;
+    if (text != nullptr && editing_.paste(text, &error).empty()) {
+        lastError_ = error; // e.g. the clipboard holds other text: shown in the Inspector
+    }
 }
 
 void ScenePanels::drawEditMenu() {
@@ -491,7 +546,7 @@ void ScenePanels::drawEditMenu() {
         !typing &&
         (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteGlobal) ||
          ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, ImGuiInputFlags_RouteGlobal));
-    bool doDuplicateMenu = false;
+    bool doDuplicateMenu = false, doCopyMenu = false, doPasteMenu = false;
     if (ImGui::BeginMenu("Edit")) {
         doUndo |= ImGui::MenuItem("Undo", "Ctrl+Z", false, editing_.canUndo());
         doRedo |= ImGui::MenuItem("Redo", "Ctrl+Y", false, editing_.canRedo());
@@ -502,8 +557,11 @@ void ScenePanels::drawEditMenu() {
             beginRename(editing_.selected());
         }
         if (ImGui::MenuItem("Delete", "Del", false, has)) {
-            editing_.destroyEntity(editing_.selected());
+            editing_.destroySelection();
         }
+        ImGui::Separator();
+        doCopyMenu = ImGui::MenuItem("Copy", "Ctrl+C", false, has);
+        doPasteMenu = ImGui::MenuItem("Paste", "Ctrl+V");
         ImGui::EndMenu();
     }
     const bool doDuplicate =
@@ -511,7 +569,14 @@ void ScenePanels::drawEditMenu() {
         (!typing && editing_.selected() != entt::null &&
          ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteGlobal));
     if (doDuplicate) {
-        editing_.duplicate(editing_.selected());
+        editing_.duplicateSelection();
+    }
+    if (doCopyMenu || (!typing && editing_.selected() != entt::null &&
+                       ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_C, ImGuiInputFlags_RouteGlobal))) {
+        copyToClipboard();
+    }
+    if (doPasteMenu || (!typing && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_V, ImGuiInputFlags_RouteGlobal))) {
+        pasteFromClipboard();
     }
     if (doUndo) {
         editing_.undo();
@@ -527,12 +592,21 @@ void ScenePanels::drawInspector() {
         ImGui::TextDisabled("Select an entity in the Hierarchy.");
         return;
     }
-    ImGui::TextUnformatted(editing_.label(entity).c_str());
+    const std::vector<Entity> selection = editing_.selection();
+    if (selection.size() > 1) {
+        ImGui::Text("%zu entities (edits apply to all)", selection.size());
+    } else {
+        ImGui::TextUnformatted(editing_.label(entity).c_str());
+    }
     ImGui::Separator();
 
     std::string removeComponent;
     for (const ComponentInfo *component : editing_.types().components()) {
-        if (!component->has(editing_.world().registry(), entity)) {
+        // with several selected only the components every one of them has
+        const bool shared = std::all_of(selection.begin(), selection.end(), [&](Entity other) {
+            return component->has(editing_.world().registry(), other);
+        });
+        if (!shared) {
             continue;
         }
         ImGui::PushID(component->name.c_str());

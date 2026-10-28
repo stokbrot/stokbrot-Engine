@@ -254,6 +254,7 @@ int main(int argc, char **argv) {
     int64_t exportFailures = 0;
     bool quitConfirmed = false; // the close request was answered (nothing unsaved, Save or Discard)
     bool testCloseRequested = false;
+    std::string testClipboard; // --test-do copy / paste (Task 13.6)
     bool playCaptured =
         false; // Play: the viewport holds the mouse (a click starts it, Esc ends it)
     std::chrono::steady_clock::time_point saveNoticeTime;
@@ -1251,9 +1252,9 @@ int main(int argc, char **argv) {
                     }
                 }
             } else if (scene && what == "duplicate") {
-                scene->editing().duplicate(scene->editing().selected());
+                scene->editing().duplicateSelection();
             } else if (scene && what == "delete") {
-                scene->editing().destroyEntity(scene->editing().selected());
+                scene->editing().destroySelection();
             } else if (scene && what == "undo") {
                 scene->editing().undo();
             } else if (scene && what == "select") {
@@ -1261,6 +1262,29 @@ int main(int argc, char **argv) {
                     if (row.label == test.arg) {
                         scene->editing().select(row.entity);
                     }
+                }
+            } else if (scene && what == "select_add") { // tests (Task 13.6): Ctrl-click in the Hierarchy
+                for (const HierarchyRow &row : scene->editing().rows()) {
+                    if (row.label == test.arg) {
+                        scene->editing().addToSelection(row.entity);
+                    }
+                }
+            } else if (scene && what == "move_selection") { // tests: x,y,z written to Transform.position of every selected entity
+                glm::vec3 position(0.0f);
+                size_t at = 0;
+                for (int axis = 0; axis < 3 && at <= test.arg.size(); ++axis) {
+                    const size_t comma = std::min(test.arg.find(',', at), test.arg.size());
+                    position[axis] = std::stof(test.arg.substr(at, comma - at));
+                    at = comma + 1;
+                }
+                scene->editing().setFieldOnSelection("Transform", "position", position, &error);
+                scene->editing().endGesture();
+            } else if (scene && what == "copy") { // tests: the clipboard is a string here (no window)
+                testClipboard = scene->editing().copySelection();
+            } else if (scene && what == "paste") {
+                scene->editing().paste(testClipboard, &error);
+                if (!error.empty()) {
+                    STOK_LOG_ERROR(Editor, "--test-do paste: {}", error);
                 }
             } else if (scene && what == "play") {
                 scene->play();

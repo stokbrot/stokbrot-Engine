@@ -107,6 +107,8 @@ private:
     GizmoView view_;
     bool viewSet_ = false;
     int hoveredAxis_ = -1;
+    enum class PickMode { Replace, Toggle, Add }; // Ctrl / Shift held at the click (Task 13.6)
+    PickMode pickMode_ = PickMode::Replace;
     std::optional<glm::vec2> pendingClick_;
     std::optional<glm::ivec2> pickRequest_;
     std::optional<FocusRequest> focusRequest_;

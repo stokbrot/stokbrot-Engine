@@ -46,8 +46,34 @@ public:
 
     // The selected entity; entt::null when nothing is (a destroyed entity is deselected). Selecting
     // a dead entity selects nothing.
-    Entity selected() const { return world_.valid(selected_) ? selected_ : Entity{entt::null}; }
+    // Task 13.6: with several selected this is the primary one (the last added).
+    Entity selected() const;
     void select(Entity entity);
+    // Every selected entity, in the order they were added.
+    std::vector<Entity> selection() const;
+    bool isSelected(Entity entity) const;
+    // Ctrl-click: adds the entity (it becomes the primary one) or removes it when it is selected already.
+    void toggleSelect(Entity entity);
+    void addToSelection(Entity entity);
+    void setSelection(const std::vector<Entity> &entities);
+
+    // One field edit applied to every selected entity that has the component. The edits of one gesture
+    // (until endGesture) are ONE undo step.
+    void setFieldOnSelection(std::string_view component, std::string_view field, const FieldValue &value,
+                             std::string *error);
+    // Several setField calls that belong together (a gizmo drag over many entities): begin, the edits, end.
+    void beginEditGroup();
+    void endEditGroup() { activeGroup_ = 0; }
+    // Delete and Duplicate on every selected entity (a child whose parent is selected goes with the
+    // parent), each ONE undo step. destroySelection returns how many were selected; duplicateSelection
+    // selects the copies and returns them.
+    size_t destroySelection();
+    std::vector<Entity> duplicateSelection();
+    // Ctrl+C / Ctrl+V: the selected subtrees as "stokbrot-clipboard" JSON text (one prefab per selected
+    // root; empty when nothing is selected), and back. Pasting makes new entities (new Ids) as roots,
+    // selects them and is ONE undo step; other text is refused with a message.
+    std::string copySelection();
+    std::vector<Entity> paste(std::string_view text, std::string *error);
 
     // The entity's Name, or "Entity <number>" without one.
     std::string label(Entity entity) const;
@@ -119,7 +145,7 @@ public:
 
     // editor.edits (accepted setField), editor.edits.refused, editor.entities.created/.destroyed,
     // editor.components.added/.removed, editor.entities.reparented, editor.undo.steps (entries),
-    // editor.undo.undone, editor.undo.redone
+    // editor.undo.undone, editor.undo.redone, editor.selection.count, editor.clipboard.copies/.pastes
     void publishStats(FrameStats &stats) const;
 
 private:
@@ -131,6 +157,7 @@ private:
         FieldValue before, after;
         std::string textBefore, textAfter;
         Guid selectedBefore, selectedAfter;
+        int64_t group = 0; // field edits of one multi-entity gesture share it and are undone together
         bool open = false; // can still absorb the next edit of the same field
     };
 
@@ -142,6 +169,10 @@ private:
     template <typename F>
     bool recorded(F &&change);
     Entity createEntityNow(std::string name, Entity parent);
+    Entity duplicateNow(Entity entity);
+    std::vector<Entity> selectedRoots() const; // selected entities without a selected ancestor
+    void undoOne();
+    void redoOne();
     bool destroyEntityNow(Entity entity);
     bool reparentNow(Entity child, Entity parent, std::string *error);
     bool addComponentNow(Entity entity, std::string_view component, std::string *error);
@@ -149,7 +180,12 @@ private:
 
     World &world_;
     const TypeRegistry &types_;
-    Entity selected_ = entt::null;
+    std::vector<Entity> selection_;
+    int64_t activeGroup_ = 0;  // set between beginEditGroup and endEditGroup
+    int64_t gestureGroup_ = 0; // the group of the current gesture, 0 until the first grouped edit
+    int64_t groupCounter_ = 0;
+    int64_t copied_ = 0;
+    int64_t pasted_ = 0;
     std::vector<Command> history_;
     bool recording_ = true;
     size_t cursor_ = 0; // entries before it are applied; the ones after are the redo stack

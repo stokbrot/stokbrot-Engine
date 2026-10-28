@@ -8,6 +8,8 @@
 #include "stok/scene/serialization.hpp"
 #include "stok/scene/transform.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
@@ -24,8 +26,191 @@ void fail(std::string *error, std::string text) {
 
 } // namespace
 
+Entity SceneEditing::selected() const {
+    for (auto it = selection_.rbegin(); it != selection_.rend(); ++it) {
+        if (world_.valid(*it)) {
+            return *it;
+        }
+    }
+    return entt::null;
+}
+
 void SceneEditing::select(Entity entity) {
-    selected_ = world_.valid(entity) ? entity : Entity{entt::null};
+    selection_.clear();
+    gestureGroup_ = 0;
+    if (world_.valid(entity)) {
+        selection_.push_back(entity);
+    }
+}
+
+std::vector<Entity> SceneEditing::selection() const {
+    std::vector<Entity> out;
+    for (const Entity entity : selection_) {
+        if (world_.valid(entity)) {
+            out.push_back(entity);
+        }
+    }
+    return out;
+}
+
+bool SceneEditing::isSelected(Entity entity) const {
+    return world_.valid(entity) &&
+           std::find(selection_.begin(), selection_.end(), entity) != selection_.end();
+}
+
+void SceneEditing::addToSelection(Entity entity) {
+    if (!world_.valid(entity)) {
+        return;
+    }
+    gestureGroup_ = 0;
+    selection_.erase(std::remove(selection_.begin(), selection_.end(), entity), selection_.end());
+    selection_.push_back(entity); // the primary one
+}
+
+void SceneEditing::toggleSelect(Entity entity) {
+    if (isSelected(entity)) {
+        gestureGroup_ = 0;
+        selection_.erase(std::remove(selection_.begin(), selection_.end(), entity), selection_.end());
+    } else {
+        addToSelection(entity);
+    }
+}
+
+void SceneEditing::setSelection(const std::vector<Entity> &entities) {
+    selection_.clear();
+    gestureGroup_ = 0;
+    for (const Entity entity : entities) {
+        if (world_.valid(entity) && !isSelected(entity)) {
+            selection_.push_back(entity);
+        }
+    }
+}
+
+std::vector<Entity> SceneEditing::selectedRoots() const {
+    const std::vector<Entity> all = selection();
+    std::vector<Entity> roots;
+    for (const Entity entity : all) {
+        bool covered = false;
+        for (const Entity other : all) {
+            if (other != entity && isDescendantOf(world_, entity, other)) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) {
+            roots.push_back(entity);
+        }
+    }
+    return roots;
+}
+
+void SceneEditing::beginEditGroup() {
+    if (gestureGroup_ == 0) {
+        gestureGroup_ = ++groupCounter_;
+    }
+    activeGroup_ = gestureGroup_;
+}
+
+void SceneEditing::setFieldOnSelection(std::string_view component, std::string_view field,
+                                       const FieldValue &value, std::string *error) {
+    const ComponentInfo *info = types_.find(component);
+    beginEditGroup();
+    for (const Entity entity : selection()) {
+        if (info && info->has(world_.registry(), entity)) {
+            setField(entity, component, field, value, error);
+        }
+    }
+    endEditGroup();
+}
+
+size_t SceneEditing::destroySelection() {
+    const std::vector<Entity> all = selection();
+    if (all.empty()) {
+        return 0;
+    }
+    recorded([&] {
+        for (const Entity entity : all) {
+            destroyEntityNow(entity); // a child that went with its parent is dead already and skipped
+        }
+        selection_.clear();
+        return true;
+    });
+    STOK_LOG_INFO(Editor, "deleted {} selected entities", all.size());
+    return all.size();
+}
+
+std::vector<Entity> SceneEditing::duplicateSelection() {
+    std::vector<Entity> copies;
+    const std::vector<Entity> roots = selectedRoots();
+    if (roots.empty()) {
+        return copies;
+    }
+    recorded([&] {
+        for (const Entity root : roots) {
+            if (const Entity copy = duplicateNow(root); copy != entt::null) {
+                copies.push_back(copy);
+            }
+        }
+        setSelection(copies);
+        return !copies.empty();
+    });
+    STOK_LOG_INFO(Editor, "duplicated {} selected entities", copies.size());
+    return copies;
+}
+
+std::string SceneEditing::copySelection() {
+    STOK_PROFILE_ZONE("copy selection");
+    nlohmann::json out;
+    out["format"] = "stokbrot-clipboard";
+    out["version"] = 1;
+    out["prefabs"] = nlohmann::json::array();
+    for (const Entity root : selectedRoots()) {
+        const nlohmann::json prefab =
+            nlohmann::json::parse(savePrefabToString(world_, types_, root), nullptr, false);
+        if (!prefab.is_discarded()) {
+            out["prefabs"].push_back(prefab);
+        }
+    }
+    if (out["prefabs"].empty()) {
+        return {};
+    }
+    ++copied_;
+    return out.dump();
+}
+
+std::vector<Entity> SceneEditing::paste(std::string_view text, std::string *error) {
+    STOK_PROFILE_ZONE("paste");
+    std::vector<Entity> made;
+    const nlohmann::json clip = nlohmann::json::parse(text, nullptr, false);
+    if (clip.is_discarded() || !clip.is_object() || clip.value("format", "") != "stokbrot-clipboard" ||
+        !clip.contains("prefabs") || !clip["prefabs"].is_array() || clip["prefabs"].empty()) {
+        fail(error, "the clipboard does not hold copied entities");
+        return made;
+    }
+    std::string problem;
+    recorded([&] {
+        for (const nlohmann::json &prefab : clip["prefabs"]) {
+            Entity root = entt::null;
+            if (!instantiatePrefabFromString(world_, types_, prefab.dump(), "clipboard", entt::null,
+                                             &root, &problem)) {
+                for (const Entity entity : made) {
+                    world_.destroy(entity); // nothing of a refused paste stays
+                }
+                made.clear();
+                return false;
+            }
+            made.push_back(root);
+        }
+        setSelection(made);
+        return true;
+    });
+    if (made.empty()) {
+        fail(error, problem);
+        return made;
+    }
+    ++pasted_;
+    STOK_LOG_INFO(Editor, "pasted {} entities", made.size());
+    return made;
 }
 
 std::string SceneEditing::label(Entity entity) const {
@@ -180,23 +365,30 @@ Entity SceneEditing::duplicate(Entity entity) {
     }
     Entity copy = entt::null;
     recorded([&] {
-        const std::string text = savePrefabToString(world_, types_, entity);
-        const Entity parent = parentOf(world_, entity);
-        std::string error;
-        if (!instantiatePrefabFromString(world_, types_, text, "duplicate", parent, &copy,
-                                         &error)) {
-            STOK_LOG_ERROR(Editor, "duplicate failed: {}", error);
-            copy = entt::null;
+        copy = duplicateNow(entity);
+        if (copy == entt::null) {
             return false;
         }
-        types_.setField(world_.registry(), copy, "Name", "value",
-                        FieldValue{label(entity) + " (copy)"}, nullptr);
-        selected_ = copy;
+        select(copy);
         return true;
     });
     if (copy != entt::null) {
         STOK_LOG_INFO(Editor, "duplicated {}", label(entity));
     }
+    return copy;
+}
+
+Entity SceneEditing::duplicateNow(Entity entity) {
+    const std::string text = savePrefabToString(world_, types_, entity);
+    const Entity parent = parentOf(world_, entity);
+    Entity copy = entt::null;
+    std::string error;
+    if (!instantiatePrefabFromString(world_, types_, text, "duplicate", parent, &copy, &error)) {
+        STOK_LOG_ERROR(Editor, "duplicate failed: {}", error);
+        return entt::null;
+    }
+    types_.setField(world_.registry(), copy, "Name", "value", FieldValue{label(entity) + " (copy)"},
+                    nullptr);
     return copy;
 }
 
@@ -306,14 +498,20 @@ bool SceneEditing::setField(Entity entity, std::string_view component, std::stri
                      // always have an id
     }
     if (cursor_ == history_.size() && !history_.empty()) {
-        Command &last = history_.back();
-        if (last.open && last.entity == id->guid && last.component == component &&
-            last.field == field) {
-            last.after = *after; // the same drag: one entry
-            return true;
+        for (size_t i = history_.size(); i-- > 0;) {
+            Command &last = history_[i];
+            if (last.open && last.entity == id->guid && last.component == component &&
+                last.field == field && last.group == activeGroup_) {
+                last.after = *after; // the same drag: one entry
+                return true;
+            }
+            if (activeGroup_ == 0 || last.group != activeGroup_) {
+                break; // only the entries of the current group can absorb the edit
+            }
         }
     }
     Command command;
+    command.group = activeGroup_;
     command.entity = id->guid;
     command.component = std::string(component);
     command.field = std::string(field);
@@ -436,13 +634,26 @@ void SceneEditing::restore(const std::string &text, const Guid &selected) {
     if (!loadSceneFromString(world_, types_, text, "undo history", {}, nullptr, &error)) {
         STOK_LOG_ERROR(Editor, "undo could not restore the scene: {}", error);
     }
-    selected_ = findById(selected);
+    selection_.clear();
+    if (const Entity again = findById(selected); again != entt::null) {
+        selection_.push_back(again);
+    }
 }
 
 bool SceneEditing::undo() {
     if (!canUndo()) {
         return false;
     }
+    const int64_t group = history_[cursor_ - 1].group;
+    undoOne();
+    while (group != 0 && cursor_ > 0 && history_[cursor_ - 1].group == group) {
+        undoOne(); // the other entities of one multi-entity edit
+    }
+    ++undone_;
+    return true;
+}
+
+void SceneEditing::undoOne() {
     STOK_PROFILE_ZONE("undo");
     Command &command = history_[cursor_ - 1];
     if (command.entity.isNull()) {
@@ -459,14 +670,22 @@ bool SceneEditing::undo() {
     command.open = false;
     --cursor_;
     ++revision_;
-    ++undone_;
-    return true;
 }
 
 bool SceneEditing::redo() {
     if (!canRedo()) {
         return false;
     }
+    const int64_t group = history_[cursor_].group;
+    redoOne();
+    while (group != 0 && cursor_ < history_.size() && history_[cursor_].group == group) {
+        redoOne();
+    }
+    ++redone_;
+    return true;
+}
+
+void SceneEditing::redoOne() {
     STOK_PROFILE_ZONE("redo");
     Command &command = history_[cursor_];
     if (command.entity.isNull()) {
@@ -482,13 +701,16 @@ bool SceneEditing::redo() {
     }
     ++cursor_;
     ++revision_;
-    ++redone_;
-    return true;
 }
 
 void SceneEditing::endGesture() {
-    if (!history_.empty()) {
-        history_.back().open = false;
+    gestureGroup_ = 0;
+    if (history_.empty()) {
+        return;
+    }
+    const int64_t group = history_.back().group;
+    for (size_t i = history_.size(); i-- > 0 && (i + 1 == history_.size() || (group != 0 && history_[i].group == group));) {
+        history_[i].open = false;
     }
 }
 
@@ -502,7 +724,7 @@ void SceneEditing::clearAll() {
     for (const Entity root : roots) {
         world_.destroy(root);
     }
-    selected_ = entt::null;
+    selection_.clear();
     clearHistory();
 }
 
@@ -512,6 +734,9 @@ void SceneEditing::clearHistory() {
 }
 
 void SceneEditing::publishStats(FrameStats &stats) const {
+    stats.setCounter("editor.selection.count", static_cast<int64_t>(selection().size()));
+    stats.setCounter("editor.clipboard.copies", copied_);
+    stats.setCounter("editor.clipboard.pastes", pasted_);
     stats.setCounter("editor.edits", edits_);
     stats.setCounter("editor.edits.refused", refused_);
     stats.setCounter("editor.entities.created", created_);

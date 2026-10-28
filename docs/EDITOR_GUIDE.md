@@ -89,7 +89,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
   viewport to give the mouse to the game (look, shoot, E to use); **Esc** gives it back. Sound and UI are drawn by a
   simple ImGui overlay, not by RmlUi, so it can look different from the player. `game::loadLevel` works in Play too (the scene is swapped in the play world); Stop restores the scene you were editing.
 * **+ Entity** (Hierarchy; also the right click menu): **Empty**; **3D Objects** Cube, Sphere, Plane (a grey default material and a static collider; the files are written to `assets/primitives/` and cooked); **Lights** Directional, Point, Spot; **Camera**; **Player (first person)**: a `Player` with a walking `CharacterController` and a `Player Camera` that looks through its eyes (other cameras are switched off, so this view renders). Each is one undo step and the new entity is selected, not renamed.
-* **Edit:** Undo, Redo, Duplicate (Ctrl+D), Rename (F2 or double click), Delete.
+* **Edit:** Undo, Redo, Duplicate (Ctrl+D), Rename (F2 or double click), Delete. **Multi-select:** Ctrl-click toggles, Shift-click adds (viewport) or selects a range (Hierarchy); the Inspector shows the components all selected entities share and an edit applies to all (differing values are marked "(mixed)"); the gizmo moves/rotates/scales all, Duplicate and Delete act on all; **Copy / Paste** (Ctrl+C / Ctrl+V) go through the system clipboard and work between scenes. Each action is one undo step.
 * **Code** (needs a project with a `code/` folder): **New Component...** (name and fields, writes `code/src/<name>.cpp` in the `stok/game.hpp` form: struct, empty `update`, `STOK_COMPONENT`), **Build Code** (Ctrl+B: runs CMake and the compiler as a child process, output in the Console, double-click an error to open it at its line; the module is reloaded after a good build), **Open Code Folder**. The code is also built when you save a file under `code/src/` (cvar `editor.code.auto_build`, decision 118), and once when a project opens without a built module. Building needs the editor to run from an installed SDK (decisions 115, 116).
 * **View:** show/hide panels, Reset Layout.
 * **Help:** About.
@@ -121,7 +121,7 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 
 ## 9. What is NOT there (yet)
 
-No multi-selection; no copy/paste; no snapping; no local/world toggle;
+No box select; no snapping; no local/world toggle;
 no prefab tools; no material editor; no drag from Assets into the Viewport; no native file
 dialogs; no module hot reload or data file editing; no selection outline, light/camera gizmos or grid; no custom
 fonts or DPI scaling. Priorities and sizes: [EDITOR_TODO.md](EDITOR_TODO.md).

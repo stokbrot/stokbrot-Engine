@@ -129,3 +129,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [123](123-phase-13-engine-features.md) | Phase 13: engine features, what is game dependent, what is not planned | accepted (Phase 13 plan) |
 | [124](124-game-physics-custom-movement.md) | Physics in game code: custom movement on the fixed tick | accepted (Task 13.3d) |
 | [125](125-color-grading.md) | Color grading in the post chain | accepted (Task 13.2a) |
+| [126](126-editor-multi-selection.md) | Editor multi-selection, grouped undo, clipboard as prefab JSON | accepted (Task 13.6) |

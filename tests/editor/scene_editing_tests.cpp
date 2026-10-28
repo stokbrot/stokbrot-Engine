@@ -343,3 +343,50 @@ TEST_CASE("Play: edits while playing are not recorded and restoring the stored t
     CHECK(editing.historySize() == steps);
     CHECK(editing.canUndo());
 }
+
+TEST_CASE("Multi-select: an edit on the selection is one undo step and copy then paste into another scene makes new entities") {
+    Fixture f;
+    SceneEditing editing(f.world, f.types);
+    const Entity a = editing.createEntity("A");
+    const Entity b = editing.createEntity("B");
+    const Entity c = editing.createEntity("C");
+    editing.select(a);
+    editing.addToSelection(b);
+    editing.toggleSelect(c);
+    CHECK(editing.selection().size() == 3);
+    CHECK(editing.selected() == c);
+    editing.toggleSelect(c);
+    CHECK(editing.selection().size() == 2);
+    editing.addToSelection(c);
+
+    const std::string untouched = saveSceneToString(f.world, f.types);
+    std::string error;
+    editing.setFieldOnSelection("Transform", "position", glm::vec3(1, 2, 3), &error);
+    editing.endGesture();
+    for (const Entity e : {a, b, c}) {
+        CHECK(f.world.registry().get<Transform>(e).position == glm::vec3(1, 2, 3));
+    }
+    CHECK(editing.undo()); // ONE step undoes all three
+    CHECK(saveSceneToString(f.world, f.types) == untouched);
+    CHECK(editing.redo());
+    CHECK(f.world.registry().get<Transform>(b).position == glm::vec3(1, 2, 3));
+
+    const std::string text = editing.copySelection();
+    CHECK_FALSE(text.empty());
+    Fixture other; // another scene
+    SceneEditing target(other.world, other.types);
+    CHECK(target.paste("not a clipboard", &error).empty());
+    CHECK_FALSE(error.empty());
+    error.clear();
+    const std::vector<Entity> pasted = target.paste(text, &error);
+    CHECK(pasted.size() == 3);
+    CHECK(target.selection().size() == 3);
+    CHECK(other.world.registry().get<Transform>(pasted[0]).position == glm::vec3(1, 2, 3));
+    CHECK(target.undo()); // one step
+    CHECK(target.rows().empty());
+
+    CHECK(editing.destroySelection() == 3);
+    CHECK(editing.rows().empty());
+    CHECK(editing.undo()); // one step brings all back
+    CHECK(editing.rows().size() == 3);
+}

@@ -35,6 +35,8 @@ public:
     // Task 13.5: F2 / double click in the Hierarchy renames; Ctrl+D duplicates; Delete deletes (all
     // undoable).
     void beginRename(Entity entity);
+    void copyToClipboard();
+    void pasteFromClipboard();
 
     int64_t inspectorWidgets() const {
         return widgets_;

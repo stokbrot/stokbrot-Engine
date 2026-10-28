@@ -305,7 +305,7 @@ Acceptance:
      override stays.
 Human check: yes.
 
-TASK 13.6: Multi-selection, copy and paste
+TASK 13.6: Multi-selection, copy and paste - DONE 2026-10-28 (decision 126; doctest Multi-select + editor_smoke; no box select; human check of the feel open)
 Read first: editor/src/scene_editing.cpp (selected_), gizmo.cpp, scene_panels.cpp, docs/EDITOR_TODO.md #2 #7.
 Goal: the editor basics everyone uses in the first hour.
 Deliverables: Ctrl/Shift click in the Hierarchy and the viewport, box select in the viewport, gizmo at the selection centre, the
