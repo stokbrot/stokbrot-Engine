@@ -46,6 +46,7 @@ Run builds inside a VS 2022 developer shell ("Developer PowerShell for VS 2022",
 cmake --preset dev   && cmake --build --preset dev      # daily build (RelWithDebInfo)
 cmake --preset debug && cmake --build --preset debug    # no optimization + AddressSanitizer
 cmake --preset release && cmake --build --preset release
+python tools/make_sdk.py --out C:\stokbrot-sdk              # the engine SDK for game makers (preset sdk: no tests, ~4 min clean, ~20 s again)
 build\dev\bin\stok_player.exe                           # all exes land in build/<preset>/bin
 ```
 

@@ -48,12 +48,23 @@
         "STOK_BUILD_SAMPLES": "OFF",
         "STOK_TRACY": "OFF"
       }
+    },
+    {
+      "name": "sdk",
+      "displayName": "Engine SDK",
+      "description": "Release without tests and project modules: only what `cmake --install` ships. Used by tools/make_sdk.py.",
+      "inherits": "release",
+      "cacheVariables": {
+        "STOK_BUILD_TESTS": "OFF",
+        "STOK_BUILD_PROJECTS": "OFF"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "sdk", "configurePreset": "sdk" }
   ],
   "testPresets": [
     {

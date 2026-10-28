@@ -6,9 +6,9 @@ For making a game with C++ code without building the engine. Windows 11, MSVC (V
 
 From the engine repository (in a VS 2022 developer shell):
 
-    cmake --preset release
-    cmake --build --preset release
-    cmake --install build/release --prefix C:\stokbrot-sdk
+    python tools/make_sdk.py --out C:\stokbrot-sdk          (add --zip for a .zip next to it)
+
+It runs the `sdk` preset (release without the tests and the project modules, so about half of the object files), installs, and prints the time of each step. It finds Visual Studio itself, so any shell works. `build/sdk` is kept: the first run takes about 4 minutes (measured: configure 55 s, build 162 s, install 5 s), a run with nothing changed about 20 s. By hand the same is `cmake --preset sdk`, `cmake --build --preset sdk`, `cmake --install build/sdk --prefix C:\stokbrot-sdk`. The CMake options `STOK_BUILD_TESTS` and `STOK_BUILD_PROJECTS` (both ON in dev, debug and release) switch those parts off.
 
 The SDK folder holds `bin\` (stok_editor.exe, stok_player.exe, stok_cooker.exe, the DLLs, engine_assets, templates), `include\`, `lib\` and `lib\cmake\Stokbrot`. The MSVC runtime DLLs (about 1.4 MB) are installed into `bin\` too, so the folder runs on a PC without Visual Studio. Use an **x64** shell: a 32-bit shell builds a 32-bit engine.
 
