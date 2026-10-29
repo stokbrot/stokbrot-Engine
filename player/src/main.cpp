@@ -1245,6 +1245,18 @@ int main(int argc, char **argv) {
         renderView.decalLimit = static_cast<uint32_t>(std::clamp<int64_t>(
             std::get<int64_t>(cvars.info("render.decals.max")->value), 1, stok::MAX_DECALS));
         renderView.jitter = std::get<bool>(cvars.info("render.jitter")->value);
+        renderView.fx.dof = std::get<bool>(cvars.info("render.dof")->value); // Task 13.2b
+        renderView.fx.dofSamples = static_cast<uint32_t>(
+            std::clamp<int64_t>(std::get<int64_t>(cvars.info("render.dof.samples")->value), 8, 64));
+        renderView.fx.dofMaxRadius =
+            static_cast<float>(std::get<double>(cvars.info("render.dof.max_radius")->value));
+        renderView.fx.motionBlur = std::get<bool>(cvars.info("render.motion_blur")->value);
+        renderView.fx.motionBlurSamples = static_cast<uint32_t>(std::clamp<int64_t>(
+            std::get<int64_t>(cvars.info("render.motion_blur.samples")->value), 4, 64));
+        renderView.fx.shutter =
+            static_cast<float>(std::get<double>(cvars.info("render.motion_blur.shutter")->value));
+        renderView.fx.motionBlurMax =
+            static_cast<float>(std::get<double>(cvars.info("render.motion_blur.max")->value));
         renderView.taa = std::get<bool>(cvars.info("render.taa")->value);
         renderView.taaCurrentWeight =
             static_cast<float>(std::get<double>(cvars.info("render.taa.weight")->value));
@@ -1751,6 +1763,12 @@ int main(int argc, char **argv) {
             renderSettingsDirty = false;
             auto flag = [&](const char *name) { return std::get<bool>(cvars.info(name)->value); };
             renderView.taa = flag("render.taa");
+            renderView.fx.dof = flag("render.dof");
+            renderView.fx.motionBlur = flag("render.motion_blur");
+            renderView.fx.dofSamples = static_cast<uint32_t>(std::clamp<int64_t>(
+                std::get<int64_t>(cvars.info("render.dof.samples")->value), 8, 64));
+            renderView.fx.motionBlurSamples = static_cast<uint32_t>(std::clamp<int64_t>(
+                std::get<int64_t>(cvars.info("render.motion_blur.samples")->value), 4, 64));
             renderView.gtao = flag("render.gtao");
             renderView.ssr = flag("render.ssr");
             renderView.fog = flag("render.fog");
@@ -1952,6 +1970,12 @@ int main(int argc, char **argv) {
                     ++testSceneFrames;
                     std::copy(&testScene->camera.position[0], &testScene->camera.position[0] + 3,
                               renderView.list.camera.position);
+                    renderView.list.camera.nearPlane = testScene->camera.nearPlane; // Task 13.2b
+                    renderView.list.camera.farPlane = testScene->camera.farPlane;
+                    renderView.list.camera.fovY = testScene->camera.fovY;
+                    renderView.list.camera.focusDistance = testScene->focusDistance;
+                    renderView.list.camera.focalLength = testScene->focalLength;
+                    renderView.list.camera.aperture = testScene->aperture;
                     renderView.list.draws = testScene->draws;
                     renderView.list.decals = testScene->decals;
                     renderView.list.particles = testScene->particles;

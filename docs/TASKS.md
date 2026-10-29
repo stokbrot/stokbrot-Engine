@@ -209,7 +209,7 @@ Acceptance:
   2. golden test scene `grading` (a warm LUT and a box volume) matches; render.grading.enabled=0 gives the current goldens.
 Human check: yes (looks).
 
-TASK 13.2b: Depth of field and motion blur
+TASK 13.2b: Depth of field and motion blur - DONE 2026-10-29 (decision 129; goldens dof/motion_blur/dof_off; 1080p dof 0.19 ms, motion blur 0.41 ms; human check of the look and TAA ghosting open)
 Read first: engine/src/render/post.cpp, motion_vectors.cpp, taa.cpp, decisions 092, 093.
 Goal: the two camera effects every engine has, cheap enough for the medium preset.
 Deliverables: DoF: circle of confusion from CameraComponent focusDistance/aperture/focalLength (physical, in metres), half-res gather

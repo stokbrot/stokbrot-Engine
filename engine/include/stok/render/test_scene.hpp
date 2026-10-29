@@ -72,6 +72,10 @@ STOK_API void makeTestCubeViewProjection(float aspect, float out[16]);
 //   sphere and a chrome sphere: the floor and the chrome
 //                sphere show the objects only with render.ssr (the sky is what the rays fall back
 //                to).
+//   dof          (Task 13.2b) a ground and a row of coloured boxes from 2 m to 30 m away, a wide-open
+//                85 mm lens focused on the third one: render.dof blurs the others.
+//   motion_blur  (Task 13.2b) the `motion` idea bigger: the camera moved 0.3 m sideways since the last
+//                frame and one box moved on its own; render.motion_blur streaks both.
 //   many_particles (Task 11.6) the benchmark: ten big soft smoke emitters that fill the pool
 //   (render.particles.max). transparent  (Task 5.2) an opaque wall behind three overlapping blend
 //   panes (emissive red, green, blue, alpha 0.5, no lights), submitted
@@ -114,6 +118,10 @@ struct TestScene {
     // Task 11.1: where the camera was in the previous frame (RenderCamera::previousViewProjection),
     // for scenes that show motion; empty = it did not move
     std::optional<Camera> previousCamera;
+    // Task 13.2b: the lens for the depth of field (metres; f-number), like CameraComponent's
+    float focusDistance = 10.0f;
+    float focalLength = 0.05f;
+    float aperture = 2.8f;
 };
 STOK_API const std::vector<std::string> &testSceneNames();
 // false and a message in `error` for an unknown name or a mesh that cannot be created

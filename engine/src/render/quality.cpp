@@ -40,6 +40,12 @@ constexpr std::array QUALITY_TABLE = {
                      {"false", "false", "false",
                       "false"}}, // Task 11.10 (decision 106): an opt-in look (a default density
                                  // would change every scene); the cost is in decision 106
+    QualityPresetRow{"render.dof",
+                     {"false", "false", "false",
+                      "false"}}, // Task 13.2b (decision 129): an opt-in look, like the fog
+    QualityPresetRow{"render.dof.samples", {"8", "12", "16", "24"}},
+    QualityPresetRow{"render.motion_blur", {"false", "false", "false", "false"}},
+    QualityPresetRow{"render.motion_blur.samples", {"6", "8", "12", "16"}},
     QualityPresetRow{"render.decals", {"true", "true", "true", "true"}}, // Task 11.5 (decision 096)
     QualityPresetRow{"render.particles",
                      {"true", "true", "true", "true"}}, // Task 11.6 (decision 097)

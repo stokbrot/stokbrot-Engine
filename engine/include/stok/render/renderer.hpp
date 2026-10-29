@@ -341,6 +341,13 @@ struct RenderCamera {
     float position[3] = {
         0, 0,
         0}; // Task 5.2: the camera in world space (the specular term needs the view direction)
+    // Task 13.2b (decision 129): the lens, for the depth of field (metres; the sensor height follows from fovY and the focal length)
+    float nearPlane = 0.1f;
+    float farPlane = 100.0f;
+    float fovY = 1.0471976f;
+    float focusDistance = 10.0f;
+    float focalLength = 0.05f;
+    float aperture = 2.8f; // f-number
 };
 
 enum class LightType : uint8_t { Directional, Point, Spot };
@@ -579,6 +586,17 @@ struct PostSettings {
         0.0f; // time since the last frame, for the adaptation; 0 jumps straight to the target
     ColorGrading grading; // Task 13.2a: after the tonemapper; disabled = identical to the ungraded picture
 };
+// Task 13.2b (decision 129): depth of field and motion blur on the scene target, before TAA. Both only run for a lit view without a debug view. The lens
+// (focus distance, focal length, aperture) is the camera's (RenderCamera); the motion blur needs the motion vectors (it turns them on).
+struct CameraFxSettings {
+    bool dof = false;
+    uint32_t dofSamples = 16;  // gather taps per half-resolution pixel (8 .. 64)
+    float dofMaxRadius = 12.0f; // the largest circle of confusion radius, pixels
+    bool motionBlur = false;
+    uint32_t motionBlurSamples = 12; // taps along the velocity (4 .. 64)
+    float shutter = 0.5f;            // fraction of the frame the shutter is open: scales the velocity (0 .. 2)
+    float motionBlurMax = 32.0f;     // the longest blur, pixels
+};
 // The post chain's own images, for tests and tools: the bloom level `mip` (RGBA floats) or the
 // adapted exposure (one float).
 enum class PostImage { Bloom, Exposure };
@@ -600,6 +618,7 @@ struct RenderView {
     ShadowSettings shadow;           // Task 5.5
     EnvironmentSettings environment; // Task 5.7
     PostSettings post;               // Task 5.8
+    CameraFxSettings fx;             // Task 13.2b
     // Task 5.2: linear multiplier on the lit colour (the sun is ~100000 lux, so a physical scene
     // needs a small one); manual EV and auto exposure replace it in Task 5.8. The unlit views
     // ignore it.

@@ -9,6 +9,7 @@
 #include "render/fsr.hpp"
 #include "render/geometry_arena.hpp"
 #include "render/gpu_culling.hpp"
+#include "render/camera_fx.hpp"
 #include "render/gtao.hpp"
 #include "render/hiz.hpp"
 #include "render/light_clusters.hpp"
@@ -671,6 +672,11 @@ struct Renderer::Impl {
     float fogFar = 0.0f;
     void writeFogDescriptor();
     MotionVectors motion;
+    CameraFx fx; // Task 13.2b (decision 129): depth of field and motion blur
+    bool dofThisFrame = false;
+    bool motionBlurThisFrame = false;
+    int64_t dofFrames = 0;
+    int64_t motionBlurFrames = 0;
     RgState velocityState;
     VkPipeline velocityPipelines[2] = {};
     std::vector<PreparedDraw>
@@ -1340,6 +1346,10 @@ bool Renderer::Impl::createTarget(uint32_t newWidth, uint32_t newHeight, std::st
         if (!motion.resize(sceneW, sceneH, newDepthView, newHdrView, error)) {
             return false;
         }
+    }
+    if (fx.created() && motion.created() &&
+        !fx.resize(sceneW, sceneH, newDepthView, motion.view(), newHdrView, error)) {
+        return false;
     }
     if (particles.created() &&
         !particles.setDepth(newDepthView,
@@ -2177,6 +2187,10 @@ bool Renderer::Impl::createShadowResources(std::string *error) {
         !motion.resize(sceneWidth, sceneHeight, depthView, hdrView, error)) {
         return false;
     }
+    if (!fx.create(*device, *vfs, error) ||
+        !fx.resize(sceneWidth, sceneHeight, depthView, motion.view(), hdrView, error)) {
+        return false;
+    }
     if (!taa.create(*device, *vfs, error) || !createTaaTargets(error)) {
         return false;
     }
@@ -2330,6 +2344,7 @@ void Renderer::Impl::destroyPipelines() {
     clusters.destroy();
     particles.destroy();
     fsr.destroy();
+    fx.destroy();
     motion.destroy();
     culling.destroy();
     if (atlasView != VK_NULL_HANDLE) {
@@ -3418,6 +3433,20 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         graph.use(velocityViewPass, velocityRes, RgAccess::StorageWrite);
         graph.use(velocityViewPass, hdrRes, RgAccess::StorageWrite);
     }
+    // Task 13.2b: depth of field, then motion blur, on the scene target before TAA
+    const bool dofRuns = impl_->dofThisFrame;
+    const bool blurRuns = impl_->motionBlurThisFrame && motionRuns;
+    const RgPass dofPass = dofRuns ? graph.addPass("dof", true) : 0;
+    const RgPass blurPass = blurRuns ? graph.addPass("motion_blur", true) : 0;
+    if (dofRuns) {
+        graph.use(dofPass, depthRes, RgAccess::SampledRead);
+        graph.use(dofPass, hdrRes, RgAccess::StorageWrite);
+    }
+    if (blurRuns) {
+        graph.use(blurPass, depthRes, RgAccess::SampledRead);
+        graph.use(blurPass, velocityRes, RgAccess::SampledRead);
+        graph.use(blurPass, hdrRes, RgAccess::StorageWrite);
+    }
     // Task 11.2: TAA writes history[parity] from the scene target and history[1 - parity]; the post
     // chain and the HDR capture read what it wrote
     const bool taaRuns = impl_->taaThisFrame && motionRuns && hasPost;
@@ -4251,6 +4280,46 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
         ++impl_->motionFrames;
     };
 
+    const auto fxPush = [&] {
+        CameraFx::Push push{};
+        const RenderCamera &cam = view.list.camera;
+        push.focusDistance = cam.focusDistance;
+        push.focalLength = cam.focalLength;
+        push.aperture = std::max(cam.aperture, 0.5f);
+        // the sensor height follows from the field of view: h = 2 f tan(fovY / 2)
+        push.sensorHeight = 2.0f * cam.focalLength * std::tan(0.5f * cam.fovY);
+        push.nearPlane = cam.nearPlane;
+        push.farPlane = cam.farPlane;
+        push.maxCoc = std::clamp(view.fx.dofMaxRadius, 1.0f, 32.0f);
+        push.viewModelDepth =
+            impl_->viewModelDraws > 0 ? 1.0f - impl_->viewModelDepthRange : 2.0f;
+        push.shutter = std::clamp(view.fx.shutter, 0.0f, 2.0f);
+        push.maxBlur = std::clamp(view.fx.motionBlurMax, 1.0f, 128.0f);
+        return push;
+    };
+
+    const auto recordDof = [&] {
+        device.beginPass("dof");
+        STOK_PROFILE_ZONE("dof pass");
+        emit();
+        CameraFx::Push push = fxPush();
+        push.samples = std::clamp(view.fx.dofSamples, 8u, 64u);
+        impl_->fx.recordDof(commands, push);
+        device.endPass();
+        ++impl_->dofFrames;
+    };
+
+    const auto recordMotionBlur = [&] {
+        device.beginPass("motion_blur");
+        STOK_PROFILE_ZONE("motion blur pass");
+        emit();
+        CameraFx::Push push = fxPush();
+        push.samples = std::clamp(view.fx.motionBlurSamples, 4u, 64u);
+        impl_->fx.recordMotionBlur(commands, push);
+        device.endPass();
+        ++impl_->motionBlurFrames;
+    };
+
     const auto recordVelocityObjects = [&] {
         device.beginPass("velocity_objects");
         STOK_PROFILE_ZONE("velocity objects pass");
@@ -4556,6 +4625,10 @@ void Renderer::renderFrame(const RenderView &view, bool captureForReadback) {
             recordVelocityObjects();
         } else if (velocityView && id == velocityViewPass) {
             recordVelocityView();
+        } else if (dofRuns && id == dofPass) {
+            recordDof();
+        } else if (blurRuns && id == blurPass) {
+            recordMotionBlur();
         } else if (taaRuns && id == taaPass) {
             recordTaa();
         } else if (taaView && id == taaViewPass) {
@@ -4985,8 +5058,13 @@ void Renderer::Impl::prepareDraws(const RenderView &view) {
     }
     // Task 11.1: lit views write motion vectors when asked (or to show them) and jitter their
     // projection by the Halton(2, 3) sequence
+    const bool fxLit = fx.sized() && !unlitDebugView(view.debugView) &&
+                       view.debugView != DebugView::Velocity;
+    motionBlurThisFrame = fxLit && view.fx.motionBlur && motion.created();
+    dofThisFrame = fxLit && view.fx.dof;
     motionThisFrame = motion.created() && !unlitDebugView(view.debugView) &&
-                      (view.motionVectors || view.debugView == DebugView::Velocity || taaWanted);
+                      (view.motionVectors || view.debugView == DebugView::Velocity || taaWanted ||
+                       motionBlurThisFrame);
     jitterThisFrame = (view.jitter || taaWanted) && !unlitDebugView(view.debugView);
     jitterNdc[0] = jitterNdc[1] = 0.0f;
     if (jitterThisFrame) {
@@ -6839,6 +6917,24 @@ void Renderer::reportStats(FrameStats &stats) const {
         }
         stats.setCounter("render.gtao.us", impl_->gtaoThisFrame ? gtaoUs : 0);
     }
+    // Task 13.2b: depth of field and motion blur (gpu.pass.dof.us, gpu.pass.motion_blur.us)
+    {
+        int64_t dofUs = 0, blurUs = 0;
+        for (const GpuPassTime &pass : impl_->device->passTimes()) {
+            if (std::string_view(pass.name) == "dof") {
+                dofUs = static_cast<int64_t>(pass.lastMs * 1000.0);
+            } else if (std::string_view(pass.name) == "motion_blur") {
+                blurUs = static_cast<int64_t>(pass.lastMs * 1000.0);
+            }
+        }
+        stats.setCounter("render.dof.active", impl_->dofThisFrame ? 1 : 0);
+        stats.setCounter("render.dof.frames", impl_->dofFrames);
+        stats.setCounter("render.dof.us", impl_->dofThisFrame ? dofUs : 0);
+        stats.setCounter("render.motion_blur.active", impl_->motionBlurThisFrame ? 1 : 0);
+        stats.setCounter("render.motion_blur.frames", impl_->motionBlurFrames);
+        stats.setCounter("render.motion_blur.us", impl_->motionBlurThisFrame ? blurUs : 0);
+        stats.setCounter("render.camera_fx.bytes", static_cast<int64_t>(impl_->fx.bytes()));
+    }
     // Task 11.10: volumetric fog (the passes are gpu.pass.fog_scatter.us and
     // gpu.pass.fog_integrate.us; render.fog.us is their sum)
     stats.setCounter("render.fog.active", impl_->fogThisFrame ? 1 : 0);
@@ -7517,6 +7613,35 @@ void registerRenderCVars(CVarRegistry &registry) {
     ranged("render.fog.max_distance", 100.0, 1.0, 500.0,
            "Fog: metres from the camera where the volume ends; the fog keeps its value behind it "
            "(Task 11.10)");
+    // Task 13.2b (decision 129): depth of field and motion blur. Off by default: a look, not a fix
+    registry.add<bool>("render.dof", false,
+                       "Depth of field: blur by the camera's focus distance, focal length and "
+                       "aperture, half-resolution gather before TAA (Task 13.2b, decision 129)");
+    registry.add<int64_t>("render.dof.samples", 16,
+                          "Depth of field: gather taps per half-resolution pixel, 8..64", CVAR_NONE,
+                          [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 8 && v <= 64)
+                                         ? std::string()
+                                         : "must be between 8 and 64, got " + std::to_string(v);
+                          });
+    ranged("render.dof.max_radius", 12.0, 1.0, 32.0,
+           "Depth of field: the largest blur radius in pixels (Task 13.2b)");
+    registry.add<bool>("render.motion_blur", false,
+                       "Motion blur along the motion vectors, tile max velocity; turns the motion "
+                       "vectors on; the view model is excluded (Task 13.2b, decision 129)");
+    registry.add<int64_t>("render.motion_blur.samples", 12,
+                          "Motion blur: taps along the velocity, 4..64", CVAR_NONE,
+                          [](const CVarValue &value) -> std::string {
+                              const int64_t v = std::get<int64_t>(value);
+                              return (v >= 4 && v <= 64)
+                                         ? std::string()
+                                         : "must be between 4 and 64, got " + std::to_string(v);
+                          });
+    ranged("render.motion_blur.shutter", 0.5, 0.0, 2.0,
+           "Motion blur: share of the frame the shutter is open (scales the velocity; Task 13.2b)");
+    ranged("render.motion_blur.max", 32.0, 1.0, 128.0,
+           "Motion blur: the longest blur in pixels (Task 13.2b)");
     ranged("render.gtao.radius", 1.0, 0.05, 5.0,
            "GTAO: how far from a pixel, in metres, occluders count (Task 11.7)");
     ranged("render.gtao.intensity", 2.0, 0.1, 4.0,

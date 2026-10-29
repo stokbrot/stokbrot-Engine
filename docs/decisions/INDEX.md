@@ -132,3 +132,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [126](126-editor-multi-selection.md) | Editor multi-selection, grouped undo, clipboard as prefab JSON | accepted (Task 13.6) |
 | [127](127-localization.md) | Localization: string tables, game.language, {{tr:key}} in RmlUi | accepted (Task 13.8) |
 | [128](128-prefabs.md) | Prefabs in the editor: PrefabInstance, override merge by path | accepted (Task 13.5) |
+| [129](129-camera-effects.md) | Depth of field and motion blur: compute passes before TAA | accepted (Task 13.2b) |

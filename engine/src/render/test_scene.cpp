@@ -187,7 +187,8 @@ const std::vector<std::string> &testSceneNames() {
                                                    "decals",        "many_decals",
                                                    "particles",     "many_particles",
                                                    "gtao",          "probes",
-                                                   "ssr",           "fog"};
+                                                   "ssr",           "fog",
+                                                   "dof",           "motion_blur"};
     return NAMES;
 }
 
@@ -587,6 +588,59 @@ bool buildTestScene(Renderer &renderer, const std::string &name, TestScene *out,
         Camera previous = scene.camera;
         previous.target = {0.04f, 0.5f, 0.0f}; // it looked a little further right a frame ago
         scene.previousCamera = previous;
+    } else if (name == "dof" || name == "motion_blur") {
+        // Task 13.2b (decision 129): a ground and a row of boxes going away from the camera. `dof`
+        // is a wide-open 85 mm lens focused on the third box; `motion_blur` has the camera moved
+        // 0.3 m to the right since the last frame and the second box moved 0.6 m on its own
+        const bool blur = name == "motion_blur";
+        const MeshHandle box = renderer.createMesh(makeColorCube(), "fx_box", error);
+        if (box.isNull()) {
+            return false;
+        }
+        MaterialDesc groundDesc;
+        groundDesc.baseColor[0] = groundDesc.baseColor[1] = groundDesc.baseColor[2] = 0.5f;
+        const MaterialHandle ground = renderer.createMaterial(groundDesc, "fx_ground", error);
+        if (ground.isNull()) {
+            return false;
+        }
+        auto add = [&](const glm::vec3 &position, const glm::vec3 &size,
+                       const glm::vec3 &previousPosition, MaterialHandle material) {
+            MeshDraw draw;
+            draw.mesh = box;
+            draw.material = material;
+            const glm::mat4 model = glm::scale(glm::translate(glm::mat4(1.0f), position), size);
+            const glm::mat4 previous =
+                glm::scale(glm::translate(glm::mat4(1.0f), previousPosition), size);
+            std::memcpy(draw.model, &model[0][0], sizeof(draw.model));
+            std::memcpy(draw.previousModel, &previous[0][0], sizeof(draw.previousModel));
+            draw.flags |= DRAW_CASTS_SHADOW;
+            scene.draws.push_back(draw);
+        };
+        add({0.0f, -0.1f, 0.0f}, {80.0f, 0.2f, 80.0f}, {0.0f, -0.1f, 0.0f}, ground);
+        const float zs[] = {3.0f, 0.0f, -3.0f, -8.0f, -14.0f, -22.0f, -30.0f};
+        for (int i = 0; i < 7; ++i) {
+            const float x = (i % 2 == 0) ? -0.9f : 0.9f;
+            const glm::vec3 position(x, 0.5f, zs[i]);
+            glm::vec3 previous = position;
+            if (blur && i == 1) {
+                previous.x -= 0.6f;
+            }
+            add(position, {1.0f, 1.0f, 1.0f}, previous, {});
+            scene.draws.back().axisColors = true;
+        }
+        scene.camera.fovY = glm::radians(40.0f);
+        scene.camera.position = {0.0f, 1.6f, 5.0f};
+        scene.camera.target = {0.0f, 0.6f, -10.0f};
+        scene.camera.farPlane = 100.0f;
+        scene.focusDistance = 13.0f; // the box at z = -8
+        scene.focalLength = 0.085f;
+        scene.aperture = 1.0f;
+        if (blur) {
+            Camera previous = scene.camera;
+            previous.position.x -= 0.3f;
+            previous.target.x -= 0.3f;
+            scene.previousCamera = previous;
+        }
     } else if (name == "taa") {
         // Task 11.2: what aliases: thin poles leaning at different angles, a fence of thin slats
         // and fine stripes on a wall, under the sun

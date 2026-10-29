@@ -154,6 +154,12 @@ void SceneRuntime::buildRenderList(double alpha) {
             view;
         copyMatrix(viewProjection, camera.viewProjection);
         std::memcpy(camera.position, &rigid.position[0], sizeof(camera.position));
+        camera.nearPlane = component.nearPlane; // Task 13.2b: the lens
+        camera.farPlane = component.farPlane;
+        camera.fovY = component.fovY;
+        camera.focusDistance = component.focusDistance;
+        camera.focalLength = component.focalLength;
+        camera.aperture = component.aperture;
         // Task 5.9: the view-model pass sees the same view through its own field of view
         const float viewModelFov =
             component.viewModelFovY > 0.0f ? component.viewModelFovY : component.fovY;

@@ -84,6 +84,10 @@ struct CameraComponent {
     int owner = 0; // Task 5.9: the owner of this view (see MeshRenderer::owner); 0 = none
     float viewModelFovY = 0.0f; // Task 5.9: field of view of the view-model pass (first-person
                                 // arms), radians; 0 = fovY
+    // Task 13.2b (decision 129): the lens for render.dof, metres and an f-number
+    float focusDistance = 10.0f;
+    float focalLength = 0.05f;
+    float aperture = 2.8f;
 };
 
 enum class LightKind : uint8_t { Directional, Point, Spot };

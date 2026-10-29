@@ -1,0 +1,5 @@
+# 129 - Depth of field and motion blur
+
+Decision: both run as compute passes on the HDR scene target between the velocity passes and TAA (`engine/src/render/camera_fx.cpp`, `shaders/camera_fx.slang`). DoF is a thin-lens circle of confusion (metres, via the sensor height 2*f*tan(fovY/2)) with a half-resolution far/near gather; motion blur is a tile-max-gated gather along the velocity image scaled by `render.motion_blur.shutter`. The view-model depth range is never blurred and never blurs.
+Why: the inputs (depth, RG16F velocity) already exist; running before TAA lets TAA resolve the noise-free gather without ghosting, and one private image set serves both effects.
+Consequence: the lens lives on `CameraComponent` (focusDistance, focalLength, aperture) and `RenderCamera`; cvars `render.dof(.samples/.max_radius)` and `render.motion_blur(.samples/.shutter/.max)` default off in every quality preset (only the sample counts scale); with both off nothing is recorded and existing goldens are unchanged. 1080p on the RTX 3060 Ti: dof 0.19 ms, motion blur 0.41 ms (benchmarks `dof`, `motion_blur`).

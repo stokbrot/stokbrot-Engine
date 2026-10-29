@@ -89,5 +89,17 @@ with tempfile.TemporaryDirectory() as tmp_name:
                 {"render.width": 320, "render.height": 180, "render.test_scene": "taa", "render.scale": "0.67", "render.debug_view": "render_scale"},
                 lambda c: c.get("render.scale.internalWidth") == 214, "render_scale checker view")
 
+    # Task 13.2b: depth of field (85 mm f/1 focused 13 m away) and motion blur (camera and one box moved since the last frame), and the
+    # same scenes with both effects off, which must not draw any camera-effect pass
+    golden_case(tmp, "dof_320x180", 4,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "dof", "render.dof": "true"},
+                lambda c: c.get("render.dof.active") == 1 and c.get("render.dof.frames") == 4, "depth of field on")
+    golden_case(tmp, "motion_blur_320x180", 4,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "motion_blur", "render.motion_blur": "true"},
+                lambda c: c.get("render.motion_blur.active") == 1 and c.get("render.motion_blur.frames") == 4, "motion blur on")
+    golden_case(tmp, "dof_off_320x180", 4,
+                {"render.width": 320, "render.height": 180, "render.test_scene": "dof"},
+                lambda c: c.get("render.dof.active") == 0 and c.get("render.motion_blur.active") == 0, "both effects off")
+
 print(f"{len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

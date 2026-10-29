@@ -4,7 +4,10 @@
       "components": {
         "Camera": {
           "active": true,
+          "aperture": 2.8,
           "farPlane": 100.0,
+          "focalLength": 0.05,
+          "focusDistance": 10.0,
           "fovY": 1.0471976,
           "nearPlane": 0.1,
           "owner": 0,

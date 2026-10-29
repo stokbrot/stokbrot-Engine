@@ -1,0 +1,12 @@
+{
+  "description": "Test scene dof at 1080p with the effect on (Task 13.2b): the effect's pass must stay at or under 0.6 ms on the RTX 3060 Ti. Needs no project.",
+  "frames": 300,
+  "warmup": 60,
+  "fixed_dt": 0.016666666666666666,
+  "cvars": {
+    "render.width": 1920,
+    "render.height": 1080,
+    "render.test_scene": "dof",
+    "render.dof": true
+  }
+}
