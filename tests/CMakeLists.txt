@@ -54,6 +54,7 @@ add_executable(stok_tests
     anim/root_motion_tests.cpp
     anim/ik_tests.cpp
     audio/audio_mixer_tests.cpp
+    audio/audio_effects_tests.cpp
     nav/nav_crowd_tests.cpp
     nav/nav_mesh_tests.cpp
     core/camera_rig_tests.cpp

@@ -181,3 +181,46 @@ TEST_CASE("decodeOgg: the Kenney land sound decodes to stereo samples and garbag
     CHECK(peak > 0.05f);
     CHECK(peak <= 1.0f);
 }
+
+TEST_CASE("AudioRuntime: a reverb zone around the listener feeds the reverb, the occlusion probe ducks the voice, the cvars apply") {
+    Fixture f;
+    writeText(f.dir.path / "sounds" / "sounds.json", TABLE);
+    REQUIRE(f.audio->loadSounds("project://sounds/sounds.json", &f.error));
+    f.audio->install();
+    const Entity camera = f.world.registry().create();
+    f.world.registry().emplace<Transform>(camera);
+    f.world.registry().emplace<CameraComponent>(camera);
+    const Entity room = f.world.registry().create();
+    f.world.registry().emplace<Transform>(room);
+    f.world.registry().emplace<ReverbZone>(room);
+    const Entity farRoom = f.world.registry().create();
+    f.world.registry().emplace<Transform>(farRoom).position = {500.0f, 0.0f, 0.0f};
+    f.world.registry().emplace<ReverbZone>(farRoom);
+
+    CVarRegistry cvars;
+    registerAudioCVars(cvars);
+    std::string error;
+    CHECK(cvars.setFromString("audio.occlusion.rate", "60", CVarLayer::Runtime, &error));
+    CHECK(cvars.setFromString("audio.doppler.scale", "0", CVarLayer::Runtime, &error));
+    f.audio->setEffects(readAudioEffects(cvars));
+    int probes = 0;
+    f.audio->setOcclusionProbe([&](const glm::vec3 &, const glm::vec3 &) {
+        ++probes;
+        return true;
+    });
+    f.audio->play("beep", {0.0f, 0.0f, -4.0f});
+    for (int i = 0; i < 10; ++i) {
+        f.world.runFrame(1.0 / 60.0, 0.0);
+        f.audio->renderOffline(1.0 / 60.0);
+    }
+    CHECK(f.audio->stats().zonesInside == 1);
+    CHECK(f.audio->mixer().stats().reverbActive == 1);
+    CHECK(probes > 0);
+    CHECK(f.audio->stats().occlusionProbes == probes);
+    CHECK(f.audio->mixer().stats().occludedVoices == 1);
+
+    f.world.registry().get<Transform>(camera).position = {100.0f, 0.0f, 0.0f}; // out of both rooms
+    f.world.runFrame(1.0 / 60.0, 0.0);
+    CHECK(f.audio->stats().zonesInside == 0);
+    CHECK_FALSE(cvars.setFromString("audio.occlusion.gain", "2", CVarLayer::Runtime, &error));
+}

@@ -158,6 +158,19 @@ struct PostVolume {
     float saturation = 1.0f;
 };
 
+// A reverb room (Task 13.9, decision 135): the entity's transform places it; `size` is the full box size in metres, or the sphere's
+// diameter (size.x) with `sphere`. The listener inside sends the sounds to the reverb with `send` (faded in over `blendDistance` from the
+// surface); overlapping zones: the strongest wins.
+struct ReverbZone {
+    glm::vec3 size{8.0f, 4.0f, 8.0f};
+    bool sphere = false;
+    float blendDistance = 1.0f;
+    float roomSize = 0.6f;
+    float damping = 0.5f;
+    float wet = 0.35f;
+    float send = 0.6f;
+};
+
 // A GPU particle emitter (Task 11.6, decision 097): the entity's transform places it, the effect
 // points along local +Z. `effect` is the name of a project://particles/<name>.json; an unknown name
 // emits nothing. The burst of the effect fires when the entity first shows up in a frame.

@@ -9,6 +9,7 @@
 
 #include <glm/glm.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -51,6 +52,19 @@ struct AudioVolumes {
 };
 STOK_API AudioVolumes readAudioVolumes(const CVarRegistry &registry);
 
+// Doppler, occlusion and reverb zones (Task 13.9, decision 135): audio.doppler.enabled / .scale / .max_ratio, audio.occlusion.enabled / .rate (probes
+// per second per runtime, spread over the spatial voices) / .cutoff (Hz) / .gain (0..1 of the level kept when blocked).
+struct AudioEffects {
+    DopplerSettings doppler;
+    OcclusionSettings occlusion;
+    bool occlusionEnabled = true;
+    float occlusionRate = 10.0f;
+};
+STOK_API AudioEffects readAudioEffects(const CVarRegistry &registry);
+
+// True when something solid is between the two points (the player wires this to a physics raycast).
+using OcclusionProbe = std::function<bool(const glm::vec3 &from, const glm::vec3 &to)>;
+
 struct AudioRuntimeStats {
     int64_t soundsLoaded = 0;
     int64_t soundFailures = 0;
@@ -60,6 +74,8 @@ struct AudioRuntimeStats {
     int64_t footsteps = 0;
     int64_t listenerUpdates = 0;
     int64_t offlineFrames = 0;
+    int64_t zonesInside = 0;   // reverb zones with the listener in them (last update)
+    int64_t occlusionProbes = 0;
 };
 
 class STOK_API AudioRuntime {
@@ -78,6 +94,8 @@ class STOK_API AudioRuntime {
     bool hasDevice() const { return output_ != nullptr; }
 
     void setVolumes(const AudioVolumes &volumes);
+    void setEffects(const AudioEffects &effects);
+    void setOcclusionProbe(OcclusionProbe probe) { probe_ = std::move(probe); } // none = nothing is ever occluded
     void play(std::string_view name, const glm::vec3 &position);
     void footstep(std::string_view surface, const glm::vec3 &position);
     float footstepStride(bool running) const { return running ? runStride_ : stride_; }
@@ -94,7 +112,9 @@ class STOK_API AudioRuntime {
 
   private:
     AudioRuntime(World &world, Vfs &vfs);
-    void updateListener();
+    void updateListener(double dt);
+    void updateZones(const glm::vec3 &listener);
+    void probeOcclusion(const glm::vec3 &listener, double dt);
 
     World &world_;
     Vfs &vfs_;
@@ -111,6 +131,12 @@ class STOK_API AudioRuntime {
     bool keepDump_ = false;
     SoundData dump_;
     bool installed_ = false;
+    AudioEffects effects_;
+    OcclusionProbe probe_;
+    glm::vec3 lastListener_{0.0f};
+    bool haveListener_ = false;
+    double probeCarry_ = 0.0;
+    size_t probeCursor_ = 0;
     AudioRuntimeStats stats_;
 };
 

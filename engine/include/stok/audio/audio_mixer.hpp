@@ -27,7 +27,7 @@
 // 3D sounds (PlayParams::spatial): gain by distance to the listener, d <= minDistance: 1, d >= maxDistance: 0, in between
 // (minDistance / d) * (1 - (d - minDistance) / (maxDistance - minDistance)); pan by the sound's offset along the listener's right vector
 // (constant total power: centre = 1 on both ears, hard side = sqrt(2) on one ear). Stereo sources are mixed to mono first. A 2D sound plays
-// at unity on both ears (stereo sources keep their channels). Not done: Doppler, reverb, occlusion, HRTF.
+// at unity on both ears (stereo sources keep their channels). Doppler, reverb and occlusion: decision 135. Not done: HRTF.
 //
 // Voice limits: at most AudioConfig::maxVoices play at once. A new voice that does not fit steals the voice with the lowest priority (then the
 // quietest, then the oldest) unless that one has a higher priority than the new voice, in which case the new voice is refused. A sound event
@@ -67,6 +67,7 @@ struct AudioListener {
     glm::vec3 position{0.0f};
     glm::vec3 forward{0.0f, 0.0f, -1.0f};
     glm::vec3 up{0.0f, 1.0f, 0.0f};
+    glm::vec3 velocity{0.0f}; // metres per second, for Doppler
 };
 
 struct PlayParams {
@@ -76,10 +77,68 @@ struct PlayParams {
     bool loop = false;
     bool spatial = false;
     glm::vec3 position{0.0f};
+    glm::vec3 velocity{0.0f}; // metres per second, for Doppler
     float minDistance = 1.0f;
     float maxDistance = 50.0f;
     int priority = 0; // higher survives voice stealing
 };
+
+// Audio spaces (Task 13.9, decision 135)
+struct DopplerSettings {
+    bool enabled = true;
+    float scale = 1.0f;          // 0 = off, 1 = physical
+    float speedOfSound = 343.0f; // m/s
+    float maxRatio = 2.0f;       // the pitch factor stays within [1 / maxRatio, maxRatio]
+};
+// The pitch factor for a source heard by a listener: (c + listener speed towards the source) / (c + source speed away from the listener)
+STOK_API float dopplerRatio(const glm::vec3 &listenerPosition, const glm::vec3 &listenerVelocity, const glm::vec3 &sourcePosition,
+                            const glm::vec3 &sourceVelocity, const DopplerSettings &settings);
+
+struct OcclusionSettings {
+    float cutoffHz = 700.0f; // low-pass of a fully blocked voice
+    float gain = 0.5f;       // gain of a fully blocked voice
+    float smoothSeconds = 0.08f;
+};
+
+struct ReverbParams {
+    float roomSize = 0.5f; // 0..1, length of the tail
+    float damping = 0.5f;  // 0..1, how fast high frequencies die in the tail
+    float wet = 0.3f;      // 0..1, level of the tail in the output
+};
+
+// Freeverb (8 parallel damped combs, 4 series all-passes per ear), the processing block of the reverb return. Public so it can be tested.
+class STOK_API Reverb {
+  public:
+    explicit Reverb(uint32_t sampleRate);
+    void setParams(const ReverbParams &params);
+    // Mono in, stereo tail out (the wet level is applied by the caller)
+    void process(float in, float &left, float &right);
+    void clear();
+
+  private:
+    struct Comb {
+        std::vector<float> buffer;
+        size_t pos = 0;
+        float store = 0.0f;
+    };
+    struct AllPass {
+        std::vector<float> buffer;
+        size_t pos = 0;
+    };
+    Comb combs_[2][8];
+    AllPass allPasses_[2][4];
+    float feedback_ = 0.84f, damp_ = 0.2f;
+};
+
+// A one-pole low-pass: y += k * (x - y); k = 1 passes everything. Public so it can be tested.
+struct OnePole {
+    float state = 0.0f;
+    float process(float x, float k) {
+        state += k * (x - state);
+        return state;
+    }
+};
+STOK_API float onePoleCoefficient(float cutoffHz, uint32_t sampleRate); // 1 - exp(-2 pi fc / fs)
 
 struct SoundEventDesc {
     std::string name;
@@ -113,6 +172,11 @@ struct AudioStats {
     int64_t framesRendered = 0;
     int64_t clippedSamples = 0;
     int64_t lastRenderMicros = 0;
+    int64_t dopplerVoices = 0;   // voices of the last render whose pitch was shifted by more than 0.1 %
+    int64_t occludedVoices = 0;  // voices of the last render with an occlusion above 0.01
+    int64_t reverbActive = 0;    // 1 when the last render fed the reverb return
+    int64_t reverbSamples = 0;   // frames run through the reverb in total
+    int64_t occlusionUpdates = 0; // setVoiceOcclusion calls
     float lastPeak = 0.0f; // of the last render call, before clamping
 };
 
@@ -135,6 +199,18 @@ class STOK_API AudioMixer {
     float busGain(BusId bus) const; // the product of the volumes up the tree, 0 when muted anywhere; 0 for an unknown bus
 
     void setListener(const AudioListener &listener);
+    // Audio spaces (Task 13.9)
+    void setDoppler(const DopplerSettings &settings);
+    void setOcclusion(const OcclusionSettings &settings);
+    // The reverb return: voices on spatial paths feed it with `send` (0..1, ramped), the tail goes out through `bus` (nullptr bus = master).
+    void setReverb(const ReverbParams &params, float send, BusId bus = MASTER_BUS);
+    bool setVoiceVelocity(VoiceId voice, const glm::vec3 &velocity);
+    bool setVoiceOcclusion(VoiceId voice, float occlusion); // 0 = clear, 1 = blocked; smoothed in render()
+    struct SpatialVoice {
+        VoiceId id;
+        glm::vec3 position{0.0f};
+    };
+    std::vector<SpatialVoice> spatialVoices() const; // the playing 3D voices, for occlusion probes
 
     VoiceId play(SoundId sound, const PlayParams &params);
     bool stop(VoiceId voice);

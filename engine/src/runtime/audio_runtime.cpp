@@ -47,6 +47,25 @@ void registerAudioCVars(CVarRegistry &registry) {
     registry.add<double>("audio.volume.music", 1.0, "Music bus volume, 0..1", CVAR_SAVED, unitRange());
     registry.add<double>("audio.volume.sfx", 1.0, "Sound effects bus volume, 0..1", CVAR_SAVED, unitRange());
     registry.add<double>("audio.volume.ui", 1.0, "Interface sounds bus volume, 0..1", CVAR_SAVED, unitRange());
+    registry.add<bool>("audio.doppler.enabled", true, "Doppler pitch shift of moving 3D sounds (Task 13.9)");
+    registry.add<double>("audio.doppler.scale", 1.0, "Multiplies the velocities used for Doppler (0 = off, 2 = exaggerated)");
+    registry.add<double>("audio.doppler.max_ratio", 2.0, "Largest pitch factor Doppler may apply (and its inverse)");
+    registry.add<bool>("audio.occlusion.enabled", true, "Low-pass and duck 3D sounds with a solid between them and the listener");
+    registry.add<double>("audio.occlusion.rate", 10.0, "Occlusion raycasts per second (spread over the 3D voices)");
+    registry.add<double>("audio.occlusion.cutoff", 700.0, "Low-pass cutoff in Hz of a fully occluded sound");
+    registry.add<double>("audio.occlusion.gain", 0.5, "Level kept by a fully occluded sound, 0..1", CVAR_NONE, unitRange());
+}
+
+AudioEffects readAudioEffects(const CVarRegistry &registry) {
+    AudioEffects e;
+    e.doppler.enabled = std::get<bool>(registry.info("audio.doppler.enabled")->value);
+    e.doppler.scale = cvarFloat(registry, "audio.doppler.scale");
+    e.doppler.maxRatio = cvarFloat(registry, "audio.doppler.max_ratio");
+    e.occlusionEnabled = std::get<bool>(registry.info("audio.occlusion.enabled")->value);
+    e.occlusionRate = cvarFloat(registry, "audio.occlusion.rate");
+    e.occlusion.cutoffHz = cvarFloat(registry, "audio.occlusion.cutoff");
+    e.occlusion.gain = cvarFloat(registry, "audio.occlusion.gain");
+    return e;
 }
 
 AudioVolumes readAudioVolumes(const CVarRegistry &registry) {
@@ -167,10 +186,10 @@ void AudioRuntime::install() {
         return;
     }
     installed_ = true;
-    world_.addSystem(Stage::Presentation, "audio_listener", [this](World &, const StageContext &) { updateListener(); });
+    world_.addSystem(Stage::Presentation, "audio_listener", [this](World &, const StageContext &ctx) { updateListener(ctx.dt); });
 }
 
-void AudioRuntime::updateListener() {
+void AudioRuntime::updateListener(double dt) {
     entt::registry &registry = world_.registry();
     for (auto [entity, camera, transform] : registry.view<CameraComponent, Transform>().each()) {
         if (!camera.active) {
@@ -181,9 +200,65 @@ void AudioRuntime::updateListener() {
         listener.position = transform.position;
         listener.forward = transform.rotation * glm::vec3(0.0f, 0.0f, -1.0f);
         listener.up = transform.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+        if (haveListener_ && dt > 1e-6) { // the velocity for Doppler; a teleport (over 100 m/s) is not a speed
+            const glm::vec3 v = (transform.position - lastListener_) / static_cast<float>(dt);
+            listener.velocity = glm::length(v) < 100.0f ? v : glm::vec3(0.0f);
+        }
+        lastListener_ = transform.position;
+        haveListener_ = true;
         mixer_->setListener(listener);
         ++stats_.listenerUpdates;
+        updateZones(transform.position);
+        probeOcclusion(transform.position, dt);
         return;
+    }
+}
+
+void AudioRuntime::updateZones(const glm::vec3 &listener) {
+    STOK_PROFILE_ZONE("AudioRuntime::updateZones");
+    float best = 0.0f;
+    ReverbZone zone;
+    int64_t inside = 0;
+    for (auto [entity, z, transform] : world_.registry().view<ReverbZone, Transform>().each()) {
+        const glm::vec3 local = glm::inverse(transform.rotation) * (listener - transform.position);
+        const glm::vec3 half = 0.5f * z.size * transform.scale;
+        float depth; // metres inside the surface (negative outside)
+        if (z.sphere) {
+            depth = std::min({half.x, half.y, half.z}) - glm::length(local);
+        } else {
+            depth = std::min({half.x - std::fabs(local.x), half.y - std::fabs(local.y), half.z - std::fabs(local.z)});
+        }
+        if (depth < 0.0f) {
+            continue;
+        }
+        ++inside;
+        const float weight = z.blendDistance > 1e-4f ? std::clamp(depth / z.blendDistance, 0.0f, 1.0f) : 1.0f;
+        const float send = weight * z.send;
+        if (send >= best) {
+            best = send;
+            zone = z;
+        }
+    }
+    stats_.zonesInside = inside;
+    mixer_->setReverb({zone.roomSize, zone.damping, zone.wet}, best);
+}
+
+void AudioRuntime::probeOcclusion(const glm::vec3 &listener, double dt) {
+    if (!probe_ || !effects_.occlusionEnabled || !(effects_.occlusionRate > 0.0f)) {
+        return;
+    }
+    STOK_PROFILE_ZONE("AudioRuntime::probeOcclusion");
+    probeCarry_ = std::min(probeCarry_ + dt * effects_.occlusionRate, 64.0);
+    const auto voices = mixer_->spatialVoices();
+    if (voices.empty()) {
+        return;
+    }
+    while (probeCarry_ >= 1.0) {
+        probeCarry_ -= 1.0;
+        const auto &voice = voices[probeCursor_++ % voices.size()];
+        const bool blocked = probe_(listener, voice.position);
+        mixer_->setVoiceOcclusion(voice.id, blocked ? 1.0f : 0.0f);
+        ++stats_.occlusionProbes;
     }
 }
 
@@ -205,6 +280,12 @@ void AudioRuntime::setVolumes(const AudioVolumes &volumes) {
     mixer_->setBusVolume(music_, volumes.music);
     mixer_->setBusVolume(sfx_, volumes.sfx);
     mixer_->setBusVolume(ui_, volumes.ui);
+}
+
+void AudioRuntime::setEffects(const AudioEffects &effects) {
+    effects_ = effects;
+    mixer_->setDoppler(effects.doppler);
+    mixer_->setOcclusion(effects.occlusion);
 }
 
 void AudioRuntime::play(std::string_view name, const glm::vec3 &position) {
@@ -279,6 +360,8 @@ void AudioRuntime::publishStats(FrameStats &out) const {
     out.setCounter("audio.runtime.footsteps", stats_.footsteps);
     out.setCounter("audio.runtime.listenerUpdates", stats_.listenerUpdates);
     out.setCounter("audio.runtime.offlineFrames", stats_.offlineFrames);
+    out.setCounter("audio.effects.zones_inside", stats_.zonesInside);
+    out.setCounter("audio.effects.occlusion_probes", stats_.occlusionProbes);
 }
 
 } // namespace stok

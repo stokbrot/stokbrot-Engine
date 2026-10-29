@@ -339,7 +339,7 @@ Acceptance:
   2. headless player run with --set game.language=de: the menu text is German (run value), loc.missing == 0.
 Human check: yes (switch the language in a menu).
 
-TASK 13.9: Audio spaces
+TASK 13.9: Audio spaces - DONE 2026-10-30 (decision 135; ctest -R Audio 13/13 incl. reverb decay, Doppler 1/0.9, occluded voice half as loud, no-click step limit; fast 927/927; listening check open)
 Read first: engine/include/stok/audio/audio_mixer.hpp (the "Not done" line), engine/src/audio/audio_mixer.cpp, decision 056,
   runtime/audio_runtime.cpp.
 Goal: rooms, distance and walls sound right.

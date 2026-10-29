@@ -866,6 +866,12 @@ int main(int argc, char **argv) {
             return finish(EXIT_INPUT_FILE);
         }
         audio->install();
+        // Task 13.9: a 3D sound is occluded when the physics world has a solid between it and the listener (the last 0.3 m belong to the source's own surface)
+        audio->setOcclusionProbe([&](const glm::vec3 &from, const glm::vec3 &to) {
+            const glm::vec3 d = to - from;
+            const float len = glm::length(d);
+            return physics && len > 0.5f && physics->raycast(from, d / len, len - 0.3f).has_value();
+        });
         audio->keepDump(options.audioDump.has_value());
         if (!options.headless && !options.audioDump && !audio->openDevice(&audioError)) {
             STOK_LOG_WARN(Player, "no audio device, the run is silent: {}", audioError);
@@ -1772,6 +1778,7 @@ int main(int argc, char **argv) {
             player->setSettings(stok::readPlayerSettings(cvars));
         }
         audio->setVolumes(stok::readAudioVolumes(cvars));
+        audio->setEffects(stok::readAudioEffects(cvars));
         if (renderSettingsDirty) { // Task 11.11: the graphics settings that need no new GPU objects
                                    // apply at once
             renderSettingsDirty = false;

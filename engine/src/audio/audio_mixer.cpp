@@ -21,6 +21,7 @@ constexpr float SQRT2 = 1.41421356237f;
 constexpr float QUARTER_PI = 0.78539816339f;
 constexpr float MIN_PITCH = 0.01f;
 constexpr float MAX_PITCH = 16.0f;
+constexpr float TWO_PI = 6.28318530718f;
 
 bool fail(std::string *error, const std::string &message) {
     if (error != nullptr) {
@@ -30,6 +31,92 @@ bool fail(std::string *error, const std::string &message) {
 }
 
 } // namespace
+
+float onePoleCoefficient(float cutoffHz, uint32_t sampleRate) {
+    return 1.0f - std::exp(-TWO_PI * std::max(1.0f, cutoffHz) / static_cast<float>(sampleRate));
+}
+
+float dopplerRatio(const glm::vec3 &listenerPosition, const glm::vec3 &listenerVelocity, const glm::vec3 &sourcePosition,
+                   const glm::vec3 &sourceVelocity, const DopplerSettings &settings) {
+    if (!settings.enabled || !(settings.scale > 0.0f) || !(settings.speedOfSound > 1.0f)) {
+        return 1.0f;
+    }
+    const glm::vec3 offset = sourcePosition - listenerPosition;
+    const float d = glm::length(offset);
+    if (d < 1e-4f) {
+        return 1.0f;
+    }
+    const glm::vec3 dir = offset / d;
+    const float c = settings.speedOfSound;
+    const float limit = 0.9f * c;
+    const float towards = std::clamp(glm::dot(listenerVelocity, dir) * settings.scale, -limit, limit); // the listener moves towards the source
+    const float away = std::clamp(glm::dot(sourceVelocity, dir) * settings.scale, -limit, limit);       // the source moves away from the listener
+    const float maxRatio = std::max(1.0f, settings.maxRatio);
+    return std::clamp((c + towards) / (c + away), 1.0f / maxRatio, maxRatio);
+}
+
+namespace {
+constexpr size_t COMB_TUNING[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617};
+constexpr size_t ALLPASS_TUNING[4] = {556, 441, 341, 225};
+constexpr size_t STEREO_SPREAD = 23;
+} // namespace
+
+Reverb::Reverb(uint32_t sampleRate) {
+    const double scale = static_cast<double>(sampleRate) / 44100.0;
+    for (size_t ear = 0; ear < 2; ++ear) {
+        for (size_t i = 0; i < 8; ++i) {
+            combs_[ear][i].buffer.assign(std::max<size_t>(1, static_cast<size_t>(static_cast<double>(COMB_TUNING[i] + ear * STEREO_SPREAD) * scale)), 0.0f);
+        }
+        for (size_t i = 0; i < 4; ++i) {
+            allPasses_[ear][i].buffer.assign(std::max<size_t>(1, static_cast<size_t>(static_cast<double>(ALLPASS_TUNING[i] + ear * STEREO_SPREAD) * scale)), 0.0f);
+        }
+    }
+    setParams({});
+}
+
+void Reverb::setParams(const ReverbParams &params) {
+    feedback_ = std::clamp(params.roomSize, 0.0f, 1.0f) * 0.28f + 0.7f;
+    damp_ = std::clamp(params.damping, 0.0f, 1.0f) * 0.4f;
+}
+
+void Reverb::clear() {
+    for (auto &ear : combs_) {
+        for (Comb &c : ear) {
+            std::fill(c.buffer.begin(), c.buffer.end(), 0.0f);
+            c.store = 0.0f;
+        }
+    }
+    for (auto &ear : allPasses_) {
+        for (AllPass &a : ear) {
+            std::fill(a.buffer.begin(), a.buffer.end(), 0.0f);
+        }
+    }
+}
+
+void Reverb::process(float in, float &left, float &right) {
+    const float input = in * 0.015f;
+    float out[2];
+    for (size_t ear = 0; ear < 2; ++ear) {
+        float sum = 0.0f;
+        for (Comb &c : combs_[ear]) {
+            const float y = c.buffer[c.pos];
+            c.store = y * (1.0f - damp_) + c.store * damp_;
+            c.buffer[c.pos] = input + c.store * feedback_;
+            c.pos = c.pos + 1 == c.buffer.size() ? 0 : c.pos + 1;
+            sum += y;
+        }
+        for (AllPass &a : allPasses_[ear]) {
+            const float buffered = a.buffer[a.pos];
+            const float y = -sum + buffered;
+            a.buffer[a.pos] = sum + buffered * 0.5f;
+            a.pos = a.pos + 1 == a.buffer.size() ? 0 : a.pos + 1;
+            sum = y;
+        }
+        out[ear] = sum * 3.0f;
+    }
+    left = out[0];
+    right = out[1];
+}
 
 struct AudioMixer::Impl {
     struct Bus {
@@ -59,6 +146,9 @@ struct AudioMixer::Impl {
         float lastLeft = 0.0f, lastRight = 0.0f;
         bool ramped = false;
         float audibility = 1.0f;
+        float occTarget = 0.0f, occ = 0.0f; // occlusion asked for / in effect
+        float dopplerLast = 1.0f;
+        OnePole lowPass[2];
     };
 
     mutable std::mutex mutex;
@@ -74,6 +164,14 @@ struct AudioMixer::Impl {
     uint64_t nextOrder = 1;
     uint64_t rng = 1;
     AudioStats stats;
+    DopplerSettings doppler;
+    OcclusionSettings occlusion;
+    std::unique_ptr<Reverb> reverb;
+    ReverbParams reverbParams;
+    float reverbSend = 0.0f, reverbSendLast = 0.0f, reverbWetLast = 0.3f;
+    float reverbTail = 0.0f; // peak of the tail in the last block
+    uint32_t reverbBus = 0;
+    std::vector<float> reverbIn;
 
     uint32_t nextU32() { // xorshift64*
         rng ^= rng >> 12;
@@ -173,6 +271,9 @@ struct AudioMixer::Impl {
         slot->order = nextOrder++;
         slot->event = event;
         slot->ramped = false;
+        slot->occTarget = slot->occ = 0.0f;
+        slot->dopplerLast = 1.0f;
+        slot->lowPass[0] = slot->lowPass[1] = OnePole{};
         float l = 0.0f, r = 0.0f;
         voiceGains(*slot, l, r);
         slot->audibility = std::max(l, r);
@@ -212,6 +313,7 @@ std::unique_ptr<AudioMixer> AudioMixer::create(const AudioConfig &config, std::s
     Impl &impl = *mixer->impl_;
     impl.config = config;
     impl.voices.resize(config.maxVoices);
+    impl.reverb = std::make_unique<Reverb>(config.sampleRate);
     impl.rng = config.seed == 0 ? 0x9E3779B97F4A7C15ULL : config.seed * 0x9E3779B97F4A7C15ULL;
     impl.buses.push_back({"master", 0, 1.0f, false});
     impl.busByName["master"] = 1;
@@ -300,6 +402,62 @@ void AudioMixer::setListener(const AudioListener &listener) {
     impl_->listener = listener;
     const glm::vec3 right = glm::cross(listener.forward, listener.up);
     impl_->listenerRight = glm::dot(right, right) > 1e-12f ? glm::normalize(right) : glm::vec3(1.0f, 0.0f, 0.0f);
+}
+
+void AudioMixer::setDoppler(const DopplerSettings &settings) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->doppler = settings;
+}
+
+void AudioMixer::setOcclusion(const OcclusionSettings &settings) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->occlusion.cutoffHz = std::clamp(settings.cutoffHz, 20.0f, 20000.0f);
+    impl_->occlusion.gain = std::clamp(settings.gain, 0.0f, 1.0f);
+    impl_->occlusion.smoothSeconds = std::max(0.001f, settings.smoothSeconds);
+}
+
+void AudioMixer::setReverb(const ReverbParams &params, float send, BusId bus) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->reverbParams = {std::clamp(params.roomSize, 0.0f, 1.0f), std::clamp(params.damping, 0.0f, 1.0f), std::clamp(params.wet, 0.0f, 1.0f)};
+    impl_->reverb->setParams(impl_->reverbParams);
+    impl_->reverbSend = std::isfinite(send) ? std::clamp(send, 0.0f, 1.0f) : 0.0f;
+    impl_->reverbBus = bus.valid() && bus.value <= impl_->buses.size() ? bus.value : 0;
+}
+
+bool AudioMixer::setVoiceVelocity(VoiceId voice, const glm::vec3 &velocity) {
+    std::lock_guard lock(impl_->mutex);
+    Impl::Voice *v = impl_->find(voice);
+    if (v == nullptr) {
+        return false;
+    }
+    v->params.velocity = velocity;
+    return true;
+}
+
+bool AudioMixer::setVoiceOcclusion(VoiceId voice, float occlusion) {
+    std::lock_guard lock(impl_->mutex);
+    Impl::Voice *v = impl_->find(voice);
+    if (v == nullptr || !std::isfinite(occlusion)) {
+        return false;
+    }
+    v->occTarget = std::clamp(occlusion, 0.0f, 1.0f);
+    if (!v->ramped) {
+        v->occ = v->occTarget; // a voice that has not sounded yet starts in the right state
+    }
+    ++impl_->stats.occlusionUpdates;
+    return true;
+}
+
+std::vector<AudioMixer::SpatialVoice> AudioMixer::spatialVoices() const {
+    std::lock_guard lock(impl_->mutex);
+    std::vector<SpatialVoice> out;
+    for (size_t i = 0; i < impl_->voices.size(); ++i) {
+        const Impl::Voice &v = impl_->voices[i];
+        if (v.active && v.params.spatial) {
+            out.push_back({{static_cast<uint32_t>(i), v.generation}, v.params.position});
+        }
+    }
+    return out;
 }
 
 VoiceId AudioMixer::play(SoundId sound, const PlayParams &params) {
@@ -432,6 +590,13 @@ void AudioMixer::render(std::span<float> stereo) {
     std::fill(stereo.begin(), stereo.end(), 0.0f);
     const size_t frames = stereo.size() / 2;
     const double outputRate = impl.config.sampleRate;
+    const bool feedReverb = impl.reverbSend > 0.0f || impl.reverbSendLast > 0.0f || impl.reverbTail > 1e-6f;
+    if (feedReverb) {
+        impl.reverbIn.assign(frames, 0.0f);
+    }
+    const float occAlpha = 1.0f - std::exp(-static_cast<float>(static_cast<double>(frames) / outputRate) / impl.occlusion.smoothSeconds);
+    const float occK = onePoleCoefficient(impl.occlusion.cutoffHz, impl.config.sampleRate);
+    int64_t dopplerVoices = 0, occludedVoices = 0;
     for (Impl::Voice &voice : impl.voices) {
         if (!voice.active) {
             continue;
@@ -443,13 +608,29 @@ void AudioMixer::render(std::span<float> stereo) {
             voice.lastRight = targetR;
             voice.ramped = true;
         }
-        voice.audibility = std::max(targetL, targetR);
         const SoundData &sound = *voice.sound;
         const uint64_t length = sound.frames();
-        const double step = static_cast<double>(sound.sampleRate) / outputRate * voice.params.pitch;
+        const double baseStep = static_cast<double>(sound.sampleRate) / outputRate * voice.params.pitch;
+        const bool spatial = voice.params.spatial;
+        float dopplerTarget = 1.0f;
+        const float occFrom = voice.occ;
+        float occTo = voice.occ;
+        if (spatial) {
+            dopplerTarget = dopplerRatio(impl.listener.position, impl.listener.velocity, voice.params.position, voice.params.velocity, impl.doppler);
+            if (voice.position == 0.0) {
+                voice.dopplerLast = dopplerTarget; // no glide at the start of a sound
+            }
+            occTo = voice.occ + (voice.occTarget - voice.occ) * occAlpha;
+            if (std::fabs(dopplerTarget - 1.0f) > 0.001f) {
+                ++dopplerVoices;
+            }
+            if (occTo > 0.01f || voice.occTarget > 0.01f) {
+                ++occludedVoices;
+            }
+        }
+        voice.audibility = std::max(targetL, targetR) * (1.0f - occTo * (1.0f - impl.occlusion.gain));
         const bool silent = targetL == 0.0f && targetR == 0.0f && voice.lastLeft == 0.0f && voice.lastRight == 0.0f;
         const bool stereoSource = sound.channels == 2;
-        const bool spatial = voice.params.spatial;
         const auto fetch = [&](uint64_t frame, uint64_t channel) -> float {
             return frame >= length ? 0.0f : sound.samples[frame * sound.channels + (stereoSource ? channel : 0)];
         };
@@ -476,11 +657,27 @@ void AudioMixer::render(std::span<float> stereo) {
                     a = b = 0.5f * (a + b);
                 }
                 const float t = static_cast<float>(i + 1) / static_cast<float>(frames);
-                stereo[i * 2] += a * (voice.lastLeft + (targetL - voice.lastLeft) * t);
-                stereo[i * 2 + 1] += b * (voice.lastRight + (targetR - voice.lastRight) * t);
+                float occGain = 1.0f;
+                if (spatial) { // occlusion: a one-pole low-pass and a gain, both ramped across the block
+                    const float o = occFrom + (occTo - occFrom) * t;
+                    const float k = 1.0f - o * (1.0f - occK);
+                    a = voice.lowPass[0].process(a, k);
+                    b = voice.lowPass[1].process(b, k);
+                    occGain = 1.0f - o * (1.0f - impl.occlusion.gain);
+                }
+                const float outL = a * occGain * (voice.lastLeft + (targetL - voice.lastLeft) * t);
+                const float outR = b * occGain * (voice.lastRight + (targetR - voice.lastRight) * t);
+                stereo[i * 2] += outL;
+                stereo[i * 2 + 1] += outR;
+                if (feedReverb && spatial) {
+                    impl.reverbIn[i] += 0.5f * (outL + outR);
+                }
             }
-            voice.position += step;
+            const float ratio = voice.dopplerLast + (dopplerTarget - voice.dopplerLast) * (static_cast<float>(i + 1) / static_cast<float>(frames));
+            voice.position += baseStep * static_cast<double>(ratio);
         }
+        voice.dopplerLast = dopplerTarget;
+        voice.occ = occTo;
         voice.lastLeft = targetL;
         voice.lastRight = targetR;
         if (!ended && !voice.params.loop && voice.position >= static_cast<double>(length)) {
@@ -490,6 +687,27 @@ void AudioMixer::render(std::span<float> stereo) {
             impl.endVoice(voice);
         }
     }
+    const float wetTo = impl.reverbParams.wet * impl.busGain(impl.reverbBus != 0 ? impl.reverbBus : 1);
+    if (feedReverb) { // the reverb return: the send and the wet level ramp across the block
+        float tail = 0.0f;
+        for (size_t i = 0; i < frames; ++i) {
+            const float t = static_cast<float>(i + 1) / static_cast<float>(frames);
+            const float send = impl.reverbSendLast + (impl.reverbSend - impl.reverbSendLast) * t;
+            const float wet = impl.reverbWetLast + (wetTo - impl.reverbWetLast) * t;
+            float l = 0.0f, r = 0.0f;
+            impl.reverb->process(impl.reverbIn[i] * send, l, r);
+            stereo[i * 2] += l * wet;
+            stereo[i * 2 + 1] += r * wet;
+            tail = std::max(tail, std::max(std::fabs(l), std::fabs(r)));
+        }
+        impl.reverbTail = tail;
+        impl.stats.reverbSamples += static_cast<int64_t>(frames);
+    }
+    impl.reverbWetLast = wetTo;
+    impl.reverbSendLast = impl.reverbSend;
+    impl.stats.reverbActive = feedReverb ? 1 : 0;
+    impl.stats.dopplerVoices = dopplerVoices;
+    impl.stats.occludedVoices = occludedVoices;
     float peak = 0.0f;
     for (size_t i = 0; i < frames * 2; ++i) {
         const float a = std::fabs(stereo[i]);
@@ -527,6 +745,11 @@ void AudioMixer::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("audio.clippedSamples", s.clippedSamples);
     frameStats.setCounter("audio.renderMicros", s.lastRenderMicros);
     frameStats.setCounter("audio.peakPermille", static_cast<int64_t>(s.lastPeak * 1000.0f));
+    frameStats.setCounter("audio.effects.doppler_voices", s.dopplerVoices);
+    frameStats.setCounter("audio.effects.occluded_voices", s.occludedVoices);
+    frameStats.setCounter("audio.effects.reverb_active", s.reverbActive);
+    frameStats.setCounter("audio.effects.reverb_frames", s.reverbSamples);
+    frameStats.setCounter("audio.effects.occlusion_updates", s.occlusionUpdates);
 }
 
 } // namespace stok
