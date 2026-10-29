@@ -336,6 +336,14 @@ STOK_API bool teleport(World &world, EntityId entity, const glm::vec3 &position)
 STOK_API glm::vec3 rootMotionDelta(World &world, EntityId entity);
 STOK_API float rootMotionYaw(World &world, EntityId entity); // radians turned about +Y in that update
 STOK_API bool setVelocity(World &world, EntityId entity, const glm::vec3 &velocity);
+// Task 13.4 (decision 133): ragdoll of a skinned entity (its Animator). ragdoll() starts at the next animation update: capsule bodies built from
+// the skeleton fall from the current pose, `impulse` (N*s) is spread over them. Disable the entity's own character body yourself (a dead enemy
+// should not keep colliding as a capsule). endRagdoll() blends back to the animation and removes the bodies. `drive` 0..1 pulls the joints
+// towards the animated pose (0 = limp). `config` names project://ragdoll/<config>.ragdoll (per-joint limits and radii; empty = automatic).
+STOK_API void ragdoll(World &world, EntityId entity, const glm::vec3 &impulse = glm::vec3(0.0f), std::string_view config = {});
+STOK_API void endRagdoll(World &world, EntityId entity);
+STOK_API void setRagdollDrive(World &world, EntityId entity, float drive);
+STOK_API bool isRagdoll(World &world, EntityId entity); // its bodies exist (or a start is pending)
 STOK_API std::optional<glm::vec3> velocity(World &world, EntityId entity);
 STOK_API bool addImpulse(World &world, EntityId entity, const glm::vec3 &impulse); // N*s, dynamic RigidBody
 STOK_API bool addForce(World &world, EntityId entity, const glm::vec3 &force);     // N for the next step

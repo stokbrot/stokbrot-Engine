@@ -278,7 +278,7 @@ Acceptance:
   2. golden test scene `foot_ik` (a character on a slope) matches.
 Human check: yes (feet on stairs).
 
-TASK 13.4: Ragdolls
+TASK 13.4: Ragdolls - DONE 2026-10-29 (decision 133; doctest Ragdoll:, ragdoll_scenario instead of an enemy_scenario edit: needs --headless-vulkan; human check open)
 Read first: physics_world.hpp/.cpp, the installed Jolt headers Jolt/Physics/Ragdoll/Ragdoll.h and
   Jolt/Physics/Constraints/SwingTwistConstraint.h (rule 7), skeleton.hpp, animation_runtime.cpp.
 Goal: any skinned character can fall as a ragdoll and blend back.

@@ -188,6 +188,38 @@ struct PhysicsContactEvent {
     glm::vec3 normal{0.0f};
 };
 
+// ---- ragdolls (Task 13.4, decision 133)
+// A ragdoll is a tree of capsule bodies joined by swing-twist constraints. The caller lists the bodies parents first (parent < own index,
+// exactly one root with parent -1); every position and rotation is in world space at creation (the pose the ragdoll starts in). A capsule's
+// local Y runs along its bone. The constraint of a non-root body sits at `joint`, its twist axis is the body's Y axis.
+struct PhysicsRagdollId {
+    uint32_t value = 0xFFFFFFFFu;
+    bool valid() const { return value != 0xFFFFFFFFu; }
+    friend bool operator==(PhysicsRagdollId a, PhysicsRagdollId b) { return a.value == b.value; }
+};
+
+struct PhysicsRagdollBody {
+    int32_t parent = -1;
+    glm::vec3 position{0.0f}; // capsule centre
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    float radius = 0.05f;
+    float halfHeight = 0.1f; // of the straight part
+    float mass = 0.0f;       // kg; 0 = from the volume at 1000 kg/m^3
+    glm::vec3 joint{0.0f};   // world position of the joint to the parent
+    float swingDegrees = 45.0f;     // half cone angle, 0..180
+    float twistMinDegrees = -30.0f; // -180..max
+    float twistMaxDegrees = 30.0f;  // min..180
+};
+
+struct PhysicsRagdollDesc {
+    std::vector<PhysicsRagdollBody> bodies;
+    std::string layer; // empty = "dynamic"
+    uint64_t userData = 0;
+    float friction = 0.6f;
+    float jointFriction = 0.5f; // N m of resistance in every joint
+    float driveTorque = 120.0f; // N m a joint motor may apply at driveRagdoll strength 1
+};
+
 struct PhysicsStats {
     int64_t bodies = 0;        // alive now
     int64_t activeBodies = 0;  // awake now
@@ -202,6 +234,9 @@ struct PhysicsStats {
     int64_t lastStepEvents = 0;
     int64_t characters = 0;       // alive now
     int64_t characterUpdates = 0; // updateCharacter calls that ran
+    int64_t ragdolls = 0;         // alive now
+    int64_t ragdollBodies = 0;    // their bodies
+    int64_t ragdollsCreated = 0;
     double lastStepMs = 0.0;
     double totalStepMs = 0.0;
 };
@@ -258,6 +293,20 @@ class STOK_API PhysicsWorld {
     PhysicsBodyId characterBody(PhysicsCharacterId id) const; // invalid for a stale id
     bool teleportCharacter(PhysicsCharacterId id, const glm::vec3 &feetPosition); // also stops it
 
+    // ---- ragdolls
+    // Invalid id and a message for an empty or malformed desc (bad parent order, non-finite numbers, limits out of range, unknown or static layer).
+    // The ragdoll starts awake and limp. Its bodies are ordinary dynamic bodies for queries and contact events but are owned by the ragdoll
+    // (destroyBody refuses them; destroyRagdoll removes them).
+    PhysicsRagdollId createRagdoll(const PhysicsRagdollDesc &desc, std::string *error = nullptr);
+    bool destroyRagdoll(PhysicsRagdollId id);
+    bool ragdollAlive(PhysicsRagdollId id) const;
+    std::vector<PhysicsBodyId> ragdollBodies(PhysicsRagdollId id) const; // in desc order; empty for a stale id
+    bool addRagdollImpulse(PhysicsRagdollId id, const glm::vec3 &impulse); // N*s spread over all bodies
+    bool setRagdollVelocity(PhysicsRagdollId id, const glm::vec3 &velocity);
+    // Powers the joints towards `targetRotations` (one world rotation per body, the pose each capsule should have). strength 0..1 scales the
+    // motor torque; 0 switches the motors off (limp). A size mismatch or a stale id returns false.
+    bool driveRagdoll(PhysicsRagdollId id, float strength, std::span<const glm::quat> targetRotations);
+
     // ---- contact events
     // Begin / End events of the last step(), sorted by (a, b). A body destroyed while touching reports its End in the next step.
     std::span<const PhysicsContactEvent> contactEvents() const;
@@ -296,7 +345,7 @@ class STOK_API PhysicsWorld {
     // ---- observability
     PhysicsStats stats() const;
     // Sets physics.bodies, physics.activeBodies, physics.steps, physics.bodiesCreated, physics.bodiesDestroyed, physics.updateErrors,
-    // physics.queries, physics.queryHits, physics.contactBegins, physics.contactEnds, physics.contactEvents, physics.touchingPairs, physics.characters, physics.characterUpdates,
+    // physics.queries, physics.queryHits, physics.contactBegins, physics.contactEnds, physics.contactEvents, physics.touchingPairs, physics.characters, physics.characterUpdates, physics.ragdolls, physics.ragdoll_bodies,
     // physics.stepMicros (last), physics.totalStepMillis.
     void reportStats(FrameStats &stats) const;
     // Outlines of every body: static grey, awake dynamic green, sleeping dynamic blue, kinematic yellow.

@@ -474,6 +474,34 @@ bool moveCharacter(World &world, EntityId entity, const glm::vec3 &velocity) {
     const auto *fn = physicsFn(world, &PhysicsBackend::moveCharacter);
     return fn && (*fn)(entity, velocity);
 }
+void ragdoll(World &world, EntityId entity, const glm::vec3 &impulse, std::string_view config) {
+    if (!isAlive(world, entity)) {
+        return;
+    }
+    Ragdoll &component = world.registry().get_or_emplace<Ragdoll>(toEntity(entity));
+    component.requested = true;
+    component.endRequested = false;
+    component.impulse += impulse;
+    if (!config.empty()) {
+        component.config = std::string(config);
+    }
+}
+void endRagdoll(World &world, EntityId entity) {
+    Ragdoll *component = isAlive(world, entity) ? world.registry().try_get<Ragdoll>(toEntity(entity)) : nullptr;
+    if (component != nullptr) {
+        component->requested = false;
+        component->endRequested = component->active;
+    }
+}
+void setRagdollDrive(World &world, EntityId entity, float drive) {
+    if (isAlive(world, entity)) {
+        world.registry().get_or_emplace<Ragdoll>(toEntity(entity)).drive = std::clamp(drive, 0.0f, 1.0f);
+    }
+}
+bool isRagdoll(World &world, EntityId entity) {
+    const Ragdoll *component = isAlive(world, entity) ? world.registry().try_get<Ragdoll>(toEntity(entity)) : nullptr;
+    return component != nullptr && (component->active || component->requested);
+}
 glm::vec3 rootMotionDelta(World &world, EntityId entity) {
     const RootMotion *root = isAlive(world, entity) ? world.registry().try_get<RootMotion>(toEntity(entity)) : nullptr;
     return root ? root->delta : glm::vec3(0.0f);

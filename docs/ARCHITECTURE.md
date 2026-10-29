@@ -797,6 +797,13 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - FootIK needs `AnimationRuntime::setGroundProbe` (the player wires it to `PhysicsRuntime::raycast`); the ground is compared with the entity's origin height.
 - Stat `anim.ik.solves`; Tracy zones `anim.ik.twobone/lookat/foot`; tests `IK:*`.
 
+### Ragdolls (decision 133, Task 13.4)
+- `runtime/ragdoll_builder.hpp`: `buildRagdoll(skeleton, bindModel, entityWorld, overrides)` gives a `PhysicsRagdollDesc` (one capsule per non-leaf joint, main child = biggest subtree, bones under 2 cm skipped, radius `clamp(0.2*len, 0.03, 0.12)`, swing-twist limits by joint name) plus the body-to-joint maps; `parseRagdollOverrides` reads `.ragdoll` JSON (`friction`, per-joint `radius/swing/twist/exclude`).
+- `PhysicsWorld::createRagdoll/destroyRagdoll/ragdollBodies/addRagdollImpulse/setRagdollVelocity/driveRagdoll` wrap Jolt's `Ragdoll`; its bodies are managed (`destroyBody` refuses them). Stats `physics.ragdolls`, `physics.ragdoll_bodies`.
+- `Ragdoll` component (`requested`, `endRequested`, `impulse`, `drive`, `config`) is set through `game::ragdoll/endRagdoll/setRagdollDrive/isRagdoll`. `AnimationRuntime::updateRagdoll` (wired to the physics world with `setPhysics`) builds the bodies, rebuilds the pose from body transforms each frame (jointless bones hang on their parent), blends back on end, skips root motion while active.
+- Stats `anim.ragdoll.active/created/failed/poses`; log category `anim.ragdoll`; tests `Ragdoll:*` (`tests/physics/ragdoll_tests.cpp`) and `ragdoll_scenario` (a dying skinned enemy, headless Vulkan).
+- Limits: the entity Transform and character are not moved; the game disables the entity's capsule; scale is approximated.
+
 ## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, decision 056)
 
 - `AudioMixer` (module `audio`, `core` only): `addSound` (decoded `SoundData`, `decodeWav`), a bus tree under `master` (`addBus`, `setBusVolume`, `setBusMuted`; a voice's gain is the product up the tree), `play` / `stop` / `setVoicePosition` / `setVoiceVolume` on `VoiceId`s (generation checked: a stale id is refused), `defineEvent` / `postEvent` (a list of sounds, never the same twice in a row, volume and pitch variation from a seeded RNG, `maxInstances`), `setListener`, and `render(span<float> stereo)`. Output is interleaved stereo float, clamped to -1..1 (clipped samples are counted).

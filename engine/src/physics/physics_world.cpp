@@ -27,7 +27,10 @@
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/PhysicsSettings.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/Ragdoll/Ragdoll.h>
+#include <Jolt/Skeleton/Skeleton.h>
 #include <Jolt/RegisterTypes.h>
 
 #include <algorithm>
@@ -188,6 +191,22 @@ struct PhysicsWorld::Impl {
     std::unordered_map<uint32_t, Character> characters;
     uint32_t nextCharacter = 0;
     std::unordered_map<uint32_t, Record> bodies;
+    // ---- ragdolls (Task 13.4): body i > 0 is joined to its parent by constraint i - 1
+    struct RagdollRecord {
+        JPH::Ref<JPH::Ragdoll> ragdoll;
+        std::vector<PhysicsBodyId> bodies;
+        std::vector<int32_t> parents;
+        float driveTorque = 0.0f;
+    };
+    std::unordered_map<uint32_t, RagdollRecord> ragdolls;
+    uint32_t nextRagdoll = 0;
+    uint32_t nextRagdollGroup = 1;
+    void dropRagdoll(RagdollRecord &record) {
+        for (const PhysicsBodyId id : record.bodies) {
+            bodies.erase(id.value);
+        }
+        record.ragdoll->RemoveFromPhysicsSystem(); // the Ragdoll destroys its bodies and constraints when the last reference goes
+    }
     std::vector<std::string> surfaces;
     mutable PhysicsStats stats; // the query counters change in const methods
 
@@ -298,6 +317,10 @@ struct PhysicsWorld::Impl {
 
     ~Impl() {
         characters.clear(); // a character removes its inner body from the system
+        for (auto &entry : ragdolls) {
+            dropRagdoll(entry.second);
+        }
+        ragdolls.clear();
         system.reset();
         jobSystem.reset();
         tempAllocator.reset();
@@ -1039,8 +1062,200 @@ bool PhysicsWorld::layersCollide(std::string_view a, std::string_view b) const {
     return i >= 0 && j >= 0 && (impl_->layers[static_cast<size_t>(i)].collides >> j & 1u) != 0;
 }
 
+PhysicsRagdollId PhysicsWorld::createRagdoll(const PhysicsRagdollDesc &desc, std::string *error) {
+    STOK_PROFILE_ZONE("PhysicsWorld::createRagdoll");
+    Impl &impl = *impl_;
+    auto fail = [&](const std::string &message) {
+        if (error != nullptr) {
+            *error = message;
+        }
+        return PhysicsRagdollId{};
+    };
+    if (desc.bodies.empty()) {
+        return fail("ragdoll: no bodies");
+    }
+    if (!std::isfinite(desc.friction) || desc.friction < 0.0f || !std::isfinite(desc.jointFriction) || desc.jointFriction < 0.0f ||
+        !std::isfinite(desc.driveTorque) || desc.driveTorque < 0.0f) {
+        return fail("ragdoll: friction, jointFriction and driveTorque must be finite and >= 0");
+    }
+    const int layer = impl.layerByName(desc.layer.empty() ? "dynamic" : desc.layer);
+    if (layer < 0 || impl.layers[static_cast<size_t>(layer)].isStatic) {
+        return fail("ragdoll: unknown or static layer \"" + desc.layer + "\"");
+    }
+    int roots = 0;
+    for (size_t i = 0; i < desc.bodies.size(); ++i) {
+        const PhysicsRagdollBody &b = desc.bodies[i];
+        const std::string who = "ragdoll: body " + std::to_string(i) + ": ";
+        if (b.parent < 0) {
+            ++roots;
+        } else if (static_cast<size_t>(b.parent) >= i) {
+            return fail(who + "the parent must come before the body");
+        }
+        if (!finite(b.position) || !finite(b.rotation) || !finite(b.joint) || !std::isfinite(b.radius) || !std::isfinite(b.halfHeight) ||
+            !std::isfinite(b.mass) || !std::isfinite(b.swingDegrees) || !std::isfinite(b.twistMinDegrees) || !std::isfinite(b.twistMaxDegrees)) {
+            return fail(who + "non-finite value");
+        }
+        if (b.radius <= 0.0f || b.halfHeight < 0.0f || b.mass < 0.0f) {
+            return fail(who + "radius must be > 0, halfHeight and mass >= 0");
+        }
+        if (b.swingDegrees < 0.0f || b.swingDegrees > 180.0f || b.twistMinDegrees < -180.0f || b.twistMaxDegrees > 180.0f || b.twistMinDegrees > b.twistMaxDegrees) {
+            return fail(who + "swing must be in [0, 180] and the twist range inside [-180, 180] with min <= max");
+        }
+    }
+    if (roots != 1 || desc.bodies.front().parent >= 0) {
+        return fail("ragdoll: exactly one root body, and it must be the first");
+    }
+
+    constexpr float DEG = 0.017453292519943295f;
+    JPH::Ref<JPH::RagdollSettings> settings = new JPH::RagdollSettings();
+    JPH::Ref<JPH::Skeleton> skeleton = new JPH::Skeleton();
+    for (size_t i = 0; i < desc.bodies.size(); ++i) {
+        skeleton->AddJoint("b" + std::to_string(i), desc.bodies[i].parent);
+    }
+    settings->mSkeleton = skeleton;
+    settings->mParts.resize(desc.bodies.size());
+    for (size_t i = 0; i < desc.bodies.size(); ++i) {
+        const PhysicsRagdollBody &b = desc.bodies[i];
+        JPH::RefConst<JPH::Shape> shape;
+        const auto result = b.halfHeight > 0.0f ? JPH::CapsuleShapeSettings(b.halfHeight, b.radius).Create() : JPH::SphereShapeSettings(b.radius).Create();
+        if (result.HasError()) {
+            return fail(std::string("ragdoll: cannot build a shape: ") + result.GetError().c_str());
+        }
+        shape = result.Get();
+        JPH::RagdollSettings::Part &part = settings->mParts[i];
+        part.SetShape(shape);
+        part.mPosition = toJolt(b.position);
+        part.mRotation = toJolt(b.rotation);
+        part.mMotionType = JPH::EMotionType::Dynamic;
+        part.mObjectLayer = static_cast<JPH::ObjectLayer>(layer);
+        part.mFriction = desc.friction;
+        part.mAllowSleeping = true;
+        if (b.mass > 0.0f) {
+            part.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            part.mMassPropertiesOverride.mMass = b.mass;
+        }
+        if (b.parent >= 0) {
+            JPH::Ref<JPH::SwingTwistConstraintSettings> joint = new JPH::SwingTwistConstraintSettings();
+            const glm::vec3 twist = b.rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec3 plane = b.rotation * glm::vec3(1.0f, 0.0f, 0.0f);
+            joint->mSpace = JPH::EConstraintSpace::WorldSpace;
+            joint->mPosition1 = joint->mPosition2 = toJolt(b.joint);
+            joint->mTwistAxis1 = joint->mTwistAxis2 = toJolt(twist);
+            joint->mPlaneAxis1 = joint->mPlaneAxis2 = toJolt(plane);
+            joint->mSwingType = JPH::ESwingType::Cone;
+            joint->mNormalHalfConeAngle = joint->mPlaneHalfConeAngle = b.swingDegrees * DEG;
+            joint->mTwistMinAngle = b.twistMinDegrees * DEG;
+            joint->mTwistMaxAngle = b.twistMaxDegrees * DEG;
+            joint->mMaxFrictionTorque = desc.jointFriction;
+            joint->mSwingMotorSettings = JPH::MotorSettings(6.0f, 1.0f, 0.0f, desc.driveTorque);
+            joint->mTwistMotorSettings = JPH::MotorSettings(6.0f, 1.0f, 0.0f, desc.driveTorque);
+            part.mToParent = joint;
+        }
+    }
+    settings->Stabilize();
+    settings->CalculateConstraintPriorities();
+    settings->DisableParentChildCollisions();
+    settings->CalculateBodyIndexToConstraintIndex();
+    settings->CalculateConstraintIndexToBodyIdxPair();
+
+    JPH::Ref<JPH::Ragdoll> ragdoll = settings->CreateRagdoll(impl.nextRagdollGroup, desc.userData, impl.system.get());
+    if (ragdoll == nullptr) {
+        return fail("ragdoll: the world is full (maxBodies " + std::to_string(impl.system->GetMaxBodies()) + ")");
+    }
+    ++impl.nextRagdollGroup;
+    ragdoll->AddToPhysicsSystem(JPH::EActivation::Activate);
+
+    Impl::RagdollRecord record;
+    record.ragdoll = ragdoll;
+    record.driveTorque = desc.driveTorque;
+    for (size_t i = 0; i < desc.bodies.size(); ++i) {
+        const PhysicsBodyId id{ragdoll->GetBodyID(static_cast<int>(i)).GetIndexAndSequenceNumber()};
+        record.bodies.push_back(id);
+        record.parents.push_back(desc.bodies[i].parent);
+        const PhysicsRagdollBody &b = desc.bodies[i];
+        impl.bodies[id.value] = {PhysicsShapeDesc::capsule(b.radius, b.halfHeight), PhysicsBodyType::Dynamic, static_cast<uint8_t>(layer), 0, desc.userData, false, false, true};
+    }
+    const PhysicsRagdollId out{impl.nextRagdoll++};
+    impl.ragdolls[out.value] = std::move(record);
+    ++impl.stats.ragdollsCreated;
+    STOK_LOG_INFO(PhysicsLog, "ragdoll {} created: {} bodies", out.value, desc.bodies.size());
+    return out;
+}
+
+bool PhysicsWorld::destroyRagdoll(PhysicsRagdollId id) {
+    Impl &impl = *impl_;
+    const auto it = impl.ragdolls.find(id.value);
+    if (it == impl.ragdolls.end()) {
+        return false;
+    }
+    impl.dropRagdoll(it->second);
+    impl.ragdolls.erase(it);
+    return true;
+}
+
+bool PhysicsWorld::ragdollAlive(PhysicsRagdollId id) const { return impl_->ragdolls.count(id.value) != 0; }
+
+std::vector<PhysicsBodyId> PhysicsWorld::ragdollBodies(PhysicsRagdollId id) const {
+    const auto it = impl_->ragdolls.find(id.value);
+    return it == impl_->ragdolls.end() ? std::vector<PhysicsBodyId>{} : it->second.bodies;
+}
+
+bool PhysicsWorld::addRagdollImpulse(PhysicsRagdollId id, const glm::vec3 &impulse) {
+    const auto it = impl_->ragdolls.find(id.value);
+    if (it == impl_->ragdolls.end() || !finite(impulse)) {
+        return false;
+    }
+    it->second.ragdoll->AddImpulse(toJolt(impulse));
+    return true;
+}
+
+bool PhysicsWorld::setRagdollVelocity(PhysicsRagdollId id, const glm::vec3 &velocity) {
+    const auto it = impl_->ragdolls.find(id.value);
+    if (it == impl_->ragdolls.end() || !finite(velocity)) {
+        return false;
+    }
+    it->second.ragdoll->SetLinearAndAngularVelocity(toJolt(velocity), JPH::Vec3::sZero());
+    return true;
+}
+
+bool PhysicsWorld::driveRagdoll(PhysicsRagdollId id, float strength, std::span<const glm::quat> targetRotations) {
+    const auto it = impl_->ragdolls.find(id.value);
+    if (it == impl_->ragdolls.end() || !std::isfinite(strength) || targetRotations.size() != it->second.bodies.size()) {
+        return false;
+    }
+    for (const glm::quat &q : targetRotations) {
+        if (!finite(q)) {
+            return false;
+        }
+    }
+    JPH::Ragdoll &ragdoll = *it->second.ragdoll;
+    const float s = std::clamp(strength, 0.0f, 1.0f);
+    const int count = static_cast<int>(ragdoll.GetConstraintCount());
+    for (int c = 0; c < count; ++c) {
+        auto *joint = static_cast<JPH::SwingTwistConstraint *>(ragdoll.GetConstraint(c));
+        if (s <= 0.0f) {
+            joint->SetSwingMotorState(JPH::EMotorState::Off);
+            joint->SetTwistMotorState(JPH::EMotorState::Off);
+            continue;
+        }
+        joint->GetSwingMotorSettings().SetTorqueLimit(it->second.driveTorque * s);
+        joint->GetTwistMotorSettings().SetTorqueLimit(it->second.driveTorque * s);
+        const size_t child = static_cast<size_t>(c) + 1;
+        const glm::quat q1 = glm::normalize(targetRotations[static_cast<size_t>(it->second.parents[child])]);
+        const glm::quat q2 = glm::normalize(targetRotations[child]);
+        joint->SetSwingMotorState(JPH::EMotorState::Position);
+        joint->SetTwistMotorState(JPH::EMotorState::Position);
+        joint->SetTargetOrientationBS(toJolt(glm::conjugate(q1) * q2));
+    }
+    return true;
+}
+
 PhysicsStats PhysicsWorld::stats() const {
     PhysicsStats out = impl_->stats;
+    out.ragdolls = static_cast<int64_t>(impl_->ragdolls.size());
+    for (const auto &entry : impl_->ragdolls) {
+        out.ragdollBodies += static_cast<int64_t>(entry.second.bodies.size());
+    }
     out.bodies = static_cast<int64_t>(impl_->bodies.size());
     out.activeBodies = static_cast<int64_t>(impl_->system->GetNumActiveBodies(JPH::EBodyType::RigidBody));
     return out;
@@ -1062,6 +1277,8 @@ void PhysicsWorld::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("physics.touchingPairs", static_cast<int64_t>(impl_->contacts.pairs.size()));
     frameStats.setCounter("physics.characters", s.characters);
     frameStats.setCounter("physics.characterUpdates", s.characterUpdates);
+    frameStats.setCounter("physics.ragdolls", s.ragdolls);
+    frameStats.setCounter("physics.ragdoll_bodies", s.ragdollBodies);
     frameStats.setCounter("physics.stepMicros", static_cast<int64_t>(s.lastStepMs * 1000.0));
     frameStats.setCounter("physics.totalStepMillis", static_cast<int64_t>(s.totalStepMs));
 }

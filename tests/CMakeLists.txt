@@ -65,6 +65,7 @@ add_executable(stok_tests
     core/input_script_tests.cpp
     physics/character_tests.cpp
     physics/physics_world_tests.cpp
+    physics/ragdoll_tests.cpp
     core/input_tests.cpp
     core/input_trace_tests.cpp
     core/jobs_tests.cpp
@@ -281,6 +282,12 @@ if(STOK_SHARED_ENGINE)
                 $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game
                 ${CMAKE_SOURCE_DIR}/test_assets)
     set_tests_properties(anim_events_scenario PROPERTIES LABELS fast TIMEOUT 300)
+    # Task 13.4: a dying skinned enemy falls as a ragdoll (physics.ragdolls, anim.ragdoll.*)
+    add_test(NAME ragdoll_scenario
+        COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/ragdoll_scenario.py
+                $<TARGET_FILE:stok_player> $<TARGET_FILE:stok_cooker> $<TARGET_FILE:fps_game> ${CMAKE_SOURCE_DIR}/projects/fps_game
+                ${CMAKE_SOURCE_DIR}/test_assets)
+    set_tests_properties(ragdoll_scenario PROPERTIES LABELS fast TIMEOUT 300)
     # Task 9.1: Collider/RigidBody components become bodies; raycast and trigger events reach fps_game
     add_test(NAME physics_world_scenario
         COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/physics_world_scenario.py

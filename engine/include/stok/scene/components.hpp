@@ -310,6 +310,20 @@ struct FootIK {
     bool alignFeet = true;
 };
 
+// Ragdoll of a skinned entity (Task 13.4, decision 133). Game code sets it through game::ragdoll / game::endRagdoll; the animation runtime
+// builds the bodies from the skeleton, copies the simulated pose to the skin and writes `active`. `config` names
+// project://ragdoll/<config>.ragdoll (limits and radii per joint; empty = automatic). Not saved with scenes.
+struct Ragdoll {
+    std::string config;
+    bool requested = false;    // start on the next animation update
+    bool endRequested = false; // blend back to the animation, then remove the bodies
+    glm::vec3 impulse{0.0f};   // N*s given to the bodies at the start
+    float drive = 0.0f;        // 0..1: 0 limp, more pulls the joints towards the animated pose
+    float blendTime = 0.4f;    // seconds to blend back after endRagdoll
+    bool active = false;       // runtime: bodies exist
+    float blend = 0.0f;        // runtime: 1 = fully simulated, 0 = fully animated
+};
+
 // Runtime only, not saved: the skin matrices of the entity's pose (model * inverse bind, one per
 // joint), written by the animation runtime in Presentation and read by the extraction. The vector
 // is replaced by a new one only when the joint count changes, so draws may point into it.

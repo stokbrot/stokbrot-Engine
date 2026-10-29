@@ -1489,6 +1489,7 @@ int main(int argc, char **argv) {
                 animation.emplace(world, *assets, vfs);
                 animation->install();
                 // Task 13.3c: FootIK finds the ground with the physics world (a ray that starts inside the entity's own capsule does not hit it)
+                animation->setPhysics([&]() -> stok::PhysicsWorld * { return physics ? physics->physics() : nullptr; });
                 animation->setGroundProbe([&](const glm::vec3 &origin, float maxDistance, glm::vec3 &position, glm::vec3 &normal) {
                     if (!physics) {
                         return false;

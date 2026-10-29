@@ -4,15 +4,20 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "stok/physics/physics_world.hpp"
 #include "stok/runtime/model_animation.hpp"
+#include "stok/runtime/ragdoll_builder.hpp"
 #include "stok/scene/components.hpp"
 
 #include <nlohmann/json.hpp>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <format>
 
 STOK_DEFINE_LOG_CATEGORY(AnimGlue, "anim.runtime")
+STOK_DEFINE_LOG_CATEGORY(RagdollGlue, "anim.ragdoll")
 
 namespace stok {
 
@@ -221,7 +226,169 @@ int64_t applyIk(entt::registry &reg, entt::entity entity, AnimBinding &binding, 
 
 AnimationRuntime::AnimationRuntime(World &world, AssetManager &assets, Vfs &vfs) : world_(world), assets_(assets), vfs_(vfs) {}
 
+// ---- ragdolls (Task 13.4)
+
+struct RagdollState {
+    PhysicsRagdollId id;
+    RagdollBuild build;
+    std::vector<PhysicsBodyId> bodies;
+    std::vector<int32_t> bodyOfJoint; // -1 = the joint follows its parent
+};
+
+namespace {
+
+glm::quat rotationOfMatrix(const glm::mat4 &m) {
+    glm::mat3 r(m);
+    for (int i = 0; i < 3; ++i) {
+        const float len = glm::length(r[i]);
+        r[i] = len > 1e-8f ? r[i] / len : r[i];
+    }
+    return glm::normalize(glm::quat_cast(r));
+}
+
+glm::vec3 scaleOfMatrix(const glm::mat4 &m) { return glm::vec3(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2]))); }
+
+// Position, rotation and scale blended separately (slerp for the rotation); t = 1 gives b.
+glm::mat4 blendMatrix(const glm::mat4 &a, const glm::mat4 &b, float t) {
+    const glm::vec3 position = glm::mix(glm::vec3(a[3]), glm::vec3(b[3]), t);
+    const glm::quat rotation = glm::slerp(rotationOfMatrix(a), rotationOfMatrix(b), t);
+    const glm::vec3 scale = glm::mix(scaleOfMatrix(a), scaleOfMatrix(b), t);
+    return glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1.0f), scale);
+}
+
+} // namespace
+
+void AnimationRuntime::dropRagdoll(Entity entity) {
+    const auto found = ragdolls_.find(entity);
+    if (found == ragdolls_.end()) {
+        return;
+    }
+    PhysicsWorld *physics = physics_ ? physics_() : nullptr;
+    if (physics != nullptr) {
+        physics->destroyRagdoll(found->second->id);
+    }
+    ragdolls_.erase(found);
+}
+
+bool AnimationRuntime::updateRagdoll(Entity entity, Ragdoll &component, Animator &animator, std::vector<glm::mat4> &skin, float dt) {
+    STOK_PROFILE_ZONE("AnimationRuntime::ragdoll");
+    entt::registry &reg = world_.registry();
+    PhysicsWorld *physics = physics_ ? physics_() : nullptr;
+    const WorldTransform *worldTransform = reg.try_get<WorldTransform>(entity);
+    const Skeleton &skeleton = animator.skeleton();
+    const size_t joints = skeleton.jointCount();
+    std::vector<glm::mat4> animated(joints);
+    if (worldTransform == nullptr || !skeleton.localToModel(animator.pose(), animated)) {
+        return false;
+    }
+    const glm::mat4 &entityWorld = worldTransform->world;
+
+    if (ragdolls_.find(entity) == ragdolls_.end()) {
+        if (!component.requested) {
+            component.active = false;
+            return false;
+        }
+        component.requested = false;
+        const uint32_t id = static_cast<uint32_t>(entt::to_integral(entity));
+        std::string error;
+        RagdollOverrides overrides;
+        if (!component.config.empty()) {
+            const auto text = vfs_.readText("project://ragdoll/" + component.config + ".ragdoll", &error);
+            if (!text || !parseRagdollOverrides(*text, &overrides, &error)) {
+                STOK_LOG_WARN(RagdollGlue, "entity {}: ragdoll config '{}': {}", id, component.config, error);
+                ++stats_.ragdollsFailed;
+                return false;
+            }
+        }
+        auto state = std::make_shared<RagdollState>();
+        if (physics == nullptr || !buildRagdoll(skeleton, animated, entityWorld, overrides, &state->build, &error)) {
+            STOK_LOG_WARN(RagdollGlue, "entity {}: no ragdoll: {}", id, physics == nullptr ? std::string("no physics world") : error);
+            ++stats_.ragdollsFailed;
+            return false;
+        }
+        state->build.desc.userData = id;
+        state->id = physics->createRagdoll(state->build.desc, &error);
+        if (!state->id.valid()) {
+            STOK_LOG_WARN(RagdollGlue, "entity {}: no ragdoll: {}", id, error);
+            ++stats_.ragdollsFailed;
+            return false;
+        }
+        state->bodies = physics->ragdollBodies(state->id);
+        state->bodyOfJoint.assign(joints, -1);
+        for (size_t b = 0; b < state->build.jointOfBody.size(); ++b) {
+            state->bodyOfJoint[state->build.jointOfBody[b]] = static_cast<int32_t>(b);
+        }
+        if (glm::dot(component.impulse, component.impulse) > 0.0f) {
+            physics->addRagdollImpulse(state->id, component.impulse);
+        }
+        component.impulse = glm::vec3(0.0f);
+        component.active = true;
+        component.blend = 1.0f;
+        ragdolls_[entity] = std::move(state);
+        ++stats_.ragdollsCreated;
+        STOK_LOG_INFO(RagdollGlue, "entity {}: ragdoll with {} bodies", id, ragdolls_[entity]->bodies.size());
+    }
+
+    RagdollState &state = *ragdolls_[entity];
+    if (physics == nullptr || !physics->ragdollAlive(state.id)) {
+        ragdolls_.erase(entity);
+        component.active = false;
+        return false;
+    }
+    if (component.endRequested) {
+        component.blend -= dt / std::max(component.blendTime, 1e-3f);
+        if (component.blend <= 0.0f) {
+            dropRagdoll(entity);
+            component.active = false;
+            component.endRequested = false;
+            component.blend = 0.0f;
+            return false;
+        }
+    }
+
+    // drive the joints towards the animated pose: each body's target is the animated joint rotation turned back by the rest offset
+    const glm::quat entityRotation = rotationOfMatrix(entityWorld);
+    std::vector<glm::quat> targets(state.bodies.size());
+    for (size_t b = 0; b < targets.size(); ++b) {
+        targets[b] = entityRotation * rotationOfMatrix(animated[state.build.jointOfBody[b]]) * glm::conjugate(state.build.restOffset[b]);
+    }
+    physics->driveRagdoll(state.id, std::clamp(component.drive, 0.0f, 1.0f), targets);
+
+    // the simulated pose in the world: joints with a body follow it, the others hang on their parent with the animated local transform
+    const glm::vec3 entityScale = scaleOfMatrix(entityWorld);
+    const glm::mat4 worldToModel = glm::inverse(entityWorld);
+    const std::span<const JointTransform> local = animator.pose();
+    std::vector<glm::mat4> world(joints);
+    const float blend = std::clamp(component.blend, 0.0f, 1.0f);
+    for (size_t j = 0; j < joints; ++j) {
+        const int32_t b = state.bodyOfJoint[j];
+        if (b >= 0) {
+            const size_t body = static_cast<size_t>(b);
+            const glm::vec3 position = physics->position(state.bodies[body]);
+            const glm::quat rotation = physics->rotation(state.bodies[body]);
+            const glm::vec3 joint = position + rotation * state.build.jointInBody[body];
+            world[j] = glm::translate(glm::mat4(1.0f), joint) * glm::mat4_cast(rotation * state.build.restOffset[body]) * glm::scale(glm::mat4(1.0f), local[j].scale * entityScale);
+        } else {
+            const int32_t parent = skeleton.parent(j);
+            world[j] = (parent >= 0 ? world[static_cast<size_t>(parent)] : entityWorld) * toMatrix(local[j]);
+        }
+    }
+    const std::span<const glm::mat4> inverseBind = skeleton.inverseBind();
+    for (size_t j = 0; j < joints; ++j) {
+        glm::mat4 model = worldToModel * world[j];
+        if (blend < 1.0f) {
+            model = blendMatrix(animated[j], model, blend);
+        }
+        skin[j] = model * inverseBind[j];
+    }
+    ++stats_.ragdollPoses;
+    return true;
+}
+
 AnimationRuntime::~AnimationRuntime() {
+    while (!ragdolls_.empty()) {
+        dropRagdoll(ragdolls_.begin()->first);
+    }
     world_.registry().clear<AnimBinding>();
     world_.registry().clear<SkinPose>();
 }
@@ -342,6 +509,24 @@ void AnimationRuntime::update(double dt) {
         reg.remove<RootMotion>(entity);
     }
 
+    // a ragdoll whose entity, Animator or Ragdoll component is gone loses its bodies
+    {
+        std::vector<Entity> gone;
+        for (const auto &entry : ragdolls_) {
+            if (!reg.valid(entry.first) || !reg.all_of<Ragdoll, AnimBinding>(entry.first)) {
+                gone.push_back(entry.first);
+            }
+        }
+        for (const Entity entity : gone) {
+            if (reg.valid(entity)) {
+                if (Ragdoll *component = reg.try_get<Ragdoll>(entity)) {
+                    component->active = false;
+                }
+            }
+            dropRagdoll(entity);
+        }
+    }
+
     // 3. update
     stats_.animators = 0;
     for (auto [entity, component, binding] : reg.view<AnimatorComponent, AnimBinding>().each()) {
@@ -376,7 +561,8 @@ void AnimationRuntime::update(double dt) {
         if (step > 0.0f) {
             animator.update(step);
         }
-        if (animator.usesRootMotion()) {
+        Ragdoll *ragdoll = reg.try_get<Ragdoll>(entity);
+        if (animator.usesRootMotion() && !(ragdoll != nullptr && ragdoll->active)) {
             stats_.rootApplied += applyRootMotion(reg, entity, animator) ? 1 : 0;
         }
         SkinPose &pose = reg.get_or_emplace<SkinPose>(entity);
@@ -384,8 +570,12 @@ void AnimationRuntime::update(double dt) {
         if (!pose.matrices || pose.matrices->size() != joints) {
             pose.matrices = std::make_shared<std::vector<glm::mat4>>(joints);
         }
-        const int64_t ik = applyIk(reg, entity, binding, groundProbe_, static_cast<float>(dt));
-        if (ik > 0) {
+        const int64_t ik = ragdoll != nullptr && updateRagdoll(entity, *ragdoll, animator, *pose.matrices, static_cast<float>(dt))
+                               ? -1
+                               : applyIk(reg, entity, binding, groundProbe_, static_cast<float>(dt));
+        if (ik < 0) {
+            // the skin came from the ragdoll
+        } else if (ik > 0) {
             stats_.ikSolves += ik;
             animator.skeleton().skinMatrices(binding.ikPose, *pose.matrices);
         } else {
@@ -415,6 +605,10 @@ void AnimationRuntime::publishStats(FrameStats &out) const {
     out.setCounter("anim.blendspaces", stats_.blendSpaces);
     out.setCounter("anim.rootmotion", stats_.rootMotion);
     out.setCounter("anim.ik.solves", stats_.ikSolves);
+    out.setCounter("anim.ragdoll.active", static_cast<int64_t>(ragdolls_.size()));
+    out.setCounter("anim.ragdoll.created", stats_.ragdollsCreated);
+    out.setCounter("anim.ragdoll.failed", stats_.ragdollsFailed);
+    out.setCounter("anim.ragdoll.poses", stats_.ragdollPoses);
     out.setCounter("anim.runtime.rootApplied", stats_.rootApplied);
     out.setCounter("anim.runtime.animators", stats_.animators);
     out.setCounter("anim.runtime.created", stats_.created);

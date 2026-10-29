@@ -140,6 +140,7 @@ void die(stok::World &world, const EnemyData &data, Enemy &enemy, game::EntityId
     world.registry().remove<stok::NavAgent>(static_cast<stok::Entity>(self));
     world.registry().remove<stok::CharacterController>(static_cast<stok::Entity>(self)); // the body goes: a corpse does not block shots or movement
     game::triggerAnim(world, self, "die");
+    game::ragdoll(world, self); // Task 13.4: the corpse falls as a ragdoll (the capsule above is gone); the die clip is the fallback without physics
     game::emit(world, "enemy.died", self);
     enemy.timer = data.corpseSeconds; // the corpse stays this long (a timer would outlive a loaded save)
 }
