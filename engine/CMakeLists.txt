@@ -29,6 +29,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/localization.cpp
     src/asset/model_asset.cpp
     src/asset/material_asset.cpp
+    src/asset/material_source.cpp
     src/asset/material_loader.cpp
     src/asset/model_loader.cpp
     src/asset/texture_asset.cpp

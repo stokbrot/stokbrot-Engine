@@ -15,6 +15,7 @@ add_executable(stok_editor
     src/gizmo.cpp
     src/asset_browser.cpp
     src/asset_filter.cpp
+    src/material_editor.cpp
     src/console_filter.cpp
     src/console_panel.cpp
     src/perf_panel.cpp

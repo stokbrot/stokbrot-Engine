@@ -56,6 +56,8 @@ class AssetBrowser {
         std::function<void()> newScene;
         std::function<void()> newComponent;
         std::function<bool(const std::string &name, UiKind kind, std::string *error)> newUiDocument; // writes ui/<name>.rml + .rcss and opens it
+        std::function<bool(const std::string &name, std::string *error)> newMaterial;                 // writes materials/<name>.mat and opens the Material panel (Task 13.7)
+        std::function<void(const std::string &path)> openMaterial;                                    // opens a .mat in the Material panel
         std::function<void(const std::string &file)> openFile;                                       // opens a file in the code editor
         std::filesystem::path projectRoot;                                                           // where ui/*.rml are listed
     };
@@ -96,6 +98,9 @@ class AssetBrowser {
     int64_t deleted_ = 0, renamed_ = 0;
     CreateActions create_;
     bool wantUiDialog_ = false;
+    bool wantMaterialDialog_ = false;
+    char materialName_[48] = "";
+    std::string materialError_;
     char uiName_[48] = "";
     int uiKind_ = 0; // UiKind
     std::string uiError_;

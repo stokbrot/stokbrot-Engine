@@ -2,6 +2,7 @@
 
 #include "asset_browser.hpp"
 #include "game_overlay.hpp"
+#include "material_editor.hpp"
 #include "scene_editing.hpp"
 #include "scene_panels.hpp"
 #include "stok/asset/asset_manager.hpp"
@@ -95,6 +96,8 @@ public:
     TypeRegistry &types() { return types_; } // U7: the game module registers into it
     // Task 6.6: the Assets panel
     AssetBrowser &assetBrowser() { return browser_; }
+    // Task 13.7: the Material panel
+    MaterialEditor &materialEditor() { return materials_; }
     // Editor round 1: an asset was cooked (again) in the background: reads its cooked file again;
     // handles see the new version after a later update()
     void reloadAsset(Guid guid) { assets_.reload(guid); }
@@ -132,6 +135,7 @@ private:
     ViewportTools tools_{editing_};
     AssetManager assets_;
     AssetBrowser browser_; // holds texture references of the asset manager: destroyed before it
+    MaterialEditor materials_; // so does the material preview
     SceneRuntime runtime_;
     std::optional<Camera> sceneCamera_;
     PlayState playState_ = PlayState::Stopped;

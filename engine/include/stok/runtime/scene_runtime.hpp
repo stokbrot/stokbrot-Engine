@@ -93,6 +93,7 @@ private:
     std::vector<RenderDecal> decals_;
     std::vector<MaterialRef> decalMaterials_; // keeps the materials of the decals loaded
     std::vector<Guid> decalMaterialGuids_;
+    std::vector<std::pair<Guid, MaterialRef>> overrideMaterials_; // Task 13.7: MeshRenderer::material overrides in use (kept loaded)
     std::vector<RenderReflectionProbe> reflectionProbes_;
     std::vector<RenderFogVolume> fogVolumes_;
     std::vector<RenderPostVolume> postVolumes_;

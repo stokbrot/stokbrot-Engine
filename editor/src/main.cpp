@@ -546,6 +546,7 @@ int main(int argc, char **argv) {
         shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
+        shell.setPanelContent("Material", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy",
                               nullptr); // the panels hold the scene: let go before it is destroyed
@@ -656,6 +657,11 @@ int main(int argc, char **argv) {
             }
         });
         shell.setPanelContent("Assets", [&] { scene->assetBrowser().draw(); });
+        shell.setPanelContent("Material", [&] { scene->materialEditor().draw(&scene->assetBrowser().database()); });
+        scene->tools().setMaterialCheck([&](stok::Guid guid) {
+            const stok::AssetRecord *record = scene->assetBrowser().database().find(guid);
+            return record != nullptr && record->type == stok::AssetType::Material;
+        });
         shell.setPanelContent("Hierarchy", [&] { scene->panels().drawHierarchy(); });
         shell.setPanelContent("Inspector", [&] { scene->panels().drawInspector(); });
         const std::optional<stok::Camera> &pose = scene->sceneCamera();
@@ -761,6 +767,7 @@ int main(int argc, char **argv) {
         shell.setFileMenu(nullptr);
         shell.setSaveHandler(nullptr);
         shell.setPanelContent("Assets", nullptr);
+        shell.setPanelContent("Material", nullptr);
         shell.setPanelContent("Viewport", nullptr);
         shell.setPanelContent("Hierarchy", nullptr);
         shell.setPanelContent("Inspector", nullptr);
@@ -1093,11 +1100,24 @@ int main(int argc, char **argv) {
                 create.newComponent = [&] { codeMenu.openComponentWindow(); };
                 create.newUiDocument = createUiDocumentHere;
                 create.openFile = [](const std::string &file) { CodeMenu::openSource(file, 1); };
+                create.newMaterial = [&](const std::string &name, std::string *materialError) {
+                    return scene->materialEditor().create(name, materialError);
+                };
+                create.openMaterial = [&](const std::string &path) {
+                    std::string materialError;
+                    if (!scene->materialEditor().open(path, &materialError)) {
+                        STOK_LOG_ERROR(Editor, "cannot open material: {}", materialError);
+                    }
+                };
                 create.projectRoot = project ? project->rootDirectory() : fs::path();
+                scene->materialEditor().setProjectRoot(create.projectRoot);
                 scene->assetBrowser().setCreateActions(std::move(create));
                 framesSinceCookDone = cook.running || cook.runs == 0 ? 0 : framesSinceCookDone + 1;
             }
             scene->update(view.deltaSeconds, width / height, gameInput ? &input : nullptr);
+            if (scene->materialEditor().takeShowRequest()) {
+                shell.openPanel("Material");
+            }
             // the open scene's name and a * after it (status bar and window title) while the scene
             // differs from the file
             if (project &&
@@ -1343,6 +1363,46 @@ int main(int argc, char **argv) {
                 std::string uiError;
                 if (!createUiDocumentHere(test.arg.substr(0, colon), kind, &uiError)) {
                     STOK_LOG_ERROR(Editor, "--test-do new_ui: {}", uiError);
+                }
+            } else if (scene && what == "new_material") { // tests (Task 13.7): Assets > Create > Material; arg = name
+                std::string materialError;
+                if (!scene->materialEditor().create(test.arg, &materialError)) {
+                    STOK_LOG_ERROR(Editor, "--test-do new_material: {}", materialError);
+                }
+            } else if (scene && what == "material_color") { // arg = r,g,b,a (linear): the colour picker
+                float c[4] = {1, 1, 1, 1};
+                const char *cursor = test.arg.c_str();
+                for (float &channel : c) {
+                    char *end = nullptr;
+                    channel = std::strtof(cursor, &end);
+                    cursor = *end == ',' ? end + 1 : end;
+                }
+                if (!scene->materialEditor().setBaseColor(c[0], c[1], c[2], c[3])) {
+                    STOK_LOG_ERROR(Editor, "--test-do material_color: no material open");
+                }
+            } else if (scene && what == "material_texture") { // arg = project://assets/... of a texture: the base colour slot picker
+                const stok::AssetRecord *texture = scene->assetBrowser().database().findByPath(test.arg);
+                if (texture == nullptr || !scene->materialEditor().setTexture(stok::MaterialTexture::BaseColor, texture->guid)) {
+                    STOK_LOG_ERROR(Editor, "--test-do material_texture: '{}' is not a cooked texture or no material is open", test.arg);
+                }
+            } else if (scene && what == "material_undo") {
+                scene->materialEditor().undo();
+            } else if (scene && what == "material_redo") {
+                scene->materialEditor().redo();
+            } else if (scene && what == "assign_material") { // the drop on the viewport; arg = entity label:project://assets/... of a cooked material
+                const size_t colon = test.arg.find(':');
+                const stok::AssetRecord *material = colon == std::string::npos ? nullptr : scene->assetBrowser().database().findByPath(test.arg.substr(colon + 1));
+                bool done = false;
+                std::string assignError = "no such entity or material";
+                if (material != nullptr) {
+                    for (const auto &row : scene->editing().rows()) {
+                        if (row.label == test.arg.substr(0, colon)) {
+                            done = scene->tools().assignMaterial(row.entity, material->guid, &assignError);
+                        }
+                    }
+                }
+                if (!done) {
+                    STOK_LOG_ERROR(Editor, "--test-do assign_material: {}", assignError);
                 }
             } else if (what == "play_in_player") {
                 launchPlayer();

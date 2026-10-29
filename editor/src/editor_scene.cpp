@@ -15,7 +15,7 @@ STOK_DECLARE_LOG_CATEGORY(Editor)
 namespace stok::editor {
 
 EditorScene::EditorScene(Renderer &renderer, Vfs &vfs)
-    : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), runtime_(world_, assets_),
+    : assets_(renderer, vfs), browser_(renderer, vfs, assets_, editing_), materials_(renderer, vfs, assets_), runtime_(world_, assets_),
       vfs_(vfs), physics_(world_, gameplayPhysicsConfig()), nav_(world_), player_(world_, physics_),
       gameplay_(world_) {
     registerBuiltinComponents(types_);
@@ -280,6 +280,7 @@ void EditorScene::publishStats(FrameStats &stats) const {
     editing_.publishStats(stats);
     tools_.publishStats(stats);
     browser_.publishStats(stats);
+    materials_.publishStats(stats);
     stats.setCounter("editor.inspector.widgets", panels_.inspectorWidgets());
     stats.setCounter("editor.scene.saves", saves_);
     stats.setCounter("editor.scene.dirty", dirty() ? 1 : 0);

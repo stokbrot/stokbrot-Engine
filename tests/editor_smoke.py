@@ -565,6 +565,26 @@ with tempfile.TemporaryDirectory() as tmp:
     c = counters(stats)
     check("a second run finds everything cooked and cooks nothing", again.returncode == EXIT_OK and c.get("editor.cook.cooked") == 0 and c.get("editor.cook.runs", 0) >= 1, str(c.get("editor.cook.cooked")))
 
+    # Task 13.7: Assets > Create > Material, the colour picker, a texture slot, undo, and the drop on an entity (assign_material is the drop's action).
+    mat_file = cook_dir / "assets" / "materials" / "red.mat"
+    mat_run = run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "20",
+                  "--test-do", "3:new_material:red", "--test-do", "5:material_color:1,0,0,1", "--test-do", "7:material_texture:project://assets/nometa.png",
+                  "--test-do", "9:material_color:0,1,0,1", "--test-do", "11:material_undo")
+    c = counters(stats)
+    mat_json = json.loads(mat_file.read_text(encoding="utf-8")) if mat_file.exists() else {}
+    check("Create > Material writes the file, the colour and texture edits are saved, undo restores the red",
+          mat_run.returncode == EXIT_OK and mat_json.get("baseColorFactor") == [1.0, 0.0, 0.0, 1.0] and "baseColor" in mat_json.get("textures", {})
+          and c.get("editor.material.creates") == 1 and c.get("editor.material.undone") == 1, str(mat_json) + str({k: v for k, v in c.items() if "material" in k}) + mat_run.stdout[-400:])
+    base_shot, drop_shot = tmp / "mat_base.png", tmp / "mat_drop.png"
+    run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "12", "--wait-for-cook", "--screenshot", str(base_shot))
+    drop_run = run(*common, "--project", str(cook_dir / "AutoCookProject.stokproj"), "--frames", "12", "--wait-for-cook", "--screenshot", str(drop_shot),
+                   "--test-do", "4:assign_material:Crate:project://assets/materials/red.mat")
+    c = counters(stats)
+    check("dropping the material on the Crate assigns it and the screenshot changes",
+          drop_run.returncode == EXIT_OK and c.get("editor.material.assigned") == 1 and base_shot.exists() and drop_shot.exists()
+          and base_shot.read_bytes() != drop_shot.read_bytes() and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0,
+          str({k: v for k, v in c.items() if "material" in k or "log.err" in k}) + drop_run.stdout[-400:])
+
     # Editor round 1: closing the project, switching the project, cancelling and quitting while the cooker is busy. STOK_TEST_COOK_DELAY_MS makes the
     # cook of the crate wait 30 s after every texture; before the fix the editor waited for the cooker process (minutes with a big model).
     slow_env = dict(os.environ, STOK_TEST_COOK_DELAY_MS="30000")

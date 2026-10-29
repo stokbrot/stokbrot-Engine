@@ -11,6 +11,8 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <cstring>
+#include <utility>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
 
@@ -327,6 +329,24 @@ void ViewportTools::draw() {
         pendingClick_.reset();
     }
 
+    // a material tile dropped on the picture: pick what is under the cursor, assignMaterial() does the rest (pickResolved)
+    if (isMaterial_ && !playing && ImGui::GetDragDropPayload() != nullptr && ImGui::GetDragDropPayload()->IsDataType(AssetBrowser::PAYLOAD)) {
+        const ImRect area = ImGui::GetCurrentWindow()->InnerRect;
+        if (ImGui::BeginDragDropTargetCustom(area, ImGui::GetID("material_drop"))) {
+            if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload(AssetBrowser::PAYLOAD); payload != nullptr && payload->DataSize == sizeof(Guid)) {
+                Guid dropped;
+                std::memcpy(&dropped, payload->Data, sizeof(Guid));
+                if (isMaterial_(dropped)) {
+                    dropMaterial_ = dropped;
+                    pickRequest_ = glm::ivec2(static_cast<int>(io.MousePos.x), static_cast<int>(io.MousePos.y));
+                    ++pickRequests_;
+                    ++materialDrops_;
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+    }
+
     // the handles
     if (haveTarget) {
         ImDrawList *list = ImGui::GetWindowDrawList();
@@ -383,7 +403,30 @@ std::optional<ViewportTools::FocusRequest> ViewportTools::takeFocusRequest() {
     return request;
 }
 
+bool ViewportTools::assignMaterial(Entity entity, Guid material, std::string *error) {
+    if (entity == entt::null) {
+        if (error != nullptr) {
+            *error = "No entity under the cursor.";
+        }
+        return false;
+    }
+    if (!editing_.setField(entity, "MeshRenderer", "material", material, error)) {
+        return false;
+    }
+    editing_.select(entity);
+    ++materialAssigned_;
+    return true;
+}
+
 void ViewportTools::pickResolved(Entity entity) {
+    if (dropMaterial_) {
+        const Guid material = *std::exchange(dropMaterial_, std::nullopt);
+        std::string error;
+        if (!assignMaterial(entity, material, &error)) {
+            STOK_LOG_WARN(Editor, "material drop: {}", error);
+        }
+        return;
+    }
     if (entity != entt::null) {
         ++pickHits_;
     }
@@ -400,6 +443,8 @@ void ViewportTools::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.gizmo.drags", drags_);
     stats.setCounter("editor.pick.requests", pickRequests_);
     stats.setCounter("editor.pick.hits", pickHits_);
+    stats.setCounter("editor.material.drops", materialDrops_);
+    stats.setCounter("editor.material.assigned", materialAssigned_);
     const Entity selected = editing_.selected();
     stats.setCounter("editor.selection",
                      selected == entt::null

@@ -2,6 +2,7 @@
 
 #include "gizmo.hpp"
 #include "scene_editing.hpp"
+#include "stok/core/guid.hpp"
 
 #include "stok/core/cvar.hpp"
 
@@ -50,6 +51,12 @@ public:
     std::optional<FocusRequest> takeFocusRequest();
     // The result of a pick: selects the entity (entt::null clears the selection).
     void pickResolved(Entity entity);
+
+    // Task 13.7: a material tile dropped on the viewport assigns it to the entity under the cursor (a pick at the drop, then
+    // assignMaterial). `isMaterial` tells whether an asset GUID is a material; without it nothing is accepted.
+    void setMaterialCheck(std::function<bool(Guid)> isMaterial) { isMaterial_ = std::move(isMaterial); }
+    // Sets MeshRenderer::material of the entity (one undo step, selects it). False + message when it has no MeshRenderer.
+    bool assignMaterial(Entity entity, Guid material, std::string *error);
 
     // Task 6.7: the Play / Pause / Stop buttons. `state` returns 0 stopped, 1 playing, 2 paused.
     // Without it the buttons are not drawn.
@@ -111,6 +118,9 @@ private:
     PickMode pickMode_ = PickMode::Replace;
     std::optional<glm::vec2> pendingClick_;
     std::optional<glm::ivec2> pickRequest_;
+    std::function<bool(Guid)> isMaterial_;
+    std::optional<Guid> dropMaterial_; // the pick in flight belongs to a drop
+    int64_t materialDrops_ = 0, materialAssigned_ = 0;
     std::optional<FocusRequest> focusRequest_;
     int64_t drags_ = 0;
     int64_t pickRequests_ = 0;

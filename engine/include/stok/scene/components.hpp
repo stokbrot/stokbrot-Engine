@@ -60,6 +60,7 @@ struct Hierarchy {
 struct MeshRenderer {
     Guid model; // a cooked model; a GUID that cannot be loaded draws the asset manager's fallback
                 // cube
+    Guid material; // Task 13.7: a cooked material that replaces every material slot of the model (null = the model's own)
     bool castsShadow = true;
     bool shadowOnly = false;      // casts a shadow but is not drawn in the colour pass
     bool ownerOnly = false;       // first-person arms: only the owner's view sees it

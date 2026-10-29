@@ -26,7 +26,7 @@ namespace stok::editor {
 // user://editor_layout.ini.
 class EditorShell {
 public:
-    static constexpr int PANEL_COUNT = 6;
+    static constexpr int PANEL_COUNT = 7;
     static constexpr int VIEWPORT_PANEL = 1; // index in panels_
 
     // Turns docking on and loads a saved layout. An empty or unusable text (or `forceDefault`)
@@ -120,6 +120,7 @@ private:
         {"Assets", "The project's folders and assets with thumbnails (Task 6.6)."},
         {"Console", "The log with filters, cvars and stats (Task 6.8)."},
         {"Performance", "CPU and GPU frame times, GPU passes and benchmarks (Task 10.0).", false},
+        {"Material", "Edits one material: PBR parameters, textures, preview (Task 13.7).", false},
     }};
     std::function<std::pair<std::string, bool>()> statusProvider_;
     std::string projectName_;

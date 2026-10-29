@@ -101,6 +101,10 @@ void AssetBrowser::drawCreateItems() {
         wantUiDialog_ = true;
         uiError_.clear();
     }
+    if (create_.newMaterial && ImGui::MenuItem("Material...")) {
+        wantMaterialDialog_ = true;
+        materialError_.clear();
+    }
     if (create_.newScene && ImGui::MenuItem("Scene...")) {
         create_.newScene();
     }
@@ -110,6 +114,36 @@ void AssetBrowser::drawCreateItems() {
 }
 
 void AssetBrowser::drawCreateDialog() {
+    if (wantMaterialDialog_) {
+        ImGui::OpenPopup("New Material");
+        wantMaterialDialog_ = false;
+        materialName_[0] = 0;
+    }
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("New Material", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Name (e.g. red_metal):");
+        ImGui::SetNextItemWidth(300.0f);
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+        }
+        const bool entered = ImGui::InputText("##matname", materialName_, sizeof(materialName_), ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::TextDisabled("Writes assets/materials/<name>.mat and opens the Material panel.");
+        bool close = false;
+        if (ImGui::Button("Create", ImVec2(100, 0)) || entered) {
+            close = create_.newMaterial && create_.newMaterial(materialName_, &materialError_);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(100, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            close = true;
+        }
+        if (!materialError_.empty()) {
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "%s", materialError_.c_str());
+        }
+        if (close) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
     if (wantUiDialog_) {
         ImGui::OpenPopup("New UI Document");
         wantUiDialog_ = false;
@@ -376,6 +410,9 @@ void AssetBrowser::draw() {
         if (clicked) {
             selected_ = record->guid;
         }
+        if (hovered && record->type == AssetType::Material && create_.openMaterial && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            create_.openMaterial(record->path);
+        }
         if (ImGui::BeginDragDropSource()) {
             ImGui::SetDragDropPayload(PAYLOAD, &record->guid, sizeof(Guid));
             ImGui::TextUnformatted(assetFileName(record->path).c_str());
@@ -388,6 +425,9 @@ void AssetBrowser::draw() {
             selected_ = record->guid;
             if (ImGui::MenuItem("Copy GUID")) {
                 ImGui::SetClipboardText(record->guid.toString().c_str());
+            }
+            if (record->type == AssetType::Material && create_.openMaterial && ImGui::MenuItem("Edit Material")) {
+                create_.openMaterial(record->path);
             }
             if (record->type == AssetType::Model && ImGui::MenuItem("Add to Scene")) {
                 addToScene(*record);

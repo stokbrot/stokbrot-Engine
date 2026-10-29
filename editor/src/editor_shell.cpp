@@ -52,6 +52,7 @@ void EditorShell::buildDefaultLayout(uint32_t dockSpaceId, float width, float he
     ImGui::DockBuilderDockWindow("Assets", bottom);
     ImGui::DockBuilderDockWindow("Console", bottom);
     ImGui::DockBuilderDockWindow("Performance", bottom);
+    ImGui::DockBuilderDockWindow("Material", right);
     ImGui::DockBuilderDockWindow("Viewport", center);
     ImGui::DockBuilderFinish(dockSpaceId);
     ++layoutsBuilt_;

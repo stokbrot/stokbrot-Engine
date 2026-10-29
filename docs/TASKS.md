@@ -315,7 +315,7 @@ Acceptance:
   1. ctest --preset dev -R editor_smoke -> select 3, move, undo, copy, paste into another scene; count and positions checked.
 Human check: yes.
 
-TASK 13.7: Material editor
+TASK 13.7: Material editor - DONE 2026-10-29 (decision 134; editor_smoke; preview is ImGui-drawn not offscreen; human check open)
 Read first: engine/include/stok/asset/material_asset.hpp, material_loader.hpp, decisions 024, 030, editor/src/asset_browser.cpp,
   docs/EDITOR_TODO.md #10.
 Goal: make and change materials without editing text files.

@@ -108,6 +108,16 @@ void SceneRuntime::buildRenderList(double alpha) {
     draws_.clear();
     lights_.clear();
     int64_t renderers = 0;
+    std::vector<Guid> usedOverrides;
+    const auto overrideFor = [&](const Guid &guid) -> MaterialHandle {
+        auto known = std::find_if(overrideMaterials_.begin(), overrideMaterials_.end(), [&](const auto &entry) { return entry.first == guid; });
+        if (known == overrideMaterials_.end()) {
+            overrideMaterials_.emplace_back(guid, assets_.loadMaterial(guid));
+            known = overrideMaterials_.end() - 1;
+        }
+        usedOverrides.push_back(guid);
+        return known->second.gpu();
+    };
     for (auto [entity, renderer, binding, wt] :
          reg.view<MeshRenderer, ModelBinding, WorldTransform>().each()) {
         ++renderers;
@@ -123,6 +133,9 @@ void SceneRuntime::buildRenderList(double alpha) {
             copyMatrix(world * local, draw.model);
             copyMatrix(wt.previous * local, draw.previousModel);
             draw.flags = flags;
+            if (!renderer.material.isNull()) {
+                draw.material = overrideFor(renderer.material);
+            }
             draw.owner = static_cast<uint32_t>(std::max(renderer.owner, 0));
             draw.pickId = pickIdOf(entity);
             draw.lightmap = renderer.lightmap;
@@ -135,6 +148,8 @@ void SceneRuntime::buildRenderList(double alpha) {
             draws_.push_back(draw);
         }
     }
+
+    std::erase_if(overrideMaterials_, [&](const auto &entry) { return std::find(usedOverrides.begin(), usedOverrides.end(), entry.first) == usedOverrides.end(); });
 
     RenderCamera camera;
     ViewModelCamera viewModel;
