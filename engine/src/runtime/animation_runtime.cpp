@@ -83,6 +83,7 @@ bool parseController(const json &root, AnimatorDesc *desc, ClipEvents *events, s
                 }
                 state.speed = s.value("speed", 1.0f);
                 state.loop = s.value("loop", true);
+                state.rootMotion = s.value("rootMotion", false);
                 layer.states.push_back(std::move(state));
             }
             if (l.contains("transitions")) {
@@ -119,6 +120,28 @@ bool parseController(const json &root, AnimatorDesc *desc, ClipEvents *events, s
         *error = e.what();
         return false;
     }
+    return true;
+}
+
+// Task 13.3b: the animator's root move of this update, from the entity's frame into the world. A character controller walks it later
+// (PlayerRuntime::move reads `pending`); anything else is moved here. Game code with customMovement reads `delta` itself.
+bool applyRootMotion(entt::registry &reg, entt::entity entity, const Animator &animator) {
+    Transform *transform = reg.try_get<Transform>(entity);
+    if (transform == nullptr) {
+        return false;
+    }
+    RootMotion &root = reg.get_or_emplace<RootMotion>(entity);
+    root.delta = transform->rotation * (animator.rootMotionTranslation() * transform->scale);
+    root.yaw = animator.rootMotionYaw();
+    root.delta.y = 0.0f;
+    if (const CharacterController *controller = reg.try_get<CharacterController>(entity)) {
+        if (!controller->customMovement) {
+            root.pending += root.delta;
+        }
+    } else {
+        transform->position += root.delta;
+    }
+    transform->rotation = glm::angleAxis(root.yaw, glm::vec3(0.0f, 1.0f, 0.0f)) * transform->rotation;
     return true;
 }
 
@@ -244,6 +267,7 @@ void AnimationRuntime::update(double dt) {
         reg.remove<AnimBinding>(entity);
         reg.remove<SkinPose>(entity);
         reg.remove<AnimatorInput>(entity);
+        reg.remove<RootMotion>(entity);
     }
 
     // 3. update
@@ -280,6 +304,9 @@ void AnimationRuntime::update(double dt) {
         if (step > 0.0f) {
             animator.update(step);
         }
+        if (animator.usesRootMotion()) {
+            stats_.rootApplied += applyRootMotion(reg, entity, animator) ? 1 : 0;
+        }
         SkinPose &pose = reg.get_or_emplace<SkinPose>(entity);
         const size_t joints = animator.pose().size();
         if (!pose.matrices || pose.matrices->size() != joints) {
@@ -292,6 +319,7 @@ void AnimationRuntime::update(double dt) {
         stats_.jointsEvaluated += now.jointsEvaluated - binding.last.jointsEvaluated;
         stats_.transitions += now.transitions - binding.last.transitions;
         stats_.blendSpaces += now.blendSpaceEvals - binding.last.blendSpaceEvals;
+        stats_.rootMotion += now.rootMotionSegments - binding.last.rootMotionSegments;
         binding.last = now;
         for (const AnimFiredEvent &fired : animator.events()) {
             ++stats_.eventsPublished;
@@ -307,6 +335,8 @@ void AnimationRuntime::publishStats(FrameStats &out) const {
     out.setCounter("anim.events", stats_.eventsPublished);
     out.setCounter("anim.transitions", stats_.transitions);
     out.setCounter("anim.blendspaces", stats_.blendSpaces);
+    out.setCounter("anim.rootmotion", stats_.rootMotion);
+    out.setCounter("anim.runtime.rootApplied", stats_.rootApplied);
     out.setCounter("anim.runtime.animators", stats_.animators);
     out.setCounter("anim.runtime.created", stats_.created);
     out.setCounter("anim.runtime.failed", stats_.failed);

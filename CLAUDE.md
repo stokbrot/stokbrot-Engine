@@ -71,7 +71,7 @@ probes, SSR, lightmaps, fog, quality presets), asset pipeline (cooker, async man
 gameplay foundations (input actions, Jolt physics, character, animation, audio, navigation), engine as a DLL with a hot-reloadable C++ game module
 (no scripting, decision 059), the gameplay façade (`stok/game/gameplay.hpp`, decision 065) the fps_game and showcase projects, and shipping (Phase 12: `.stokpak` archives, `stok_cooker export --zip` / editor File > Export, crash reports with minidumps,
 the engine SDK with `find_package(Stokbrot)`, docs/SDK.md).
-Next: Phase 13 engine features (docs/TASKS.md, decision 123), 13.2a, 13.2b, 13.3a, 13.5, 13.6 and 13.8 done, next 13.3b (root motion); open human checks: docs/HUMAN_CHECKS.md (sections 12, 14).
+Next: Phase 13 engine features (docs/TASKS.md, decision 123), 13.2a, 13.2b, 13.3a, 13.3b, 13.5, 13.6 and 13.8 done, next 13.3c (IK); open human checks: docs/HUMAN_CHECKS.md (sections 12, 14).
 Where to look: task index and open work docs/TASKS.md (finished task reports docs/archive/TASKS_done.md), how things work docs/ARCHITECTURE.md,
 decisions docs/decisions/INDEX.md, editor docs/EDITOR_GUIDE.md.
 Gotchas that cost time before:

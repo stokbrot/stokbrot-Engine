@@ -51,6 +51,7 @@ add_executable(stok_tests
     core/perf_recorder_tests.cpp
     anim/animation_tests.cpp
     anim/blend_space_tests.cpp
+    anim/root_motion_tests.cpp
     audio/audio_mixer_tests.cpp
     nav/nav_crowd_tests.cpp
     nav/nav_mesh_tests.cpp

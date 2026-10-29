@@ -273,6 +273,15 @@ struct AnimatorInput {
     std::vector<std::string> triggers;
 };
 
+// Runtime only, not saved (Task 13.3b, decision 131): the root motion of the entity's animator, written by the animation runtime.
+// `delta` / `yaw` are of the last update (world space; read through game::rootMotionDelta). `pending` is what a CharacterController has
+// not walked yet: PlayerRuntime::move turns it into a horizontal velocity and clears it. Without a controller the Transform moves directly.
+struct RootMotion {
+    glm::vec3 delta{0.0f};
+    float yaw = 0.0f;
+    glm::vec3 pending{0.0f};
+};
+
 // Runtime only, not saved: the skin matrices of the entity's pose (model * inverse bind, one per
 // joint), written by the animation runtime in Presentation and read by the extraction. The vector
 // is replaced by a new one only when the joint count changes, so draws may point into it.

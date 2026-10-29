@@ -67,6 +67,7 @@ struct AnimStateDesc {
     float speed = 1.0f; // > 0
     bool loop = true;   // false: holds the last frame
     AnimBlendDesc blend; // samples non-empty: this state is a blend space
+    bool rootMotion = false; // Task 13.3b: the root joint's (joint 0) horizontal move and yaw leave the pose and come out of rootMotion*()
 };
 
 struct AnimTransitionDesc {
@@ -107,6 +108,7 @@ struct AnimatorStats {
     int64_t eventsFired = 0;
     int64_t transitions = 0;
     int64_t blendSpaceEvals = 0; // blend space states evaluated (sampled)
+    int64_t rootMotionSegments = 0; // clip stretches whose root move was extracted (a loop wrap makes two)
 };
 
 class STOK_API Animator {
@@ -140,8 +142,15 @@ class STOK_API Animator {
     bool transitioning(size_t layer) const;
     float fadeProgress(size_t layer) const;    // 0..1 while transitioning, else 1
 
+    // Root motion (Task 13.3b, decision 131) of the last update, from the base layer's states with rootMotion: the root joint's move in the
+    // frame it faced at the start of each stretch (+Z = forward; clips are expected to start facing yaw 0), blended like the pose across
+    // crossfades and blend spaces, loop wraps included. The same move is removed from the pose (horizontal translation and yaw; Y stays).
+    bool usesRootMotion() const; // any state of the base layer has rootMotion
+    glm::vec3 rootMotionTranslation() const;
+    float rootMotionYaw() const; // radians about +Y, counter-clockwise seen from above
+
     const AnimatorStats &stats() const;
-    // Sets anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces.
+    // Sets anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces, anim.rootmotion.
     void reportStats(FrameStats &frameStats) const;
 
   private:

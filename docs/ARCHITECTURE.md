@@ -785,6 +785,12 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - Phase sync: the playhead is a phase of the weighted mean clip length; each sample clip is sampled at `phase * duration`. Events come from the heaviest clip.
 - Stats `anim.blendspaces`; Tracy zones `BlendSpace::weights`, `Animator::blendSpace`; tests `BlendSpace:*` and the blend run of `anim_events_scenario`.
 
+### Root motion (decision 131, Task 13.3b)
+- State key `"rootMotion": true` (`AnimStateDesc::rootMotion`, base layer only, root = joint 0). `Animator::rootMotionTranslation()/rootMotionYaw()` give the move of the last update; the same move (x/z and yaw) is removed from the pose, Y stays. Clips should start facing yaw 0 (+Z).
+- Extracted per playhead stretch in `fire()` (loop wraps give two), weighted by the crossfade and by blend weights, so the total does not depend on the frame rate.
+- `AnimationRuntime` writes the runtime-only `RootMotion` component: no `CharacterController` = Transform moves; controller = `PlayerRuntime::move` walks `pending` as velocity; `customMovement` = game code uses `game::rootMotionDelta/rootMotionYaw`.
+- Stats `anim.rootmotion`, `anim.runtime.rootApplied`; tests `RootMotion:*`.
+
 ## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, decision 056)
 
 - `AudioMixer` (module `audio`, `core` only): `addSound` (decoded `SoundData`, `decodeWav`), a bus tree under `master` (`addBus`, `setBusVolume`, `setBusMuted`; a voice's gain is the product up the tree), `play` / `stop` / `setVoicePosition` / `setVoiceVolume` on `VoiceId`s (generation checked: a stale id is refused), `defineEvent` / `postEvent` (a list of sounds, never the same twice in a row, volume and pitch variation from a seeded RNG, `maxInstances`), `setListener`, and `render(span<float> stereo)`. Output is interleaved stereo float, clamped to -1..1 (clipped samples are counted).

@@ -236,6 +236,13 @@ void PlayerRuntime::move(double dt) {
                 input.velocity = nav->velocity;
             }
         }
+        if (RootMotion *root = registry.try_get<RootMotion>(entity)) { // an animation with rootMotion walks the character (Task 13.3b)
+            if (dt > 0.0 && glm::dot(root->pending, root->pending) > 0.0f) {
+                input.velocity.x = root->pending.x / static_cast<float>(dt);
+                input.velocity.z = root->pending.z / static_cast<float>(dt);
+                root->pending = glm::vec3(0.0f);
+            }
+        }
         if (controller.groundAcceleration > 0.0f || controller.airAcceleration > 0.0f || controller.friction > 0.0f) {
             // accelerate towards the wanted horizontal velocity instead of jumping to it
             glm::vec3 &current = velocities_[idOf(entity)];

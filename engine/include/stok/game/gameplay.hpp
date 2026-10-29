@@ -331,6 +331,10 @@ STOK_API void playSound(World &world, std::string_view name, const glm::vec3 &po
 STOK_API std::optional<CharacterInfo> characterState(World &world, EntityId entity);
 STOK_API bool moveCharacter(World &world, EntityId entity, const glm::vec3 &velocity); // CharacterController::customMovement only
 STOK_API bool teleport(World &world, EntityId entity, const glm::vec3 &position);
+// Task 13.3b (decision 131): the world-space move the entity's animation made in its last update (states with "rootMotion": true), 0 if none.
+// A customMovement character is not moved by it: read this each frame and add it to your velocity (delta / dt).
+STOK_API glm::vec3 rootMotionDelta(World &world, EntityId entity);
+STOK_API float rootMotionYaw(World &world, EntityId entity); // radians turned about +Y in that update
 STOK_API bool setVelocity(World &world, EntityId entity, const glm::vec3 &velocity);
 STOK_API std::optional<glm::vec3> velocity(World &world, EntityId entity);
 STOK_API bool addImpulse(World &world, EntityId entity, const glm::vec3 &impulse); // N*s, dynamic RigidBody

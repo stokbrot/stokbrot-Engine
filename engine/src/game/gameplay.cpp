@@ -474,6 +474,14 @@ bool moveCharacter(World &world, EntityId entity, const glm::vec3 &velocity) {
     const auto *fn = physicsFn(world, &PhysicsBackend::moveCharacter);
     return fn && (*fn)(entity, velocity);
 }
+glm::vec3 rootMotionDelta(World &world, EntityId entity) {
+    const RootMotion *root = isAlive(world, entity) ? world.registry().try_get<RootMotion>(toEntity(entity)) : nullptr;
+    return root ? root->delta : glm::vec3(0.0f);
+}
+float rootMotionYaw(World &world, EntityId entity) {
+    const RootMotion *root = isAlive(world, entity) ? world.registry().try_get<RootMotion>(toEntity(entity)) : nullptr;
+    return root ? root->yaw : 0.0f;
+}
 bool teleport(World &world, EntityId entity, const glm::vec3 &position) {
     STOK_PROFILE_ZONE("Game.Physics");
     const auto *fn = physicsFn(world, &PhysicsBackend::teleport);

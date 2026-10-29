@@ -258,7 +258,7 @@ Acceptance:
   2. headless player run with a scripted speed change: anim.blendspaces > 0, zero errors.
 Human check: yes (a walk-run blend looks smooth).
 
-TASK 13.3b: Root motion
+TASK 13.3b: Root motion - DONE 2026-10-29 (decision 131; doctest RootMotion:, per-state flag instead of per-clip)
 Read first: engine/src/anim/clip.cpp, animator.cpp, engine/src/runtime/physics_runtime.cpp (CharacterController), decision 051.
 Goal: animations that move the character (attacks, vaults, climbs) move it in the world, not only the mesh.
 Deliverables: per-clip flag rootMotion; the root bone translation/yaw delta is extracted each update and removed from the pose, blended

@@ -52,6 +52,8 @@ struct AnimationRuntimeStats {
     int64_t jointsEvaluated = 0;
     int64_t transitions = 0;
     int64_t blendSpaces = 0; // blend space states evaluated
+    int64_t rootMotion = 0;  // clip stretches whose root move was extracted (Task 13.3b)
+    int64_t rootApplied = 0; // updates in which an entity's root motion was handed on (Transform, controller or game code)
 };
 
 class STOK_API AnimationRuntime {

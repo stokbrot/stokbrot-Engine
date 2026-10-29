@@ -22,6 +22,10 @@ struct Animator::Impl {
         float value = 0.0f;
     };
     static constexpr size_t NO_PARAM = ~size_t(0);
+    struct RootDelta {
+        glm::vec3 pos{0.0f};
+        float yaw = 0.0f;
+    };
     struct CondRt {
         size_t param = 0;
         AnimCompare compare = AnimCompare::Greater;
@@ -36,6 +40,8 @@ struct Animator::Impl {
         std::vector<const AnimationClip *> sampleClips;
         size_t px = 0;
         size_t py = NO_PARAM;
+        bool rootMotion = false;
+        std::vector<RootDelta> starts; // the root joint at t = 0 of `clip` / of each of sampleClips
     };
     struct TransRt {
         int from = -1; // -1 = any
@@ -73,6 +79,10 @@ struct Animator::Impl {
     std::vector<JointTransform> finalPose;
     std::vector<AnimFiredEvent> events;
     std::vector<float> weights; // of the blend space state evaluated last
+    std::vector<JointTransform> rootScratch;
+    RootDelta *rootAcc = nullptr; // set while the base layer's playheads advance: fire() adds the root move of every stretch
+    RootDelta rootDelta;          // of the last update
+    bool anyRootMotion = false;
     AnimatorStats stats;
 
     Param *findParam(std::string_view name) {
@@ -101,6 +111,52 @@ struct Animator::Impl {
         return false;
     }
 
+    static float yawOf(const glm::quat &q) {
+        const glm::vec3 forward = q * glm::vec3(0.0f, 0.0f, 1.0f);
+        return std::atan2(forward.x, forward.z);
+    }
+    static glm::quat yawQuat(float yaw) { return glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f)); }
+    static float wrapPi(float a) {
+        constexpr float PI = 3.14159265358979f;
+        return a - 2.0f * PI * std::floor((a + PI) / (2.0f * PI));
+    }
+
+    RootDelta rootAt(const AnimationClip &clip, float time) {
+        clip.sample(*skeleton, time, rootScratch);
+        return {rootScratch[0].translation, yawOf(rootScratch[0].rotation)};
+    }
+
+    // takes the clip's own root move out of a sampled pose: x / z stay where the clip starts, the yaw turned since the start is undone
+    static void stripRoot(std::vector<JointTransform> &pose, const RootDelta &start) {
+        pose[0].translation.x = start.pos.x;
+        pose[0].translation.z = start.pos.z;
+        pose[0].rotation = yawQuat(start.yaw - yawOf(pose[0].rotation)) * pose[0].rotation;
+    }
+
+    void rootSegment(const AnimationClip &clip, float weight, float ta, float tb) {
+        const RootDelta a = rootAt(clip, ta);
+        const RootDelta b = rootAt(clip, tb);
+        rootAcc->pos += weight * (yawQuat(-a.yaw) * (b.pos - a.pos));
+        rootAcc->yaw += weight * wrapPi(b.yaw - a.yaw);
+    }
+
+    void addRoot(const StateRt &state, float duration, float t0, float t1) {
+        if (rootAcc == nullptr || !state.rootMotion || t1 <= t0) {
+            return;
+        }
+        ++stats.rootMotionSegments;
+        if (!state.space) {
+            rootSegment(*state.clip, 1.0f, t0, t1);
+            return;
+        }
+        for (size_t i = 0; i < weights.size(); ++i) {
+            if (weights[i] > 1e-5f) {
+                const float scale = state.sampleClips[i]->duration() / duration;
+                rootSegment(*state.sampleClips[i], weights[i], t0 * scale, t1 * scale);
+            }
+        }
+    }
+
     void evalWeights(const StateRt &state) {
         state.space->weights({params[state.px].value, state.py != NO_PARAM ? params[state.py].value : 0.0f}, weights);
     }
@@ -120,6 +176,7 @@ struct Animator::Impl {
 
     // a blend space reports the events of its heaviest clip (times mapped from the blended length to that clip's)
     void fire(const Layer &layer, const StateRt &state, float duration, float t0, float t1, bool includeStart) {
+        addRoot(state, duration, t0, t1); // every stretch of playhead passes through here
         const AnimationClip *clip = state.clip;
         float scale = 1.0f;
         if (state.space) {
@@ -146,6 +203,9 @@ struct Animator::Impl {
     void sampleState(const StateRt &state, float time, float phase, std::vector<JointTransform> &out, std::vector<JointTransform> &tmp) {
         if (!state.space) {
             state.clip->sample(*skeleton, time, out);
+            if (state.rootMotion) {
+                stripRoot(out, state.starts[0]);
+            }
             ++stats.clipSamples;
             return;
         }
@@ -159,7 +219,11 @@ struct Animator::Impl {
                 continue;
             }
             const AnimationClip &clip = *state.sampleClips[i];
-            clip.sample(*skeleton, phase * clip.duration(), accumulated == 0.0f ? out : tmp);
+            std::vector<JointTransform> &target = accumulated == 0.0f ? out : tmp;
+            clip.sample(*skeleton, phase * clip.duration(), target);
+            if (state.rootMotion) {
+                stripRoot(target, state.starts[i]);
+            }
             ++stats.clipSamples;
             if (accumulated != 0.0f) {
                 blendPoses(out, tmp, w / (accumulated + w), out);
@@ -239,17 +303,28 @@ struct Animator::Impl {
                 break;
             }
         }
+        const bool isBase = &layer == &layers.front();
+        RootDelta rootNow, rootBefore;
+        rootAcc = isBase ? &rootNow : nullptr;
         advance(layer, layer.states[static_cast<size_t>(layer.current)], layer.time, layer.includeStart, dt, layer.phase);
+        float rootMix = 1.0f; // how much of the new state's root move counts
         if (layer.fading) {
             if (!layer.frozen) {
+                rootAcc = isBase ? &rootBefore : nullptr;
                 advance(layer, layer.states[static_cast<size_t>(layer.previous)], layer.previousTime, layer.previousIncludeStart, dt, layer.previousPhase);
             }
             layer.fade += dt / layer.fadeSeconds;
+            rootMix = std::min(layer.fade, 1.0f);
             if (layer.fade >= 1.0f) {
                 layer.fading = false;
                 layer.frozen = false;
                 layer.previous = -1;
             }
+        }
+        rootAcc = nullptr;
+        if (isBase) {
+            rootDelta.pos = rootNow.pos * rootMix + rootBefore.pos * (1.0f - rootMix);
+            rootDelta.yaw = rootNow.yaw * rootMix + rootBefore.yaw * (1.0f - rootMix);
         }
         const StateRt &now = layer.states[static_cast<size_t>(layer.current)];
         sampleState(now, layer.time, layer.phase, layer.pose, layer.scratchC);
@@ -294,6 +369,7 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
     auto impl = std::make_unique<Impl>();
     impl->skeleton = std::move(skeleton);
     const size_t joints = impl->skeleton->jointCount();
+    impl->rootScratch.resize(joints);
 
     std::unordered_map<std::string, const AnimationClip *> clipByName;
     for (const auto &clip : clips) {
@@ -347,8 +423,13 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
             state.name = sd.name;
             state.speed = sd.speed;
             state.loop = sd.loop;
+            state.rootMotion = sd.rootMotion && desc.layers.front().name == ld.name;
+            impl->anyRootMotion = impl->anyRootMotion || state.rootMotion;
             if (!isBlend) {
                 state.clip = clip->second;
+                if (state.rootMotion) {
+                    state.starts.push_back(impl->rootAt(*state.clip, 0.0f));
+                }
             } else {
                 auto paramIndex = [&](const std::string &name) {
                     for (size_t pi = 0; pi < impl->params.size(); ++pi) {
@@ -370,6 +451,9 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
                         return fail("layer \"" + ld.name + "\": blend space state \"" + sd.name + "\" uses an unknown clip \"" + sample.clip + "\"");
                     }
                     state.sampleClips.push_back(sampleClip->second);
+                    if (state.rootMotion) {
+                        state.starts.push_back(impl->rootAt(*sampleClip->second, 0.0f));
+                    }
                     points.push_back({sample.x, sample.y});
                 }
                 std::string spaceError;
@@ -485,6 +569,7 @@ bool Animator::update(float dt) {
     }
     Impl &impl = *impl_;
     impl.events.clear();
+    impl.rootDelta = {};
     ++impl.stats.updates;
     for (Impl::Layer &layer : impl.layers) {
         impl.updateLayer(layer, dt);
@@ -516,6 +601,12 @@ bool Animator::transitioning(size_t layer) const { return layer < impl_->layers.
 
 float Animator::fadeProgress(size_t layer) const { return layer < impl_->layers.size() && impl_->layers[layer].fading ? std::min(impl_->layers[layer].fade, 1.0f) : 1.0f; }
 
+bool Animator::usesRootMotion() const { return impl_->anyRootMotion; }
+
+glm::vec3 Animator::rootMotionTranslation() const { return impl_->rootDelta.pos; }
+
+float Animator::rootMotionYaw() const { return impl_->rootDelta.yaw; }
+
 const AnimatorStats &Animator::stats() const { return impl_->stats; }
 
 void Animator::reportStats(FrameStats &frameStats) const {
@@ -526,6 +617,7 @@ void Animator::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("anim.events", s.eventsFired);
     frameStats.setCounter("anim.transitions", s.transitions);
     frameStats.setCounter("anim.blendspaces", s.blendSpaceEvals);
+    frameStats.setCounter("anim.rootmotion", s.rootMotionSegments);
 }
 
 } // namespace stok
