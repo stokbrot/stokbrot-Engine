@@ -133,6 +133,7 @@ class STOK_API Animator {
     bool update(float dt);
 
     std::span<const JointTransform> pose() const;
+    const Skeleton &skeleton() const; // for IK on a copy of the pose (Task 13.3c)
     bool skinMatrices(std::span<glm::mat4> out) const; // out.size() == joint count
     std::span<const AnimFiredEvent> events() const;    // of the last update
 

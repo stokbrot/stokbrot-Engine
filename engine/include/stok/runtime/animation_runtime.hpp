@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stok/anim/ik.hpp"
 #include "stok/asset/asset_manager.hpp"
 #include "stok/core/export.hpp"
 #include "stok/core/vfs.hpp"
@@ -53,6 +54,7 @@ struct AnimationRuntimeStats {
     int64_t transitions = 0;
     int64_t blendSpaces = 0; // blend space states evaluated
     int64_t rootMotion = 0;  // clip stretches whose root move was extracted (Task 13.3b)
+    int64_t ikSolves = 0;    // two-bone solves and look-at chains done (IKTarget, FootIK; Task 13.3c)
     int64_t rootApplied = 0; // updates in which an entity's root motion was handed on (Transform, controller or game code)
 };
 
@@ -66,13 +68,15 @@ class STOK_API AnimationRuntime {
     AnimationRuntime &operator=(const AnimationRuntime &) = delete;
 
     void install(); // once
+    // FootIK needs the ground: a world-space ray straight down (the player gives it the physics world). Without one FootIK does nothing.
+    void setGroundProbe(GroundProbe probe) { groundProbe_ = std::move(probe); }
     void update(double dt); // the system's body, public so a test can call it without a schedule
 
     // The animator of an entity (null before its binding exists), for tests and tools.
     class Animator *animatorOf(Entity entity);
 
     AnimationRuntimeStats stats() const { return stats_; }
-    // anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces (summed over the animators) and anim.runtime.*
+    // anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces, anim.ik.solves (summed over the animators) and anim.runtime.*
     void publishStats(FrameStats &out) const;
 
   private:
@@ -80,6 +84,7 @@ class STOK_API AnimationRuntime {
     AssetManager &assets_;
     Vfs &vfs_;
     bool installed_ = false;
+    GroundProbe groundProbe_;
     AnimationRuntimeStats stats_;
 };
 

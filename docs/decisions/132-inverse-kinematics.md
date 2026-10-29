@@ -1,0 +1,5 @@
+# 132 - Inverse kinematics
+
+Decision: IK is pure maths on a copy of the animator's pose (`stok/anim/ik.hpp`): analytic two-bone with a pole vector, a look-at over a joint chain, and foot IK (pelvis to the lower foot, each leg onto its ground, ankle turned to the ground normal). Entities opt in with the `IKTarget` and `FootIK` components (joint names, world-space targets). The animation runtime applies them after `Animator::update` and skins from the IK copy, so the animator's own pose stays clean.
+Why: the physics world is not visible to the anim module, so foot IK takes a `GroundProbe` callback that the player wires to `PhysicsRuntime::raycast`; the ground is compared with the entity's origin height, so a swinging foot keeps its animated lift.
+Consequence: stat `anim.ik.solves`, zones `anim.ik.*`. Without a probe FootIK does nothing. The probe ray starts inside the character's own capsule and relies on Jolt skipping back faces. The editor's Play mode has no probe yet (IKTarget works there).

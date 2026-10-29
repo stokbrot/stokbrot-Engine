@@ -268,7 +268,7 @@ Acceptance:
      accumulate, a blend of two clips blends the deltas.
 Human check: no.
 
-TASK 13.3c: Inverse kinematics
+TASK 13.3c: Inverse kinematics - DONE 2026-10-29 (decision 132; doctest IK:, pure-function tests with a fake probe instead of the golden foot_ik scene)
 Read first: animator.cpp, skeleton.hpp, physics_world.hpp (raycast), runtime/animation_runtime.cpp.
 Goal: feet stand on slopes and steps; hands and heads reach for or look at a target.
 Deliverables: two-bone IK (analytic, pole vector), look-at for a bone chain, foot IK (one raycast per foot through the physics world in

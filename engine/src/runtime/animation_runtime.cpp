@@ -30,6 +30,9 @@ struct AnimBinding {
     AnimatorStats last;
     bool failed = false; // warned once; retried when the model or controller name changes
     bool primed = false; // the first update gives the pose at t = 0
+    FootIKState footState;
+    std::vector<JointTransform> ikPose; // the animated pose with IK on top; the animator's own stays clean
+    bool ikWarned = false;
 };
 
 bool parseCompare(const std::string &text, AnimCompare *out) {
@@ -143,6 +146,75 @@ bool applyRootMotion(entt::registry &reg, entt::entity entity, const Animator &a
     }
     transform->rotation = glm::angleAxis(root.yaw, glm::vec3(0.0f, 1.0f, 0.0f)) * transform->rotation;
     return true;
+}
+
+// Task 13.3c: IKTarget and FootIK on a copy of the animator's pose. Returns the number of solves; fills binding.ikPose when it did anything.
+int64_t applyIk(entt::registry &reg, entt::entity entity, AnimBinding &binding, const GroundProbe &probe, float dt) {
+    const IKTarget *target = reg.try_get<IKTarget>(entity);
+    const FootIK *foot = reg.try_get<FootIK>(entity);
+    const WorldTransform *world = reg.try_get<WorldTransform>(entity);
+    if ((target == nullptr && foot == nullptr) || world == nullptr) {
+        return 0;
+    }
+    const Skeleton &skeleton = binding.animator->skeleton();
+    const std::span<const JointTransform> animated = binding.animator->pose();
+    binding.ikPose.assign(animated.begin(), animated.end());
+    const std::span<JointTransform> pose(binding.ikPose);
+    const glm::mat4 worldToModel = glm::inverse(world->world);
+    auto joint = [&](const std::string &name, size_t *out) {
+        const auto index = skeleton.jointIndex(name);
+        if (!index) {
+            if (!binding.ikWarned) {
+                STOK_LOG_WARN(AnimGlue, "entity {}: IK joint '{}' is not in the skeleton", static_cast<uint32_t>(entity), name);
+                binding.ikWarned = true;
+            }
+            return false;
+        }
+        *out = *index;
+        return true;
+    };
+    int64_t solves = 0;
+    if (foot != nullptr && probe) {
+        FootIKConfig config;
+        config.weight = foot->weight;
+        config.rayUp = foot->rayUp;
+        config.maxDrop = foot->maxDrop;
+        config.maxRaise = foot->maxRaise;
+        config.smooth = foot->smooth;
+        config.alignFeet = foot->alignFeet;
+        if (joint(foot->pelvis, &config.pelvis) && joint(foot->leftHip, &config.legs[0][0]) && joint(foot->leftKnee, &config.legs[0][1]) &&
+            joint(foot->leftAnkle, &config.legs[0][2]) && joint(foot->rightHip, &config.legs[1][0]) && joint(foot->rightKnee, &config.legs[1][1]) &&
+            joint(foot->rightAnkle, &config.legs[1][2])) {
+            solves += applyFootIK(skeleton, pose, config, binding.footState, world->world, probe, dt);
+        }
+    }
+    if (target != nullptr && target->weight > 0.0f) {
+        size_t root = 0;
+        size_t mid = 0;
+        size_t end = 0;
+        const glm::vec3 position = glm::vec3(worldToModel * glm::vec4(target->position, 1.0f));
+        if (joint(target->root, &root) && joint(target->end, &end)) {
+            if (target->mid.empty()) {
+                std::vector<size_t> chain; // end up to root, then turned around: parent first
+                for (int32_t j = static_cast<int32_t>(end); j >= 0; j = skeleton.parent(static_cast<size_t>(j))) {
+                    chain.push_back(static_cast<size_t>(j));
+                    if (static_cast<size_t>(j) == root) {
+                        break;
+                    }
+                }
+                if (!chain.empty() && chain.back() == root) {
+                    std::reverse(chain.begin(), chain.end());
+                    solves += applyLookAt(skeleton, pose, chain, target->forward, position, target->weight) ? 1 : 0;
+                }
+            } else if (joint(target->mid, &mid)) {
+                std::vector<glm::mat4> model(skeleton.jointCount());
+                skeleton.localToModel(pose, model);
+                const glm::vec3 pole = target->usePole ? glm::vec3(worldToModel * glm::vec4(target->pole, 1.0f)) : glm::vec3(model[mid][3]);
+                solves += applyTwoBone(skeleton, pose, root, mid, end, position, pole, target->weight) ? 1 : 0;
+            }
+        }
+    }
+    return solves;
 }
 
 } // namespace
@@ -312,7 +384,13 @@ void AnimationRuntime::update(double dt) {
         if (!pose.matrices || pose.matrices->size() != joints) {
             pose.matrices = std::make_shared<std::vector<glm::mat4>>(joints);
         }
-        animator.skinMatrices(*pose.matrices);
+        const int64_t ik = applyIk(reg, entity, binding, groundProbe_, static_cast<float>(dt));
+        if (ik > 0) {
+            stats_.ikSolves += ik;
+            animator.skeleton().skinMatrices(binding.ikPose, *pose.matrices);
+        } else {
+            animator.skinMatrices(*pose.matrices);
+        }
         const AnimatorStats &now = animator.stats();
         stats_.updates += now.updates - binding.last.updates;
         stats_.clipSamples += now.clipSamples - binding.last.clipSamples;
@@ -336,6 +414,7 @@ void AnimationRuntime::publishStats(FrameStats &out) const {
     out.setCounter("anim.transitions", stats_.transitions);
     out.setCounter("anim.blendspaces", stats_.blendSpaces);
     out.setCounter("anim.rootmotion", stats_.rootMotion);
+    out.setCounter("anim.ik.solves", stats_.ikSolves);
     out.setCounter("anim.runtime.rootApplied", stats_.rootApplied);
     out.setCounter("anim.runtime.animators", stats_.animators);
     out.setCounter("anim.runtime.created", stats_.created);

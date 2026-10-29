@@ -585,6 +585,8 @@ bool Animator::update(float dt) {
 
 std::span<const JointTransform> Animator::pose() const { return impl_->finalPose; }
 
+const Skeleton &Animator::skeleton() const { return *impl_->skeleton; }
+
 bool Animator::skinMatrices(std::span<glm::mat4> out) const { return impl_->skeleton->skinMatrices(impl_->finalPose, out); }
 
 std::span<const AnimFiredEvent> Animator::events() const { return impl_->events; }

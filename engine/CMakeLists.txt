@@ -47,6 +47,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/audio/sound.cpp
     src/audio/stb_vorbis_impl.cpp
     src/anim/clip.cpp
+    src/anim/ik.cpp
     src/anim/skeleton.cpp
     src/core/camera_rig.cpp
     src/core/debug_draw.cpp

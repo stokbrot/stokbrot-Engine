@@ -791,6 +791,12 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - `AnimationRuntime` writes the runtime-only `RootMotion` component: no `CharacterController` = Transform moves; controller = `PlayerRuntime::move` walks `pending` as velocity; `customMovement` = game code uses `game::rootMotionDelta/rootMotionYaw`.
 - Stats `anim.rootmotion`, `anim.runtime.rootApplied`; tests `RootMotion:*`.
 
+### Inverse kinematics (decision 132, Task 13.3c)
+- `stok/anim/ik.hpp`: `solveTwoBone/applyTwoBone` (analytic, pole vector, unreachable = stretched towards the target), `applyLookAt` (chain, per-joint share, max angle), `applyFootIK` (pelvis to the lower foot, legs onto the ground, ankle to the normal). All work on a local pose in model space.
+- Components `IKTarget` (two-bone when `mid` is set, else look-at) and `FootIK`, joint names + world-space targets, editable in the Inspector. `AnimationRuntime` applies them after `Animator::update` to a copy of the pose and skins from it.
+- FootIK needs `AnimationRuntime::setGroundProbe` (the player wires it to `PhysicsRuntime::raycast`); the ground is compared with the entity's origin height.
+- Stat `anim.ik.solves`; Tracy zones `anim.ik.twobone/lookat/foot`; tests `IK:*`.
+
 ## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, decision 056)
 
 - `AudioMixer` (module `audio`, `core` only): `addSound` (decoded `SoundData`, `decodeWav`), a bus tree under `master` (`addBus`, `setBusVolume`, `setBusMuted`; a voice's gain is the product up the tree), `play` / `stop` / `setVoicePosition` / `setVoiceVolume` on `VoiceId`s (generation checked: a stale id is refused), `defineEvent` / `postEvent` (a list of sounds, never the same twice in a row, volume and pitch variation from a seeded RNG, `maxInstances`), `setListener`, and `render(span<float> stereo)`. Output is interleaved stereo float, clamped to -1..1 (clipped samples are counted).

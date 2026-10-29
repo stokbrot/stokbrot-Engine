@@ -282,6 +282,34 @@ struct RootMotion {
     glm::vec3 pending{0.0f};
 };
 
+// Inverse kinematics on an Animator's pose (Task 13.3c, decision 132). Joint names come from the model's skeleton. With `mid` set it is a
+// two-bone chain root -> mid -> end (the end reaches `position`, the bend goes towards `pole` when usePole, else keeps its side); with `mid`
+// empty it is a look-at: the joints from `root` down to `end` turn their `forward` axis to `position`. World space, `weight` 0..1.
+struct IKTarget {
+    std::string root;
+    std::string mid;
+    std::string end;
+    glm::vec3 position{0.0f};
+    glm::vec3 pole{0.0f};
+    bool usePole = false;
+    glm::vec3 forward{0.0f, 0.0f, 1.0f};
+    float weight = 1.0f;
+};
+
+// Feet on the ground (Task 13.3c): a ray under each ankle (through the physics world) moves the pelvis to the lower foot and puts both feet on
+// their ground. Needs the runtime's ground probe (the player sets it); without one the component does nothing.
+struct FootIK {
+    std::string pelvis;
+    std::string leftHip, leftKnee, leftAnkle;
+    std::string rightHip, rightKnee, rightAnkle;
+    float weight = 1.0f;
+    float rayUp = 0.5f;
+    float maxDrop = 0.4f;
+    float maxRaise = 0.4f;
+    float smooth = 15.0f;
+    bool alignFeet = true;
+};
+
 // Runtime only, not saved: the skin matrices of the entity's pose (model * inverse bind, one per
 // joint), written by the animation runtime in Presentation and read by the extraction. The vector
 // is replaced by a new one only when the joint count changes, so draws may point into it.

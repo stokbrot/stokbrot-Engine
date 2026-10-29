@@ -135,3 +135,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [129](129-camera-effects.md) | Depth of field and motion blur: compute passes before TAA | accepted (Task 13.2b) |
 | [130](130-blend-spaces.md) | Blend spaces: 1D/2D weights, phase-synced playhead, `blend` key in controller JSON | accepted (Task 13.3a) |
 | [131](131-root-motion.md) | Root motion: per-state flag, per-stretch extraction, applied via Transform/controller/game code | accepted (Task 13.3b) |
+| [132](132-inverse-kinematics.md) | Inverse kinematics: two-bone + pole, look-at chain, foot IK via a ground probe callback | accepted (Task 13.3c) |
