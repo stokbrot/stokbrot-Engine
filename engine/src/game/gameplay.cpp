@@ -182,6 +182,17 @@ void Gameplay::playSound(std::string_view name, const glm::vec3 &position) {
     }
 }
 
+EntityId Gameplay::spawnPrefab(std::string_view source, const glm::vec3 &position) {
+    STOK_PROFILE_ZONE("spawnPrefab");
+    if (!prefab_) {
+        STOK_LOG_WARN(GameLog, "spawnPrefab {}: no prefab backend", source);
+        return NO_ENTITY;
+    }
+    const EntityId id = prefab_(source, position);
+    prefabsSpawned_ += id != NO_ENTITY ? 1 : 0;
+    return id;
+}
+
 EntityId Gameplay::spawnDecal(const glm::vec3 &position, const glm::vec3 &normal, float size) {
     STOK_PROFILE_ZONE("spawnDecal");
     const float length = glm::length(normal);
@@ -297,6 +308,7 @@ void Gameplay::publishStats(FrameStats &out) const {
     out.setCounter("game.decals", decalSerial_);
     out.setCounter("game.decals.live", static_cast<int64_t>(decals_.size()));
     out.setCounter("game.decals.reused", decalsReused_);
+    out.setCounter("game.prefabs", prefabsSpawned_);
     out.setCounter("game.effects", effectSerial_);
     out.setCounter("game.effects.live", static_cast<int64_t>(effects_.size()));
     out.setCounter("game.navPaths", navPaths_);
@@ -559,6 +571,11 @@ void playSound(World &world, std::string_view name, const glm::vec3 &position) {
     if (Gameplay *g = gameplay(world)) {
         g->playSound(name, position);
     }
+}
+
+EntityId spawnPrefab(World &world, std::string_view source, const glm::vec3 &position) {
+    Gameplay *g = gameplay(world);
+    return g ? g->spawnPrefab(source, position) : NO_ENTITY;
 }
 
 EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size) {

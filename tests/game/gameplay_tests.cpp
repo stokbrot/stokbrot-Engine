@@ -116,6 +116,22 @@ TEST_CASE("Gameplay: a handler may emit and remove handlers while it runs") {
     CHECK(inner == 1);
 }
 
+TEST_CASE("Gameplay: spawnPrefab goes to the prefab backend and is counted") {
+    GameFixture f;
+    CHECK(game::spawnPrefab(f.world, "project://assets/crate.prefab", {1, 0, 0}) == game::NO_ENTITY); // no backend
+    std::string asked;
+    f.gameplay.setPrefabBackend([&](std::string_view source, const glm::vec3 &position) {
+        asked = std::string(source) + "@" + std::to_string(int(position.x));
+        return game::spawn(f.world, "crate", position);
+    });
+    const game::EntityId id = game::spawnPrefab(f.world, "project://assets/crate.prefab", {4, 0, 0});
+    CHECK(id != game::NO_ENTITY);
+    CHECK(asked == "project://assets/crate.prefab@4");
+    stok::FrameStats stats;
+    f.gameplay.publishStats(stats);
+    CHECK(stats.counters().at("game.prefabs") == 1);
+}
+
 TEST_CASE("Gameplay: sounds are logged with their time and go to the backend") {
     GameFixture f;
     std::vector<std::string> heard;

@@ -28,6 +28,7 @@ EditorScene::EditorScene(Renderer &renderer, Vfs &vfs)
     gameplay_.registerSystems();
     game::attachGameplay(world_, &gameplay_);
     connectGameplay(gameplay_, &physics_, &player_, &nav_);
+    connectGameplayPrefabs(gameplay_, world_, vfs_, [this] { return &types_; });
     triggers_ = forwardPhysicsTriggers(world_, gameplay_);
     gameplay_.setUiBackend(overlay_.backend());
     tools_.setPlayControls({[this] { return static_cast<int>(playState_); }, [this] { play(); },

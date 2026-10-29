@@ -935,6 +935,14 @@ the LUT comes from the cvar. Disabled grading is pixel identical to no grading. 
 
 `stok::Localization` (`stok/core/localization.hpp`) reads `project://loc/<lang>.json` (a flat object key -> text; `{0}` placeholders, plural keys `key.one`/`key.other`). The player creates it when a project is open, sets the fallback from the project setting `fallbackLanguage` (default `en`) and the language from the cvar `game.language` (empty or unknown = fallback; a change at run time reloads the language). `UiRuntime::setLocalization` makes the file bridge replace `{{tr:key}}` in every `.rml` it reads and reloads the open documents when `revision()` changes; game code calls `game::tr` / `game::trPlural`. A table that is not a JSON object of strings is refused as a whole. Log category `loc`, Tracy zone `loc setLanguage`, stats `loc.keys`, `loc.missing`, `loc.language_changes`, `loc.lookups`.
 
+### Prefabs (decision 128, Task 13.5)
+
+`stok/scene/prefab.hpp`: `PrefabInstance{source}` on an instance root, `mergePrefabOverrides(old, new, instance)` (overrides = fields that differ
+from the old prefab by child-index path, patched onto the new one), `setPrefabInstanceSource`, `countPrefabOverrides`. `SceneEditing`
+(`createPrefab`, `placePrefab`, `applyPrefab`, `unpackPrefab`) writes `project://assets/<name>.prefab`; the Assets panel lists the files as tiles and a
+drag into the viewport places one. `game::spawnPrefab(world, source, position)` goes to a `PrefabBackend` that `connectGameplayPrefabs` (runtime glue,
+editor and player) fills. Stats `editor.prefab.*`, `game.prefabs`; log category `prefab`; Tracy zones `mergePrefabOverrides`, `apply prefab`, `spawnPrefab`.
+
 ## Phase 11 showcase (`projects/showcase`, `tools/make_showcase_project.py`, `tools/showcase.py`)
 
 A generated demo project of all Phase 11 visuals (scene, glTF shapes, particles, baked lightmaps). `tools/showcase.py` renders deterministic headless OFF/ON screenshots into `docs/showcase/`; gallery, cvars and costs in [SHOWCASE.md](SHOWCASE.md). Windowed: `stok_player --project projects/showcase`.

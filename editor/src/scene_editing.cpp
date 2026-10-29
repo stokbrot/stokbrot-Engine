@@ -5,12 +5,16 @@
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
+#include "stok/scene/prefab.hpp"
 #include "stok/scene/serialization.hpp"
 #include "stok/scene/transform.hpp"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <iterator>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
 
@@ -392,6 +396,200 @@ Entity SceneEditing::duplicateNow(Entity entity) {
     return copy;
 }
 
+// ---- Task 13.5: prefabs (decision 128) ----
+
+namespace {
+
+bool readTextFile(const std::filesystem::path &path, std::string *out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool writeTextFile(const std::filesystem::path &path, const std::string &text) {
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return static_cast<bool>(out);
+}
+
+} // namespace
+
+std::filesystem::path SceneEditing::prefabPath(std::string_view source) const {
+    constexpr std::string_view PREFIX = "project://";
+    if (source.substr(0, PREFIX.size()) != PREFIX || projectRoot_.empty()) {
+        return {};
+    }
+    return projectRoot_ / std::string(source.substr(PREFIX.size()));
+}
+
+std::string SceneEditing::prefabSource(Entity entity) const {
+    if (entity == entt::null || !world_.registry().valid(entity)) {
+        return {};
+    }
+    const PrefabInstance *instance = world_.registry().try_get<PrefabInstance>(entity);
+    return instance != nullptr ? instance->source : std::string();
+}
+
+bool SceneEditing::addPrefabInstanceNow(Entity entity, std::string_view source) {
+    world_.registry().emplace_or_replace<PrefabInstance>(entity, PrefabInstance{std::string(source)});
+    return true;
+}
+
+int SceneEditing::prefabOverrides(Entity instance) const {
+    const std::string source = prefabSource(instance);
+    std::string old;
+    if (source.empty() || !readTextFile(prefabPath(source), &old)) {
+        return 0;
+    }
+    return std::max(0, countPrefabOverrides(old, savePrefabToString(const_cast<World &>(world_), types_, instance)));
+}
+
+bool SceneEditing::createPrefab(Entity entity, std::string_view name, std::string *error) {
+    STOK_PROFILE_ZONE("create prefab");
+    if (entity == entt::null || !world_.registry().valid(entity)) {
+        fail(error, "no entity to make a prefab of");
+        return false;
+    }
+    if (!prefabSource(entity).empty()) {
+        fail(error, "the entity is an instance of a prefab already");
+        return false;
+    }
+    std::string clean;
+    for (const char c : name) {
+        clean += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') ? c : '_';
+    }
+    if (clean.empty()) {
+        fail(error, "the prefab needs a name");
+        return false;
+    }
+    const std::string source = "project://assets/" + clean + ".prefab";
+    const std::filesystem::path path = prefabPath(source);
+    std::error_code ec;
+    if (path.empty() || std::filesystem::exists(path, ec)) {
+        fail(error, path.empty() ? "no project folder" : "assets/" + clean + ".prefab exists already");
+        return false;
+    }
+    std::string problem;
+    const std::string text = setPrefabInstanceSource(savePrefabToString(world_, types_, entity), "", &problem);
+    if (text.empty() || !writeTextFile(path, text)) {
+        fail(error, text.empty() ? problem : "cannot write " + path.string());
+        return false;
+    }
+    recorded([&] { return addPrefabInstanceNow(entity, source); });
+    ++prefabsCreated_;
+    STOK_LOG_INFO(Editor, "created prefab {} from {}", source, label(entity));
+    return true;
+}
+
+Entity SceneEditing::placePrefab(std::string_view source, const glm::vec3 &position, Entity parent, std::string *error) {
+    STOK_PROFILE_ZONE("place prefab");
+    std::string text, problem;
+    if (!readTextFile(prefabPath(source), &text)) {
+        fail(error, "cannot read " + std::string(source));
+        return entt::null;
+    }
+    text = setPrefabInstanceSource(text, source, &problem);
+    Entity root = entt::null;
+    recorded([&] {
+        if (text.empty() || !instantiatePrefabFromString(world_, types_, text, source, parent, &root, &problem)) {
+            return false;
+        }
+        types_.setField(world_.registry(), root, "Transform", "position", FieldValue{position}, nullptr);
+        select(root);
+        return true;
+    });
+    if (root == entt::null) {
+        fail(error, problem);
+        return entt::null;
+    }
+    ++prefabsPlaced_;
+    STOK_LOG_INFO(Editor, "placed prefab {}", source);
+    return root;
+}
+
+bool SceneEditing::applyPrefab(Entity instance, std::string *error) {
+    STOK_PROFILE_ZONE("apply prefab");
+    const std::string source = prefabSource(instance);
+    if (source.empty()) {
+        fail(error, "the entity is not the root of a prefab instance");
+        return false;
+    }
+    const std::filesystem::path path = prefabPath(source);
+    std::string oldText, problem;
+    if (!readTextFile(path, &oldText)) {
+        fail(error, "cannot read " + source);
+        return false;
+    }
+    const std::string newText = setPrefabInstanceSource(savePrefabToString(world_, types_, instance), "", &problem);
+    if (newText.empty()) {
+        fail(error, problem);
+        return false;
+    }
+    std::vector<Entity> others;
+    for (const auto [entity, component] : world_.registry().view<PrefabInstance>().each()) {
+        if (entity != instance && component.source == source) {
+            others.push_back(entity);
+        }
+    }
+    // merge everything first: nothing changes when one instance cannot be merged
+    std::vector<std::pair<Entity, std::string>> merged;
+    for (const Entity other : others) {
+        std::string text = mergePrefabOverrides(oldText, newText, savePrefabToString(world_, types_, other), &problem);
+        text = text.empty() ? text : setPrefabInstanceSource(text, source, &problem);
+        if (text.empty()) {
+            fail(error, problem);
+            return false;
+        }
+        merged.emplace_back(other, std::move(text));
+    }
+    if (!writeTextFile(path, newText)) {
+        fail(error, "cannot write " + path.string());
+        return false;
+    }
+    recorded([&] {
+        for (auto &[other, text] : merged) {
+            const bool wasSelected = isSelected(other);
+            const Entity parent = parentOf(world_, other);
+            const Transform *oldTransform = world_.registry().try_get<Transform>(other);
+            const glm::vec3 oldPosition = oldTransform != nullptr ? oldTransform->position : glm::vec3(0.0f);
+            Entity fresh = entt::null;
+            if (!instantiatePrefabFromString(world_, types_, text, source, parent, &fresh, &problem)) {
+                STOK_LOG_ERROR(Editor, "apply prefab: {}", problem);
+                continue;
+            }
+            destroyEntityNow(other);
+            // where an instance stands is never taken from the prefab: the applied root was moved to wherever it was edited
+            types_.setField(world_.registry(), fresh, "Transform", "position", FieldValue{oldPosition}, nullptr);
+            if (wasSelected) {
+                addToSelection(fresh);
+            }
+            ++prefabInstancesUpdated_;
+        }
+        return true;
+    });
+    ++prefabsApplied_;
+    STOK_LOG_INFO(Editor, "applied {} to {} other instances", source, merged.size());
+    return true;
+}
+
+bool SceneEditing::unpackPrefab(Entity instance, std::string *error) {
+    if (prefabSource(instance).empty()) {
+        fail(error, "the entity is not the root of a prefab instance");
+        return false;
+    }
+    recorded([&] {
+        world_.registry().remove<PrefabInstance>(instance);
+        return true;
+    });
+    ++prefabsUnpacked_;
+    return true;
+}
+
 Entity SceneEditing::createEntityNow(std::string name, Entity parent) {
     const Entity entity = world_.create();
     entt::registry &reg = world_.registry();
@@ -735,6 +933,11 @@ void SceneEditing::clearHistory() {
 
 void SceneEditing::publishStats(FrameStats &stats) const {
     stats.setCounter("editor.selection.count", static_cast<int64_t>(selection().size()));
+    stats.setCounter("editor.prefab.created", prefabsCreated_);
+    stats.setCounter("editor.prefab.placed", prefabsPlaced_);
+    stats.setCounter("editor.prefab.applied", prefabsApplied_);
+    stats.setCounter("editor.prefab.instances_updated", prefabInstancesUpdated_);
+    stats.setCounter("editor.prefab.unpacked", prefabsUnpacked_);
     stats.setCounter("editor.clipboard.copies", copied_);
     stats.setCounter("editor.clipboard.pastes", pasted_);
     stats.setCounter("editor.edits", edits_);

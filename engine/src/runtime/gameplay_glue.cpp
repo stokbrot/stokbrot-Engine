@@ -1,10 +1,18 @@
 #include "stok/runtime/gameplay_glue.hpp"
 
+#include "stok/core/log.hpp"
+#include "stok/core/vfs.hpp"
+#include "stok/scene/components.hpp"
+#include "stok/scene/reflection.hpp"
+#include "stok/scene/serialization.hpp"
+
 #include <utility>
 
 namespace stok {
 
 namespace {
+
+STOK_DEFINE_LOG_CATEGORY(GameplayGlueLog, "gameplay")
 
 // Task 13.3d (decision 124): the physics functions of the facade. Bodies carry their entity id as user data.
 void connectPhysicsBackend(game::Gameplay &gameplay, PhysicsRuntime &runtime, PlayerRuntime *player) {
@@ -195,6 +203,21 @@ void connectGameplayAudio(game::Gameplay &gameplay, AudioRuntime &audio) {
     AudioRuntime *raw = &audio;
     gameplay.setSoundBackend(
         [raw](std::string_view name, const glm::vec3 &position) { raw->play(name, position); });
+}
+
+void connectGameplayPrefabs(game::Gameplay &gameplay, World &world, Vfs &vfs, std::function<TypeRegistry *()> types) {
+    gameplay.setPrefabBackend([&world, &vfs, types = std::move(types)](std::string_view source, const glm::vec3 &position) -> game::EntityId {
+        TypeRegistry *registry = types();
+        std::string error;
+        const std::optional<std::string> text = vfs.readText(source, &error);
+        Entity root = entt::null;
+        if (registry == nullptr || !text || !instantiatePrefabFromString(world, *registry, *text, source, entt::null, &root, &error)) {
+            STOK_LOG_ERROR(GameplayGlueLog, "spawnPrefab {}: {}", source, registry == nullptr ? "no component registry yet" : error);
+            return game::NO_ENTITY;
+        }
+        world.registry().get<Transform>(root).position = position;
+        return static_cast<game::EntityId>(root);
+    });
 }
 
 EventBus::Subscription forwardPhysicsTriggers(World &world, game::Gameplay &gameplay) {

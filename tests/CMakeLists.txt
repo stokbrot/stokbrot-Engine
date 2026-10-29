@@ -116,6 +116,7 @@ add_executable(stok_tests
     runtime/save_game_tests.cpp
     scene/reflection_tests.cpp
     scene/serialization_tests.cpp
+    scene/prefab_tests.cpp
     scene/transform_tests.cpp
     scene/game_component_tests.cpp
     scene/data_reflection_tests.cpp

@@ -1,13 +1,18 @@
 #include "viewport_tools.hpp"
 
 #include "stok/core/frame_stats.hpp"
+#include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
+#include "asset_browser.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/transform.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
+
+STOK_DECLARE_LOG_CATEGORY(Editor)
 
 namespace stok::editor {
 

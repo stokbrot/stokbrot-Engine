@@ -555,6 +555,7 @@ int main(int argc, char **argv) {
             return;
         }
         scene = std::make_unique<EditorScene>(*renderer, vfs);
+        scene->editing().setProjectRoot(project->rootDirectory());
         scene->setAudioDevice(
             !options.headless); // Task 13.1: Play makes sound only in a shown editor
         std::string error;
@@ -1279,6 +1280,36 @@ int main(int argc, char **argv) {
                 }
                 scene->editing().setFieldOnSelection("Transform", "position", position, &error);
                 scene->editing().endGesture();
+            } else if (scene && (what == "scale_selection" || what == "create_prefab" || what == "place_prefab" || what == "apply_prefab" ||
+                                 what == "unpack_prefab")) { // tests (Task 13.5)
+                const auto vec3 = [](const std::string &text) {
+                    glm::vec3 value(0.0f);
+                    size_t at = 0;
+                    for (int axis = 0; axis < 3 && at <= text.size(); ++axis) {
+                        const size_t comma = std::min(text.find(',', at), text.size());
+                        value[axis] = std::stof(text.substr(at, comma - at));
+                        at = comma + 1;
+                    }
+                    return value;
+                };
+                SceneEditing &editing = scene->editing();
+                if (what == "scale_selection") {
+                    editing.setFieldOnSelection("Transform", "scale", vec3(test.arg), &error);
+                    editing.endGesture();
+                } else if (what == "create_prefab") {
+                    editing.createPrefab(editing.selected(), test.arg, &error);
+                } else if (what == "place_prefab") { // NAME or NAME@x,y,z
+                    const size_t at = test.arg.find('@');
+                    editing.placePrefab("project://assets/" + test.arg.substr(0, at) + ".prefab",
+                                        at == std::string::npos ? glm::vec3(0.0f) : vec3(test.arg.substr(at + 1)), entt::null, &error);
+                } else if (what == "apply_prefab") {
+                    editing.applyPrefab(editing.selected(), &error);
+                } else {
+                    editing.unpackPrefab(editing.selected(), &error);
+                }
+                if (!error.empty()) {
+                    STOK_LOG_ERROR(Editor, "--test-do {}: {}", what, error);
+                }
             } else if (scene && what == "copy") { // tests: the clipboard is a string here (no window)
                 testClipboard = scene->editing().copySelection();
             } else if (scene && what == "paste") {

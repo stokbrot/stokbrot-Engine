@@ -5,6 +5,7 @@
 #include "stok/scene/world.hpp"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -95,6 +96,23 @@ public:
     // Task 13.5: a copy of the entity and its subtree (new Ids, name + " (copy)", same parent) as
     // one undo step; entt::null when refused.
     Entity duplicate(Entity entity);
+    // Task 13.5 (decision 128): prefabs. `project://` in a prefab source is this folder; set it before any of the calls below.
+    void setProjectRoot(std::filesystem::path root) { projectRoot_ = std::move(root); }
+    // Writes the entity and its subtree to project://assets/<name>.prefab (refused when the file exists) and makes the entity an instance
+    // of it (a PrefabInstance on its root). The file write is not undone by undo, the change of the scene is.
+    bool createPrefab(Entity entity, std::string_view name, std::string *error);
+    // A new instance of the prefab `source` (e.g. "project://assets/crate.prefab") at `position` below `parent`, selected; ONE undo step.
+    Entity placePrefab(std::string_view source, const glm::vec3 &position, Entity parent, std::string *error);
+    // Writes the instance (the root of one) into its prefab file and updates every other instance of that file in the scene, keeping their
+    // overrides (fields that differ from the old prefab, see mergePrefabOverrides); ONE undo step for the scene.
+    bool applyPrefab(Entity instance, std::string *error);
+    // The entity stops being an instance (its children stay); ONE undo step.
+    bool unpackPrefab(Entity instance, std::string *error);
+    // The prefab file of an instance root, empty for any other entity.
+    std::string prefabSource(Entity entity) const;
+    // How many fields of this instance differ from its prefab file (0 for a plain entity).
+    int prefabOverrides(Entity instance) const;
+
     // Makes `child` a child of `parent` (entt::null: a root), keeping its local transform; refused
     // for a cycle or a dead entity.
     bool reparent(Entity child, Entity parent, std::string *error);
@@ -145,7 +163,7 @@ public:
 
     // editor.edits (accepted setField), editor.edits.refused, editor.entities.created/.destroyed,
     // editor.components.added/.removed, editor.entities.reparented, editor.undo.steps (entries),
-    // editor.undo.undone, editor.undo.redone, editor.selection.count, editor.clipboard.copies/.pastes
+    // editor.undo.undone, editor.undo.redone, editor.selection.count, editor.clipboard.copies/.pastes, editor.prefab.created/.placed/.applied/.instances_updated/.unpacked
     void publishStats(FrameStats &stats) const;
 
 private:
@@ -170,6 +188,8 @@ private:
     bool recorded(F &&change);
     Entity createEntityNow(std::string name, Entity parent);
     Entity duplicateNow(Entity entity);
+    std::filesystem::path prefabPath(std::string_view source) const;
+    bool addPrefabInstanceNow(Entity entity, std::string_view source);
     std::vector<Entity> selectedRoots() const; // selected entities without a selected ancestor
     void undoOne();
     void redoOne();
@@ -184,6 +204,8 @@ private:
     int64_t activeGroup_ = 0;  // set between beginEditGroup and endEditGroup
     int64_t gestureGroup_ = 0; // the group of the current gesture, 0 until the first grouped edit
     int64_t groupCounter_ = 0;
+    std::filesystem::path projectRoot_;
+    int64_t prefabsCreated_ = 0, prefabsPlaced_ = 0, prefabsApplied_ = 0, prefabInstancesUpdated_ = 0, prefabsUnpacked_ = 0;
     int64_t copied_ = 0;
     int64_t pasted_ = 0;
     std::vector<Command> history_;

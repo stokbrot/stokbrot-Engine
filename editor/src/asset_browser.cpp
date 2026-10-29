@@ -14,6 +14,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <unordered_set>
 
 STOK_DECLARE_LOG_CATEGORY(Editor)
@@ -197,6 +198,65 @@ void AssetBrowser::drawUiTiles(const std::string &filter) {
     }
 }
 
+// Prefabs (assets/*.prefab) are not assets either: tiles you drag into the viewport (payload "stok.prefab" = the source path).
+void AssetBrowser::drawPrefabTiles(const std::string &filter) {
+    std::vector<std::string> names;
+    std::error_code ec;
+    if (!create_.projectRoot.empty()) {
+        for (const auto &entry : std::filesystem::directory_iterator(create_.projectRoot / "assets", ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".prefab") {
+                const std::string name = entry.path().stem().string();
+                if (filter.empty() || name.find(filter) != std::string::npos) {
+                    names.push_back(name);
+                }
+            }
+        }
+    }
+    std::sort(names.begin(), names.end());
+    if (names.empty() || (typeFilter_ >= 1 && typeFilter_ <= 3)) {
+        return;
+    }
+    ImGui::Separator();
+    ImGui::TextDisabled("Prefabs (drag into the viewport)");
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+    const float labelHeight = ImGui::GetTextLineHeight();
+    const int columns = std::max(1, static_cast<int>((ImGui::GetContentRegionAvail().x + spacing) / (tileSize_ + spacing)));
+    int index = 0;
+    for (const std::string &name : names) {
+        if (index % columns != 0) {
+            ImGui::SameLine();
+        }
+        ImGui::PushID(name.c_str());
+        ImGui::BeginGroup();
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImGui::InvisibleButton("prefab_tile", ImVec2(tileSize_, tileSize_ + labelHeight + 2.0f));
+        const bool hovered = ImGui::IsItemHovered();
+        const std::string source = "project://assets/" + name + ".prefab";
+        if (ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload(PREFAB_PAYLOAD, source.c_str(), source.size() + 1);
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        ImDrawList *list = ImGui::GetWindowDrawList();
+        const ImVec2 corner(origin.x + tileSize_, origin.y + tileSize_);
+        list->AddRectFilled(origin, corner, IM_COL32(60, 86, 120, 255), 4.0f);
+        const ImVec2 size = ImGui::CalcTextSize("Prefab");
+        list->AddText(ImVec2(origin.x + (tileSize_ - size.x) * 0.5f, origin.y + (tileSize_ - size.y) * 0.5f), IM_COL32(200, 205, 215, 255), "Prefab");
+        if (hovered) {
+            list->AddRect(origin, corner, IM_COL32(170, 175, 190, 255), 4.0f, 0, 2.0f);
+        }
+        list->PushClipRect(ImVec2(origin.x, corner.y + 2.0f), ImVec2(corner.x, corner.y + 2.0f + labelHeight), true);
+        list->AddText(ImVec2(origin.x + 2.0f, corner.y + 2.0f), IM_COL32(220, 222, 228, 255), name.c_str());
+        list->PopClipRect();
+        if (hovered) {
+            ImGui::SetItemTooltip("%s", source.c_str());
+        }
+        ImGui::EndGroup();
+        ImGui::PopID();
+        ++index;
+    }
+}
+
 void AssetBrowser::draw() {
     STOK_PROFILE_ZONE("asset browser panel");
     if (ImGui::SmallButton("Create")) {
@@ -355,6 +415,7 @@ void AssetBrowser::draw() {
         it = visible.contains(it->first) ? std::next(it) : thumbnails_.erase(it);
     }
     drawUiTiles(filterText_);
+    drawPrefabTiles(filterText_);
     if (ImGui::BeginPopupContextWindow("create_empty", ImGuiPopupFlags_MouseButtonRight | ImGuiPopupFlags_NoOpenOverItems)) {
         ImGui::TextDisabled("Create");
         drawCreateItems();

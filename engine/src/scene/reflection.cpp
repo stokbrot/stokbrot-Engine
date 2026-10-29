@@ -5,6 +5,7 @@
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
 #include "stok/scene/data_reflection.hpp"
+#include "stok/scene/prefab.hpp"
 
 #include <algorithm>
 
@@ -538,6 +539,10 @@ void registerBuiltinComponents(TypeRegistry &registry) {
         .field("speed", &AnimatorComponent::speed)
         .range(0.0, 10.0)
         .step(0.05);
+    registry.registerComponent<PrefabInstance>("PrefabInstance")
+        .field("source", &PrefabInstance::source)
+        .tooltip("The .prefab this entity is an instance of (Task 13.5)")
+        .readOnly();
     registry.registerComponent<Static>("Static");
     registry.registerComponent<Saved>("Saved");
 }

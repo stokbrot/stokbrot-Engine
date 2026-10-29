@@ -398,6 +398,35 @@ with tempfile.TemporaryDirectory() as tmp:
           c.get("editor.undo.undone") == 1 and c.get("editor.clipboard.copies") == 1 and c.get("editor.clipboard.pastes") == 1
           and c.get("editor.selection.count") == 3 and c.get("scene.entities", 0) >= 6, str({k: v for k, v in c.items() if k.startswith("editor.") or k == "scene.entities"}))
 
+    # Task 13.5: Create Prefab from a cube, place a second instance, move it (an override), scale the first one and apply: the second
+    # instance gets the new scale and keeps its position
+    prefab_dir = projects / "PrefabProject"
+    shutil.copytree(projects / "CubeProject", prefab_dir, ignore=shutil.ignore_patterns(".cache"))
+    (prefab_dir / "CubeProject.stokproj").rename(prefab_dir / "PrefabProject.stokproj")
+    prefab_run = run(*common, "--project", str(prefab_dir / "PrefabProject.stokproj"), "--frames", "40",
+                     "--test-do", "3:add_cube", "--test-do", "4:create_prefab:crate", "--test-do", "6:place_prefab:crate@3,0,0",
+                     "--test-do", "8:move_selection:9,0,0", "--test-do", "10:select:Cube", "--test-do", "11:scale_selection:2,2,2",
+                     "--test-do", "12:apply_prefab", "--test-do", "14:save_as:scenes/prefab_made",
+                     "--test-do", "16:undo", "--test-do", "18:select:Cube", "--test-do", "19:unpack_prefab")
+    c = counters(stats)
+    check("prefab run exits 0 with no validation messages and no log errors",
+          prefab_run.returncode == EXIT_OK and c.get("gpu.validation.errors") == 0 and c.get("log.errors") == 0, prefab_run.stdout + prefab_run.stderr)
+    check("one prefab was created, one placed, one applied that updated the other instance, one unpacked",
+          c.get("editor.prefab.created") == 1 and c.get("editor.prefab.placed") == 1 and c.get("editor.prefab.applied") == 1
+          and c.get("editor.prefab.instances_updated") == 1 and c.get("editor.prefab.unpacked") == 1,
+          str({k: v for k, v in c.items() if k.startswith("editor.prefab")}))
+    check("the prefab file exists", (prefab_dir / "assets" / "crate.prefab").exists())
+    saved = json.loads((prefab_dir / "scenes" / "prefab_made.scene").read_text(encoding="utf-8"))
+    cubes = [e["components"] for e in saved.get("entities", []) if e.get("components", {}).get("Name", {}).get("value") == "Cube"]
+    placed = next((e for e in cubes if e["Transform"]["position"] == [9.0, 0.0, 0.0]), {})
+    original = next((e for e in cubes if e["Transform"]["position"] != [9.0, 0.0, 0.0] and "PrefabInstance" in e), {}) # CubeProject has its own Cube
+    check("the placed instance has the new scale from the apply and keeps its moved position",
+          placed.get("Transform", {}).get("scale") == [2.0, 2.0, 2.0] and placed.get("Transform", {}).get("position") == [9.0, 0.0, 0.0],
+          str(placed.get("Transform")))
+    check("both entities are instances of the prefab",
+          placed.get("PrefabInstance", {}).get("source") == "project://assets/crate.prefab"
+          and original.get("PrefabInstance", {}).get("source") == "project://assets/crate.prefab", str((placed.get("PrefabInstance"), original.get("PrefabInstance"))))
+
     # Task 12.2: File > Export Game runs `stok_cooker export --zip` as a child process; the headless run waits for it
     export_dir = tmp / "editor_export"
     export_run = run(*common, "--project", str(files_dir / "FilesProject.stokproj"), "--frames", "10", "--test-do", f"3:export:{export_dir}", timeout=600)

@@ -35,6 +35,7 @@ namespace stok::editor {
 class AssetBrowser {
   public:
     static constexpr const char *PAYLOAD = "stok.asset";
+    static constexpr const char *PREFAB_PAYLOAD = "stok.prefab"; // the prefab source path (Task 13.5)
     static constexpr size_t MAX_THUMBNAILS = 64; // the renderer has 256 texture slots in all
 
     // All four must outlive the browser.
@@ -81,6 +82,7 @@ class AssetBrowser {
     void addToScene(const AssetRecord &record);
     void drawCreateItems();
     void drawUiTiles(const std::string &filter);
+    void drawPrefabTiles(const std::string &filter);
     void drawCreateDialog();
     // U5: the confirm windows of the tile menu (Delete... goes to the Recycle Bin, with its .meta and cooked file)
     void drawFileDialogs();

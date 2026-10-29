@@ -105,6 +105,12 @@ Keys never act while a text box has the keyboard or while you fly (right/middle 
 * The editor does not run the game's own systems differently from the player: Play uses the same fixed-tick /
   frame loop, and both connect physics, navigation and audio to the façade through `stok/runtime/gameplay_glue.hpp` (decision 108).
 
+## 6b. Prefabs
+
+Hierarchy right click > **Create Prefab** writes `assets/<name>.prefab` and the entity becomes an instance (tag `prefab`). Prefabs show as tiles in the
+Assets panel; drag one into the viewport to place it. Change one instance and choose **Apply to Prefab**: every other instance is updated and keeps its
+own changed fields (for example its position). **Unpack Prefab** cuts the link. Children added to an instance are not kept by Apply.
+
 ## 7. Cooking, the Assets panel and the console
 
 * Anything you put under `assets/` is scanned (`.meta` files with the GUIDs are written next to the sources) and

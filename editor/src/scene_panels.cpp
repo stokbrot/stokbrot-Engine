@@ -2,6 +2,7 @@
 
 #include "gizmo.hpp"
 #include "stok/core/guid.hpp"
+#include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
 
@@ -13,6 +14,8 @@
 #include <cctype>
 #include <cstring>
 #include <string_view>
+
+STOK_DECLARE_LOG_CATEGORY(Editor)
 
 namespace stok::editor {
 
@@ -201,10 +204,40 @@ void ScenePanels::drawHierarchy() {
             if (ImGui::MenuItem("Delete")) {
                 toDestroy = row.entity;
             }
+            ImGui::Separator();
+            if (editing_.prefabSource(row.entity).empty()) {
+                if (ImGui::MenuItem("Create Prefab")) {
+                    const std::string base = editing_.label(row.entity);
+                    std::string error;
+                    for (int n = 0; n < 100; ++n) {
+                        error.clear();
+                        if (editing_.createPrefab(row.entity, n == 0 ? base : base + std::to_string(n), &error) || error.find("exists") == std::string::npos) {
+                            break;
+                        }
+                    }
+                    if (!error.empty()) {
+                        STOK_LOG_ERROR(Editor, "create prefab: {}", error);
+                    }
+                }
+            } else {
+                if (ImGui::MenuItem("Apply to Prefab")) {
+                    std::string error;
+                    if (!editing_.applyPrefab(row.entity, &error)) {
+                        STOK_LOG_ERROR(Editor, "apply prefab: {}", error);
+                    }
+                }
+                if (ImGui::MenuItem("Unpack Prefab")) {
+                    std::string error;
+                    editing_.unpackPrefab(row.entity, &error);
+                }
+            }
             ImGui::EndPopup();
         }
         // kind tag and child count, right-aligned and dim
         std::string tag = kindTag(editing_.world().registry(), row.entity);
+        if (!editing_.prefabSource(row.entity).empty()) {
+            tag = "prefab" + std::string(tag.empty() ? "" : " | " + tag);
+        }
         if (children > 0) {
             tag += (tag.empty() ? "" : " | ") + std::to_string(children);
         }

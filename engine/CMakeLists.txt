@@ -127,6 +127,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/scene/reflection.cpp
     src/scene/data_reflection.cpp
     src/scene/serialization.cpp
+    src/scene/prefab.cpp
     src/scene/transform.cpp
     src/scene/world.cpp)
 add_library(stok::engine ALIAS stok_engine)

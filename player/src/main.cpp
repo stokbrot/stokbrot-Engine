@@ -672,6 +672,7 @@ int main(int argc, char **argv) {
                 1, std::get<int64_t>(cvars.info("render.decals.max")->value)))); // Task 11.5
             stok::connectGameplay(*gameplay, &*physics, &*player,
                                   &*nav); // raycast, nav path (look backends too: decision 108)
+            stok::connectGameplayPrefabs(*gameplay, world, vfs, [&typeRegistry] { return typeRegistry ? &*typeRegistry : nullptr; });
             triggerForward = stok::forwardPhysicsTriggers(world, *gameplay);
             gameplay->registerSystems();
             stok::game::attachGameplay(world, &*gameplay);

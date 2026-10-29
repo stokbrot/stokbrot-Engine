@@ -115,6 +115,7 @@ class STOK_API Gameplay {
   public:
     using NavPathBackend = std::function<NavRoute(const glm::vec3 &from, const glm::vec3 &to)>;
     using RaycastBackend = std::function<std::optional<RayHit>(const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, EntityId ignore)>;
+    using PrefabBackend = std::function<EntityId(std::string_view source, const glm::vec3 &position)>; // Task 13.5
     using SoundBackend = std::function<void(std::string_view name, const glm::vec3 &position)>;
     using LookBackend = std::function<glm::vec2()>; // (yaw, pitch) of the player camera, radians
     using LookKickBackend = std::function<void(float yaw, float pitch)>; // turns the player camera by a delta, radians (Task 9.8)
@@ -160,6 +161,8 @@ class STOK_API Gameplay {
     }
     void setNavPathBackend(NavPathBackend backend) { navPath_ = std::move(backend); }
     void setSoundBackend(SoundBackend backend) { sound_ = std::move(backend); }
+    void setPrefabBackend(PrefabBackend backend) { prefab_ = std::move(backend); }
+    EntityId spawnPrefab(std::string_view source, const glm::vec3 &position);
     void setLookBackend(LookBackend backend) { look_ = std::move(backend); }
     void setLookKickBackend(LookKickBackend backend) { lookKick_ = std::move(backend); }
     void kickLook(float yaw, float pitch) const {
@@ -232,7 +235,7 @@ class STOK_API Gameplay {
     const std::vector<std::string> &soundLog() const { return soundLog_; }
 
     // game.timers, game.handlers, game.events_emitted, game.timers_fired, game.sounds, game.raycasts, game.decals (spawned so far), game.decals.live,
-    // game.decals.reused, game.effects (spawned so far), game.effects.live; run value game.sound_log ("name@time,...").
+    // game.decals.reused, game.prefabs (spawnPrefab calls that made an entity), game.effects (spawned so far), game.effects.live; run value game.sound_log ("name@time,...").
     void publishStats(FrameStats &out) const;
 
   private:
@@ -257,6 +260,8 @@ class STOK_API Gameplay {
     mutable int64_t physicsCalls_ = 0;
     NavPathBackend navPath_;
     SoundBackend sound_;
+    PrefabBackend prefab_;
+    int64_t prefabsSpawned_ = 0;
     LookBackend look_;
     LookKickBackend lookKick_;
     UiBackend ui_;
@@ -336,6 +341,9 @@ STOK_API std::vector<EntityId> overlapSphere(World &world, const glm::vec3 &cent
 STOK_API std::vector<EntityId> overlapBox(World &world, const glm::vec3 &center, const glm::vec3 &halfExtents, const glm::quat &rotation = glm::quat(1, 0, 0, 0),
                                           const PhysicsQuery &query = {});
 STOK_API std::vector<QueryHit> raycastAll(World &world, const glm::vec3 &origin, const glm::vec3 &direction, float maxDistance, const PhysicsQuery &query = {});
+// Task 13.5: a new instance of a prefab file (made in the editor: Hierarchy > Create Prefab) at `position`, e.g. "project://assets/crate.prefab".
+// NO_ENTITY (and a logged error) when the file cannot be read or is no prefab, or without gameplay services attached.
+STOK_API EntityId spawnPrefab(World &world, std::string_view source, const glm::vec3 &position);
 // Task 11.5: sticks a decal (the built-in bullet hole, `size` metres wide) on a surface: `normal` is the surface normal at `position` (RayHit::point and
 // ::normal). At most render.decals.max decals live, the oldest is reused. NO_ENTITY without gameplay services attached.
 STOK_API EntityId spawnDecal(World &world, const glm::vec3 &position, const glm::vec3 &normal, float size = 0.25f);

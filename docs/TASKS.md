@@ -291,7 +291,7 @@ Acceptance:
   2. headless fps_game run where an enemy dies: physics.ragdolls == 1, zero errors.
 Human check: yes (a death looks right).
 
-TASK 13.5: Prefabs in the editor
+TASK 13.5: Prefabs in the editor - DONE 2026-10-29 (decision 128; doctest Prefab + editor_smoke; no separate Open Prefab view: edit an instance, Apply; added children not kept; human check open)
 Read first: engine/include/stok/scene/serialization.hpp (prefabs), editor/src/scene_editing.cpp, asset_browser.cpp, scene_panels.cpp,
   docs/EDITOR_TODO.md #8.
 Goal: build once, place many times, change all of them at once.

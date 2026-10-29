@@ -1,0 +1,5 @@
+# 128 - Prefabs in the editor
+
+Decision: a prefab is a `project://assets/<name>.prefab` file (prefab JSON); its instances carry a `PrefabInstance{source}` on the root. Applying an instance writes the file and re-creates every other instance from the NEW prefab with the instance's overrides patched on (`mergePrefabOverrides`: fields that differ from the OLD prefab, found by child-index path, entity references compared as paths).
+Why: path-diffing needs no per-field override list stored in the scene, and a scene stays plain components; the façade spawns with `game::spawnPrefab` through a backend (glue reads the file and instantiates).
+Consequence: no separate Open Prefab view (edit an instance, then Hierarchy > Apply to Prefab); children ADDED to an instance are not kept on apply (and shift the child-index paths, so avoid them); re-created instances may change their sibling order; instances are not synced when a scene loads; the prefab file write is not undone by undo (the scene change is).
