@@ -248,7 +248,7 @@ Acceptance:
   3. ctest --preset dev -R "player_character_scenario|physics_world_scenario|level_scenario" -> unchanged results.
 Out of scope: vehicles, ragdolls (13.4), network prediction. Human check: yes (does a custom controller feel responsive).
 
-TASK 13.3a: Blend spaces
+TASK 13.3a: Blend spaces - DONE 2026-10-29 (decision 130; doctest BlendSpace:, anim_events_scenario blend run; human check of a walk-run blend open)
 Read first: engine/include/stok/anim/animator.hpp, engine/src/anim/animator.cpp, engine/src/runtime/animation_runtime.cpp, decision 070.
 Goal: walk/run/strafe driven by one parameter pair instead of hand-made crossfades.
 Deliverables: 1D and 2D blend spaces as a state kind of the state machine (samples at parameter points, 2D by triangulation, synced

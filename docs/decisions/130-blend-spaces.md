@@ -1,0 +1,5 @@
+# 130 - Blend spaces
+
+Decision: a state of the animator state machine can be a blend space (`AnimStateDesc::blend`, controller JSON key `"blend": {"x": "<float param>", "y": "<float param, omit for 1D>", "samples": [{"clip", "x", "y"}]}`). `stok/anim/blend_space.hpp` computes the weights: 1D is linear between sorted neighbours; 2D triangulates the sample points once (brute-force Delaunay, cocircular overlaps dropped) and uses barycentric weights, and a point outside the hull (or with collinear samples) goes to the nearest edge.
+Why: locomotion needs walk/run/strafe from one or two parameters; a handful of samples makes the O(n^4) build irrelevant and keeps the code dependency-free.
+Consequence: the playhead of a blend state is a phase (0..1) of the weighted mean clip length, every sample clip is sampled at `phase * clip.duration` so footfalls stay in step; events come from the heaviest clip; a blend state fades and exits (`exitTime`) like any other. Stats `anim.blendspaces` (evaluations per frame), Tracy zones `BlendSpace::weights` and `Animator::blendSpace`.

@@ -133,3 +133,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [127](127-localization.md) | Localization: string tables, game.language, {{tr:key}} in RmlUi | accepted (Task 13.8) |
 | [128](128-prefabs.md) | Prefabs in the editor: PrefabInstance, override merge by path | accepted (Task 13.5) |
 | [129](129-camera-effects.md) | Depth of field and motion blur: compute passes before TAA | accepted (Task 13.2b) |
+| [130](130-blend-spaces.md) | Blend spaces: 1D/2D weights, phase-synced playhead, `blend` key in controller JSON | accepted (Task 13.3a) |

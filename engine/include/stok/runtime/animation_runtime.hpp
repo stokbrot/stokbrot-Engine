@@ -25,6 +25,8 @@
 //                   "states": [ { "name": "idle", "clip": "Idle", "speed": 1, "loop": true } ],
 //                   "transitions": [ { "from": "idle", "to": "walk", "duration": 0.2, "exitTime": -1,
 //                                      "conditions": [ { "parameter": "speed", "compare": "greater", "value": 0.1 } ] } ] } ],
+//   A state can be a blend space instead of a clip (Task 13.3a): { "name": "move", "blend": { "x": "speed", "y": "strafe" (omit for 1D),
+//     "samples": [ { "clip": "Walk", "x": 1.5, "y": 0 }, ... ] } }; x and y name float parameters, the samples sit at points of that plane.
 //     "events": [ { "clip": "Walk", "time": 0.25, "name": "footstep" } ] }
 // compare: greater, less, greaterEqual, lessEqual, equal, notEqual, isTrue, isFalse, triggered. See anim/animator.hpp for the semantics.
 
@@ -49,6 +51,7 @@ struct AnimationRuntimeStats {
     int64_t clipSamples = 0;
     int64_t jointsEvaluated = 0;
     int64_t transitions = 0;
+    int64_t blendSpaces = 0; // blend space states evaluated
 };
 
 class STOK_API AnimationRuntime {
@@ -67,7 +70,7 @@ class STOK_API AnimationRuntime {
     class Animator *animatorOf(Entity entity);
 
     AnimationRuntimeStats stats() const { return stats_; }
-    // anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions (summed over the animators) and anim.runtime.*
+    // anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces (summed over the animators) and anim.runtime.*
     void publishStats(FrameStats &out) const;
 
   private:

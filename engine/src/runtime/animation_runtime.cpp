@@ -69,7 +69,18 @@ bool parseController(const json &root, AnimatorDesc *desc, ClipEvents *events, s
             for (const json &s : l.at("states")) {
                 AnimStateDesc state;
                 state.name = s.at("name").get<std::string>();
-                state.clip = s.at("clip").get<std::string>();
+                state.clip = s.value("clip", std::string());
+                if (s.contains("blend")) {
+                    const json &b = s.at("blend");
+                    state.blend.paramX = b.at("x").get<std::string>();
+                    state.blend.paramY = b.value("y", std::string());
+                    for (const json &sample : b.at("samples")) {
+                        state.blend.samples.push_back({sample.at("clip").get<std::string>(), sample.value("x", 0.0f), sample.value("y", 0.0f)});
+                    }
+                } else if (state.clip.empty()) {
+                    *error = std::format("state '{}' has neither a clip nor a blend", state.name);
+                    return false;
+                }
                 state.speed = s.value("speed", 1.0f);
                 state.loop = s.value("loop", true);
                 layer.states.push_back(std::move(state));
@@ -280,6 +291,7 @@ void AnimationRuntime::update(double dt) {
         stats_.clipSamples += now.clipSamples - binding.last.clipSamples;
         stats_.jointsEvaluated += now.jointsEvaluated - binding.last.jointsEvaluated;
         stats_.transitions += now.transitions - binding.last.transitions;
+        stats_.blendSpaces += now.blendSpaceEvals - binding.last.blendSpaceEvals;
         binding.last = now;
         for (const AnimFiredEvent &fired : animator.events()) {
             ++stats_.eventsPublished;
@@ -294,6 +306,7 @@ void AnimationRuntime::publishStats(FrameStats &out) const {
     out.setCounter("anim.jointsEvaluated", stats_.jointsEvaluated);
     out.setCounter("anim.events", stats_.eventsPublished);
     out.setCounter("anim.transitions", stats_.transitions);
+    out.setCounter("anim.blendspaces", stats_.blendSpaces);
     out.setCounter("anim.runtime.animators", stats_.animators);
     out.setCounter("anim.runtime.created", stats_.created);
     out.setCounter("anim.runtime.failed", stats_.failed);

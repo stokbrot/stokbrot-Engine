@@ -17,6 +17,7 @@
 //     on the animator's parameters holds (and, with exitTime, the state has played that far), crossfading over `duration` seconds. Transitions
 //     are tried in declaration order each update; `from` empty means "from any state". A new transition during a crossfade freezes the
 //     blended pose and fades from that one.
+//   * A state is either one clip or a blend space (AnimBlendDesc): several clips weighted by two float parameters, e.g. walk / run by speed.
 //   * Layer 0 is the base (always Override, full weight, whole body). Later layers are applied on top in order: Override blends towards the
 //     layer's pose, Additive adds its difference from the bind pose; `maskRoot` limits a layer to a joint and everything below it.
 //   * Parameters: Float, Bool and Trigger. A trigger set before update() is seen by that update only and then cleared.
@@ -45,11 +46,27 @@ struct AnimCondition {
     float value = 0.0f; // the right-hand side of the float comparisons
 };
 
+// A blend space state (Task 13.3a, decision 130): the clips of `samples` play together, weighted by where the parameter pair (paramX, paramY)
+// lies among the sample points (stok/anim/blend_space.hpp). paramY empty = 1D (the y of the samples is ignored). Phase is synchronised: every
+// clip runs at the same normalised time, the state's length is the weighted mean of the clip lengths.
+struct AnimBlendSample {
+    std::string clip;
+    float x = 0.0f;
+    float y = 0.0f;
+};
+
+struct AnimBlendDesc {
+    std::string paramX;
+    std::string paramY;
+    std::vector<AnimBlendSample> samples;
+};
+
 struct AnimStateDesc {
     std::string name;
-    std::string clip;
+    std::string clip;      // ignored when `blend` has samples
     float speed = 1.0f; // > 0
     bool loop = true;   // false: holds the last frame
+    AnimBlendDesc blend; // samples non-empty: this state is a blend space
 };
 
 struct AnimTransitionDesc {
@@ -89,6 +106,7 @@ struct AnimatorStats {
     int64_t jointsEvaluated = 0;
     int64_t eventsFired = 0;
     int64_t transitions = 0;
+    int64_t blendSpaceEvals = 0; // blend space states evaluated (sampled)
 };
 
 class STOK_API Animator {
@@ -123,7 +141,7 @@ class STOK_API Animator {
     float fadeProgress(size_t layer) const;    // 0..1 while transitioning, else 1
 
     const AnimatorStats &stats() const;
-    // Sets anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions.
+    // Sets anim.updates, anim.clipSamples, anim.jointsEvaluated, anim.events, anim.transitions, anim.blendspaces.
     void reportStats(FrameStats &frameStats) const;
 
   private:

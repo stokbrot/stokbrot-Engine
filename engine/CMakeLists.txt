@@ -40,6 +40,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/core/pak.cpp
     src/core/event_bus.cpp
     src/anim/animator.cpp
+    src/anim/blend_space.cpp
     src/audio/audio_mixer.cpp
     src/nav/nav_crowd.cpp
     src/nav/nav_mesh.cpp

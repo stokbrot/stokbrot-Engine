@@ -779,6 +779,12 @@ a second one does it again; the files are byte-identical and the screenshot matc
 - Level of detail (10.5, decision 085, `MeshDraw::lods`, `Renderer::Impl::prepareDraws`): the colour pass picks the coarsest cooked level within `2^render.lod_bias` pixels of error (`render.lod_force` overrides); shadows, skinned and view-model draws stay at level 0. Stats `render.lod.triangles`, `.triangles0`, `.reduced`.
 - GPU skinning (7.8c, decision 055, `render/skinning.*`, `shaders/skin.slang`): `MeshData::skin` makes a mesh skinnable; `MeshDraw::skinMatrices` + `skinJointCount` (<= 256) deform it in the graph pass `skin` (compute, before ibl) into a per-frame vertex copy that every later pass pulls from. Draws sharing mesh and palette pointer share the copy. Stats `render.skin.instances/vertices/joints/bytes`; test scene `skinned` with golden `skinned_320x180.png`.
 
+### Blend spaces (`stok/anim/blend_space.hpp`, decision 130, Task 13.3a)
+- `AnimStateDesc::blend` (samples non-empty) makes a state a 1D/2D blend space over Float parameters; controller JSON key `"blend": {"x", "y", "samples": [{"clip","x","y"}]}`.
+- `BlendSpace::weights(p)`: 1D linear between neighbours; 2D Delaunay triangles built once, barycentric inside, nearest-edge outside the hull. Weights are non-negative and sum to 1.
+- Phase sync: the playhead is a phase of the weighted mean clip length; each sample clip is sampled at `phase * duration`. Events come from the heaviest clip.
+- Stats `anim.blendspaces`; Tracy zones `BlendSpace::weights`, `Animator::blendSpace`; tests `BlendSpace:*` and the blend run of `anim_events_scenario`.
+
 ## Audio (`stok/audio/`, `stok/platform/audio_output.hpp`, decision 056)
 
 - `AudioMixer` (module `audio`, `core` only): `addSound` (decoded `SoundData`, `decodeWav`), a bus tree under `master` (`addBus`, `setBusVolume`, `setBusMuted`; a voice's gain is the product up the tree), `play` / `stop` / `setVoicePosition` / `setVoiceVolume` on `VoiceId`s (generation checked: a stale id is refused), `defineEvent` / `postEvent` (a list of sounds, never the same twice in a row, volume and pitch variation from a seeded RNG, `maxInstances`), `setListener`, and `render(span<float> stereo)`. Output is interleaved stereo float, clamped to -1..1 (clipped samples are counted).

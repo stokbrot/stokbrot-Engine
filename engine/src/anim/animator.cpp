@@ -1,11 +1,13 @@
 #include "stok/anim/animator.hpp"
 
+#include "stok/anim/blend_space.hpp"
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -19,6 +21,7 @@ struct Animator::Impl {
         AnimParamType type = AnimParamType::Float;
         float value = 0.0f;
     };
+    static constexpr size_t NO_PARAM = ~size_t(0);
     struct CondRt {
         size_t param = 0;
         AnimCompare compare = AnimCompare::Greater;
@@ -29,6 +32,10 @@ struct Animator::Impl {
         const AnimationClip *clip = nullptr;
         float speed = 1.0f;
         bool loop = true;
+        std::optional<BlendSpace> space; // set: a blend space state, `clip` is null
+        std::vector<const AnimationClip *> sampleClips;
+        size_t px = 0;
+        size_t py = NO_PARAM;
     };
     struct TransRt {
         int from = -1; // -1 = any
@@ -46,6 +53,8 @@ struct Animator::Impl {
         std::vector<TransRt> transitions;
         int current = 0;
         float time = 0.0f;
+        float phase = 0.0f; // blend space states: the playhead, 0..1 of the state's current length
+        float previousPhase = 0.0f;
         bool includeStart = true; // the next advance of the current state reports events at its start time too
         int previous = -1;        // the state being faded out (when !frozen)
         float previousTime = 0.0f;
@@ -54,7 +63,7 @@ struct Animator::Impl {
         bool frozen = false; // fade from `frozenPose` instead of a playing state
         float fade = 0.0f;
         float fadeSeconds = 0.0f;
-        std::vector<JointTransform> frozenPose, pose, scratchB;
+        std::vector<JointTransform> frozenPose, pose, scratchB, scratchC;
     };
 
     std::shared_ptr<const Skeleton> skeleton;
@@ -63,6 +72,7 @@ struct Animator::Impl {
     std::vector<Layer> layers;
     std::vector<JointTransform> finalPose;
     std::vector<AnimFiredEvent> events;
+    std::vector<float> weights; // of the blend space state evaluated last
     AnimatorStats stats;
 
     Param *findParam(std::string_view name) {
@@ -91,34 +101,92 @@ struct Animator::Impl {
         return false;
     }
 
-    void fire(const Layer &layer, const StateRt &state, float t0, float t1, bool includeStart) {
-        state.clip->eventsBetween(t0, t1, includeStart, [&](const AnimationEvent &e) {
-            events.push_back({e.name, layer.name, state.name, state.clip->name(), e.time});
+    void evalWeights(const StateRt &state) {
+        state.space->weights({params[state.px].value, state.py != NO_PARAM ? params[state.py].value : 0.0f}, weights);
+    }
+
+    // the state's length in seconds; a blend space state leaves its weights in `weights`
+    float durationOf(const StateRt &state) {
+        if (!state.space) {
+            return state.clip->duration();
+        }
+        evalWeights(state);
+        float d = 0.0f;
+        for (size_t i = 0; i < weights.size(); ++i) {
+            d += weights[i] * state.sampleClips[i]->duration();
+        }
+        return d;
+    }
+
+    // a blend space reports the events of its heaviest clip (times mapped from the blended length to that clip's)
+    void fire(const Layer &layer, const StateRt &state, float duration, float t0, float t1, bool includeStart) {
+        const AnimationClip *clip = state.clip;
+        float scale = 1.0f;
+        if (state.space) {
+            clip = state.sampleClips[static_cast<size_t>(std::max_element(weights.begin(), weights.end()) - weights.begin())];
+            scale = clip->duration() / duration;
+        }
+        clip->eventsBetween(std::min(t0 * scale, clip->duration()), std::min(t1 * scale, clip->duration()), includeStart, [&](const AnimationEvent &e) {
+            events.push_back({e.name, layer.name, state.name, clip->name(), e.time});
             ++stats.eventsFired;
         });
     }
 
+    void advance(const Layer &layer, const StateRt &state, float &time, bool &includeStart, float dt, float &phase) {
+        const float duration = durationOf(state);
+        if (state.space) { // the playhead is kept as a phase so changing weights (a changing length) do not make it jump
+            time = phase * duration;
+        }
+        advanceSeconds(layer, state, duration, time, includeStart, dt);
+        if (state.space) {
+            phase = time / duration;
+        }
+    }
+
+    void sampleState(const StateRt &state, float time, float phase, std::vector<JointTransform> &out, std::vector<JointTransform> &tmp) {
+        if (!state.space) {
+            state.clip->sample(*skeleton, time, out);
+            ++stats.clipSamples;
+            return;
+        }
+        STOK_PROFILE_ZONE("Animator::blendSpace");
+        ++stats.blendSpaceEvals;
+        evalWeights(state);
+        float accumulated = 0.0f;
+        for (size_t i = 0; i < weights.size(); ++i) {
+            const float w = weights[i];
+            if (w <= 1e-5f) {
+                continue;
+            }
+            const AnimationClip &clip = *state.sampleClips[i];
+            clip.sample(*skeleton, phase * clip.duration(), accumulated == 0.0f ? out : tmp);
+            ++stats.clipSamples;
+            if (accumulated != 0.0f) {
+                blendPoses(out, tmp, w / (accumulated + w), out);
+            }
+            accumulated += w;
+        }
+    }
+
     // moves a playhead by dt * speed, reporting the events it passes; loops wrap, others hold the end
-    void advance(const Layer &layer, const StateRt &state, float &time, bool &includeStart, float dt) {
-        const float duration = state.clip->duration();
-        float remaining = dt * state.speed;
+    void advanceSeconds(const Layer &layer, const StateRt &state, float duration, float &time, bool &includeStart, float dt) {        float remaining = dt * state.speed;
         float t0 = time;
         bool first = includeStart;
         includeStart = false;
         if (!state.loop) {
             const float t1 = std::min(duration, t0 + remaining);
-            fire(layer, state, t0, t1, first);
+            fire(layer, state, duration, t0, t1, first);
             time = t1;
             return;
         }
         for (int lap = 0; lap < 16; ++lap) {
             const float room = duration - t0;
             if (remaining < room) {
-                fire(layer, state, t0, t0 + remaining, first);
+                fire(layer, state, duration, t0, t0 + remaining, first);
                 time = t0 + remaining;
                 return;
             }
-            fire(layer, state, t0, duration, first);
+            fire(layer, state, duration, t0, duration, first);
             remaining -= room;
             t0 = 0.0f;
             first = true; // an event at time 0 is passed again on every wrap
@@ -132,7 +200,7 @@ struct Animator::Impl {
         }
         if (t.exitTime >= 0.0f) {
             const StateRt &s = layer.states[static_cast<size_t>(layer.current)];
-            if (layer.time / s.clip->duration() < t.exitTime) {
+            if ((s.space ? layer.phase : layer.time / s.clip->duration()) < t.exitTime) {
                 return false;
             }
         }
@@ -151,6 +219,7 @@ struct Animator::Impl {
         } else {
             layer.previous = layer.current;
             layer.previousTime = layer.time;
+            layer.previousPhase = layer.phase;
             layer.previousIncludeStart = false;
             layer.frozen = false;
             layer.fading = true;
@@ -159,6 +228,7 @@ struct Animator::Impl {
         layer.fadeSeconds = t.duration;
         layer.current = t.to;
         layer.time = 0.0f;
+        layer.phase = 0.0f;
         layer.includeStart = true;
     }
 
@@ -169,10 +239,10 @@ struct Animator::Impl {
                 break;
             }
         }
-        advance(layer, layer.states[static_cast<size_t>(layer.current)], layer.time, layer.includeStart, dt);
+        advance(layer, layer.states[static_cast<size_t>(layer.current)], layer.time, layer.includeStart, dt, layer.phase);
         if (layer.fading) {
             if (!layer.frozen) {
-                advance(layer, layer.states[static_cast<size_t>(layer.previous)], layer.previousTime, layer.previousIncludeStart, dt);
+                advance(layer, layer.states[static_cast<size_t>(layer.previous)], layer.previousTime, layer.previousIncludeStart, dt, layer.previousPhase);
             }
             layer.fade += dt / layer.fadeSeconds;
             if (layer.fade >= 1.0f) {
@@ -182,15 +252,13 @@ struct Animator::Impl {
             }
         }
         const StateRt &now = layer.states[static_cast<size_t>(layer.current)];
-        now.clip->sample(*skeleton, layer.time, layer.pose);
-        ++stats.clipSamples;
+        sampleState(now, layer.time, layer.phase, layer.pose, layer.scratchC);
         if (layer.fading) {
             if (layer.frozen) {
                 blendPoses(layer.frozenPose, layer.pose, std::min(layer.fade, 1.0f), layer.pose);
             } else {
                 const StateRt &before = layer.states[static_cast<size_t>(layer.previous)];
-                before.clip->sample(*skeleton, layer.previousTime, layer.scratchB);
-                ++stats.clipSamples;
+                sampleState(before, layer.previousTime, layer.previousPhase, layer.scratchB, layer.scratchC);
                 blendPoses(layer.scratchB, layer.pose, std::min(layer.fade, 1.0f), layer.pose);
             }
         }
@@ -269,12 +337,48 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
         }
         std::unordered_map<std::string, int> stateIndex;
         for (const AnimStateDesc &sd : ld.states) {
-            const auto clip = clipByName.find(sd.clip);
-            if (sd.name.empty() || stateIndex.count(sd.name) != 0 || clip == clipByName.end() || !std::isfinite(sd.speed) || sd.speed <= 0.0f) {
+            const bool isBlend = !sd.blend.samples.empty();
+            const auto clip = isBlend ? clipByName.end() : clipByName.find(sd.clip);
+            if (sd.name.empty() || stateIndex.count(sd.name) != 0 || (!isBlend && clip == clipByName.end()) || !std::isfinite(sd.speed) || sd.speed <= 0.0f) {
                 return fail("layer \"" + ld.name + "\": state \"" + sd.name + "\" has an empty or duplicate name, an unknown clip \"" + sd.clip + "\" or a speed <= 0");
             }
             stateIndex[sd.name] = static_cast<int>(layer.states.size());
-            layer.states.push_back({sd.name, clip->second, sd.speed, sd.loop});
+            Impl::StateRt state;
+            state.name = sd.name;
+            state.speed = sd.speed;
+            state.loop = sd.loop;
+            if (!isBlend) {
+                state.clip = clip->second;
+            } else {
+                auto paramIndex = [&](const std::string &name) {
+                    for (size_t pi = 0; pi < impl->params.size(); ++pi) {
+                        if (impl->params[pi].name == name && impl->params[pi].type == AnimParamType::Float) {
+                            return pi;
+                        }
+                    }
+                    return Impl::NO_PARAM;
+                };
+                state.px = paramIndex(sd.blend.paramX);
+                state.py = sd.blend.paramY.empty() ? Impl::NO_PARAM : paramIndex(sd.blend.paramY);
+                if (state.px == Impl::NO_PARAM || (!sd.blend.paramY.empty() && state.py == Impl::NO_PARAM)) {
+                    return fail("layer \"" + ld.name + "\": blend space state \"" + sd.name + "\" needs Float parameters \"" + sd.blend.paramX + "\" / \"" + sd.blend.paramY + "\"");
+                }
+                std::vector<glm::vec2> points;
+                for (const AnimBlendSample &sample : sd.blend.samples) {
+                    const auto sampleClip = clipByName.find(sample.clip);
+                    if (sampleClip == clipByName.end()) {
+                        return fail("layer \"" + ld.name + "\": blend space state \"" + sd.name + "\" uses an unknown clip \"" + sample.clip + "\"");
+                    }
+                    state.sampleClips.push_back(sampleClip->second);
+                    points.push_back({sample.x, sample.y});
+                }
+                std::string spaceError;
+                state.space = BlendSpace::create(!sd.blend.paramY.empty(), points, &spaceError);
+                if (!state.space) {
+                    return fail("layer \"" + ld.name + "\": state \"" + sd.name + "\": " + spaceError);
+                }
+            }
+            layer.states.push_back(std::move(state));
         }
         const auto initial = stateIndex.find(ld.initialState.empty() ? ld.states.front().name : ld.initialState);
         if (initial == stateIndex.end()) {
@@ -313,6 +417,7 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
         layer.frozenPose.resize(joints);
         layer.pose.resize(joints);
         layer.scratchB.resize(joints);
+        layer.scratchC.resize(joints);
         impl->layers.push_back(std::move(layer));
     }
     impl->finalPose.resize(joints);
@@ -320,8 +425,9 @@ std::unique_ptr<Animator> Animator::create(std::shared_ptr<const Skeleton> skele
     auto animator = std::unique_ptr<Animator>(new Animator);
     animator->impl_ = std::move(impl);
     for (Impl::Layer &layer : animator->impl_->layers) { // a valid pose right away: every layer at the start of its first state
-        layer.states[static_cast<size_t>(layer.current)].clip->sample(*animator->impl_->skeleton, 0.0f, layer.pose);
+        animator->impl_->sampleState(layer.states[static_cast<size_t>(layer.current)], 0.0f, 0.0f, layer.pose, layer.scratchC);
     }
+    animator->impl_->stats = {}; // the initial pose is not counted
     animator->impl_->compose();
     STOK_LOG_DEBUG(AnimLog, "animator created: {} joints, {} layers, {} parameters", joints, animator->impl_->layers.size(), animator->impl_->params.size());
     return animator;
@@ -419,6 +525,7 @@ void Animator::reportStats(FrameStats &frameStats) const {
     frameStats.setCounter("anim.jointsEvaluated", s.jointsEvaluated);
     frameStats.setCounter("anim.events", s.eventsFired);
     frameStats.setCounter("anim.transitions", s.transitions);
+    frameStats.setCounter("anim.blendspaces", s.blendSpaceEvals);
 }
 
 } // namespace stok
