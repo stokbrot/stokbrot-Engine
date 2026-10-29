@@ -1,6 +1,7 @@
 #include "stok/game/gameplay.hpp"
 
 #include "stok/core/frame_stats.hpp"
+#include "stok/core/localization.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/scene/components.hpp"
@@ -586,6 +587,16 @@ void uiSetText(World &world, std::string_view document, std::string_view element
     if (Gameplay *g = gameplay(world)) {
         g->uiSetText(document, element, text);
     }
+}
+
+std::string tr(World &world, std::string_view key, const std::vector<std::string> &args) {
+    Gameplay *g = gameplay(world);
+    return g && g->localization() ? g->localization()->tr(key, args) : std::string(key);
+}
+
+std::string trPlural(World &world, std::string_view key, int64_t count, const std::vector<std::string> &args) {
+    Gameplay *g = gameplay(world);
+    return g && g->localization() ? g->localization()->trPlural(key, count, args) : std::string(key);
 }
 
 void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction) {

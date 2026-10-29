@@ -13,6 +13,7 @@
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/image.hpp"
 #include "stok/core/jobs.hpp"
+#include "stok/core/localization.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/memory.hpp"
 #include "stok/core/perf_recorder.hpp"
@@ -302,6 +303,7 @@ int main(int argc, char **argv) {
     bool particleHotReload = false;
     std::optional<stok::ParticleLibrary> particleLibrary; // project://particles/*.json (Task 11.6);
                                                           // only with a project and no test scene
+    std::optional<stok::Localization> localization; // Task 13.8: string tables; outlives the UI and the gameplay facade
     std::optional<stok::game::Gameplay>
         gameplay; // the gameplay facade (Task 8.6): timers, events, sounds; the raycast backend is
                   // physics (Task 9.1), audio is not connected here
@@ -491,6 +493,9 @@ int main(int argc, char **argv) {
                 ui->publishStats(stats);
                 ui.reset();
             }
+            if (localization) {
+                localization->publishStats(stats);
+            }
             if (gpu) {
                 gpu->reportStats(stats); // before the device goes: the memory the run still held
                 renderer.reset();
@@ -567,6 +572,7 @@ int main(int argc, char **argv) {
     stok::registerAssetCVars(cvars);
     stok::registerGameCVars(cvars);
     stok::registerDataCVars(cvars);
+    stok::registerLocalizationCVars(cvars); // Task 13.8
     registerFlyCameraCVars(cvars);
     stok::registerPlayerCVars(cvars);
     stok::registerAudioCVars(cvars);
@@ -1103,6 +1109,26 @@ int main(int argc, char **argv) {
             STOK_LOG_ERROR(Player, "cannot create the renderer: {}", error);
             return finish(EXIT_RUNTIME_FAILURE);
         }
+        if (project) { // Task 13.8: string tables (a project without project://loc simply has none)
+            localization.emplace(vfs);
+            if (const auto fallback = project->setting("fallbackLanguage"); fallback && std::holds_alternative<std::string>(*fallback)) {
+                localization->setFallbackLanguage(std::get<std::string>(*fallback));
+            }
+            const auto applyLanguage = [&localization](const std::string &wanted) {
+                const std::string language = wanted.empty() ? localization->fallbackLanguage() : wanted;
+                if (!localization->languages().empty() || !wanted.empty()) {
+                    std::string locError;
+                    if (!localization->setLanguage(language, &locError) && language != localization->fallbackLanguage()) {
+                        localization->setLanguage(localization->fallbackLanguage(), &locError); // an unknown language falls back
+                    }
+                }
+            };
+            applyLanguage(std::get<std::string>(cvars.info("game.language")->value));
+            cvars.onChange("game.language", [applyLanguage](const stok::CVarValue &value) { applyLanguage(std::get<std::string>(value)); });
+            if (gameplay) {
+                gameplay->setLocalization(&*localization);
+            }
+        }
         if (project) { // Task 9.5: the game UI (documents of project://ui; none is fine)
             ui = stok::UiRuntime::create(*renderer, vfs, &error);
             if (!ui) {
@@ -1110,6 +1136,7 @@ int main(int argc, char **argv) {
                 return finish(EXIT_RUNTIME_FAILURE);
             }
             ui->setScale(static_cast<float>(std::get<double>(cvars.info("ui.scale")->value)));
+            ui->setLocalization(&*localization); // Task 13.8
             cvars.onChange("ui.scale", [&ui](const stok::CVarValue &value) {
                 ui->setScale(static_cast<float>(std::get<double>(value)));
             });

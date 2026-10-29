@@ -22,7 +22,7 @@ START_BUTTON = (640, 296)
 ENEMY = {"damage": 0.5, "aimError": 0.04, "corpseSeconds": 500.0, "attackRange": 3.0}
 SWEEP_PIXELS, SWEEP_STEPS = 3, 12
 GUN = {"magazine": 100, "reserve": 1000, "spread": 0.0}
-LOOSE_FOLDERS = ("scenes", "ui", "data", "config", "sounds", "anim", "particles", "assets", ".cache")
+LOOSE_FOLDERS = ("scenes", "ui", "data", "config", "sounds", "anim", "particles", "loc", "assets", ".cache")
 
 
 def check(name, ok, detail=""):

@@ -26,6 +26,7 @@ add_library(stok_engine ${STOK_ENGINE_LIBRARY_TYPE}
     src/asset/process.cpp
     src/asset/cooked_asset.cpp
     src/core/guid.cpp
+    src/core/localization.cpp
     src/asset/model_asset.cpp
     src/asset/material_asset.cpp
     src/asset/material_loader.cpp

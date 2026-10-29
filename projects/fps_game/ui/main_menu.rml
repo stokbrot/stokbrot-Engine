@@ -5,12 +5,12 @@
 </head>
 <body>
     <div class="title">STOKBROT</div>
-    <div class="subtitle">a first-person shooter</div>
+    <div class="subtitle">{{tr:menu.subtitle}}</div>
     <div class="column">
-        <div class="button" id="start" data-event="start">Start</div>
-        <div class="button disabled" id="continue" data-event="continue">Continue</div>
-        <div class="button" id="settings" data-event="settings">Settings</div>
-        <div class="button" id="quit" data-event="quit">Quit</div>
+        <div class="button" id="start" data-event="start">{{tr:menu.start}}</div>
+        <div class="button disabled" id="continue" data-event="continue">{{tr:menu.continue}}</div>
+        <div class="button" id="settings" data-event="settings">{{tr:menu.settings}}</div>
+        <div class="button" id="quit" data-event="quit">{{tr:menu.quit}}</div>
     </div>
 </body>
 </rml>

@@ -37,6 +37,10 @@
 // Callbacks are code of the game module. They must not outlive it: the program calls Gameplay::clearCallbacks() before a module reload (timers,
 // event handlers) and a module registers its handlers again when callbacksStale() says so. Main thread only.
 
+namespace stok {
+class Localization;
+}
+
 namespace stok::game {
 
 using EntityId = uint32_t;
@@ -164,6 +168,9 @@ class STOK_API Gameplay {
         }
     }
     void setUiBackend(UiBackend backend) { ui_ = std::move(backend); }
+    // Task 13.8: the program lends its string tables; without them tr() returns the key.
+    void setLocalization(Localization *localization) { localization_ = localization; }
+    Localization *localization() const { return localization_; }
     void setSystemBackend(SystemBackend backend) { system_ = std::move(backend); }
     const SystemBackend &system() const { return system_; }
     void countSystemCall() { ++systemCalls_; }
@@ -253,6 +260,7 @@ class STOK_API Gameplay {
     LookBackend look_;
     LookKickBackend lookKick_;
     UiBackend ui_;
+    Localization *localization_ = nullptr;
     SystemBackend system_;
     int64_t uiCalls_ = 0;
     int64_t systemCalls_ = 0;
@@ -350,6 +358,12 @@ STOK_API void uiShow(World &world, std::string_view document);
 STOK_API void uiHide(World &world, std::string_view document);
 STOK_API void uiSetText(World &world, std::string_view document, std::string_view element, std::string_view text);
 STOK_API void uiSetValue(World &world, std::string_view document, std::string_view element, float fraction);
+
+// Localization (Task 13.8, decision 127): the text for `key` in the language of the cvar game.language ({0}, {1} ... are replaced by `args`).
+// trPlural picks key.one for 1 and key.other otherwise, {0} is the count. A key without text is logged once and returned as it is, so does
+// a program without string tables.
+STOK_API std::string tr(World &world, std::string_view key, const std::vector<std::string> &args = {});
+STOK_API std::string trPlural(World &world, std::string_view key, int64_t count, const std::vector<std::string> &args = {});
 
 // Menus and settings (Task 9.6, decision 072). uiEvents drains the clicks on elements with a data-event="name" attribute. A setting is a cvar by
 // name, as text ("0.003", "true", "borderless"); setSetting is false for an unknown cvar or a value its validator refuses. saveSettings writes the

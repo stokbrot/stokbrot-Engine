@@ -578,6 +578,16 @@ with tempfile.TemporaryDirectory() as tmp:
     check("without --headless-vulkan no GPU stats are written",
           "gpu.validation.errors" not in json.loads(gpu_stats.read_text()).get("counters", {}))
 
+    # localization (Task 13.8): the fps_game menu in German, no missing key; an unknown language falls back to the fallback language
+    loc_stats = tmp / "loc_stats.json"
+    for language, keys_ok in (("de", True), ("xx", True)):
+        r = run("--headless-vulkan", "--frames", "3", "--project", str(repo / "projects" / "fps_game"), "--set", f"game.language={language}",
+                "--stats", str(loc_stats))
+        c = json.loads(loc_stats.read_text()).get("counters", {})
+        check(f"game.language={language}: loads a table, no missing key, exits 0 (Task 13.8)",
+              r.returncode == EXIT_OK and c.get("loc.keys", 0) > 0 and c.get("loc.missing") == 0 and c.get("loc.language_changes") == 1,
+              f"exit {r.returncode}: {r.stderr} {({k: v for k, v in c.items() if k.startswith('loc.')})}")
+
     # help
     r = run("--help")
     check("--help exits 0 and lists the flags", r.returncode == EXIT_OK and all(

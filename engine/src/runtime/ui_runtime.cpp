@@ -2,6 +2,7 @@
 
 #include "stok/core/frame_stats.hpp"
 #include "stok/core/image.hpp"
+#include "stok/core/localization.hpp"
 #include "stok/core/log.hpp"
 #include "stok/core/profile.hpp"
 #include "stok/platform/input.hpp"
@@ -97,12 +98,18 @@ Rml::Input::KeyIdentifier toRmlKey(Key key) {
 class FileBridge final : public Rml::FileInterface {
   public:
     explicit FileBridge(Vfs &vfs) : vfs_(vfs) {}
+    Localization *localization = nullptr; // Task 13.8: {{tr:key}} in every .rml file read
+
 
     Rml::FileHandle Open(const Rml::String &path) override {
         std::string error;
         std::optional<std::vector<uint8_t>> bytes = vfs_.readFile(path, &error);
         if (!bytes) {
             return 0;
+        }
+        if (localization != nullptr && path.size() > 4 && path.ends_with(".rml")) {
+            const std::string text = localization->substitute(std::string_view(reinterpret_cast<const char *>(bytes->data()), bytes->size()));
+            bytes->assign(text.begin(), text.end());
         }
         files_.emplace(++next_, Open_{std::move(*bytes), 0});
         return next_;
@@ -148,6 +155,7 @@ struct UiRuntime::Impl final : public Rml::SystemInterface, public Rml::RenderIn
     FileBridge files;
     Rml::Context *context = nullptr;
     bool initialised = false;
+    uint64_t localizationRevision = 0;
     double clock = 0.0;
     float scale = 0.0f;
     uint32_t contextWidth = 0;
@@ -418,6 +426,12 @@ struct UiRuntime::Impl final : public Rml::SystemInterface, public Rml::RenderIn
             return;
         }
         watched = std::move(now);
+        reloadDocuments();
+        ++stats.reloads;
+        STOK_LOG_INFO(Ui, "documents reloaded after a change in {}", UI_FOLDER);
+    }
+
+    void reloadDocuments() {
         STOK_PROFILE_ZONE("ui reload");
         Rml::Factory::ClearStyleSheetCache();
         Rml::Factory::ClearTemplateCache();
@@ -427,8 +441,6 @@ struct UiRuntime::Impl final : public Rml::SystemInterface, public Rml::RenderIn
                 load(name);
             }
         }
-        ++stats.reloads;
-        STOK_LOG_INFO(Ui, "documents reloaded after a change in {}", UI_FOLDER);
     }
 
     Rml::ElementDocument *documentOf(std::string_view name) const {
@@ -512,6 +524,12 @@ UiRuntime::~UiRuntime() {
 
 void UiRuntime::setScale(float scale) { impl_->scale = std::max(scale, 0.0f); }
 
+void UiRuntime::setLocalization(Localization *localization) {
+    impl_->files.localization = localization;
+    impl_->localizationRevision = localization != nullptr ? localization->revision() : 0;
+    impl_->reloadDocuments();
+}
+
 bool UiRuntime::show(std::string_view document) {
     const std::string name(document);
     Impl &impl = *impl_;
@@ -572,6 +590,10 @@ void UiRuntime::update(const InputState *input, float pointerScale, double dt) {
     STOK_PROFILE_ZONE("UiRuntime::update");
     Impl &impl = *impl_;
     impl.clock += dt;
+    if (impl.files.localization != nullptr && impl.files.localization->revision() != impl.localizationRevision) { // Task 13.8: a language change
+        impl.localizationRevision = impl.files.localization->revision();
+        impl.reloadDocuments();
+    }
     if (++impl.sinceReloadCheck >= RELOAD_CHECK_EVERY) {
         impl.sinceReloadCheck = 0;
         impl.checkReload();

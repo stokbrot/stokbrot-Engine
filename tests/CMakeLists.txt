@@ -39,6 +39,7 @@ add_executable(stok_tests
     asset/asset_manager_tests.cpp
     asset/cooked_asset_tests.cpp
     core/event_bus_tests.cpp
+    core/localization_tests.cpp
     core/guid_tests.cpp
     asset/material_tests.cpp
     asset/model_importer_tests.cpp

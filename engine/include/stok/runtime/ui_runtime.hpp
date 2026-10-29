@@ -36,6 +36,7 @@
 namespace stok {
 
 class FrameStats;
+class Localization;
 class InputState;
 
 STOK_API void registerUiCVars(CVarRegistry &registry); // once; a second call does nothing
@@ -62,6 +63,9 @@ class STOK_API UiRuntime {
     UiRuntime &operator=(const UiRuntime &) = delete;
 
     void setScale(float scale); // 0 = target height / 720
+    // Task 13.8: `{{tr:key}}` in the .rml files is replaced by the text of the language; the documents reload when its revision() changes.
+    // Null = no substitution. The object must outlive the runtime (or be reset to null first).
+    void setLocalization(Localization *localization);
     bool show(std::string_view document);
     void hide(std::string_view document);
     bool isShown(std::string_view document) const;

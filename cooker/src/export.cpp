@@ -26,7 +26,7 @@ namespace fs = std::filesystem;
 namespace {
 
 // Folders of a project that a running game reads; assets/ (sources) and code/ stay behind, the cooked result is in .cache/cooked
-constexpr std::array<std::string_view, 7> PROJECT_FOLDERS = {"data", "ui", "config", "scenes", "sounds", "anim", "particles"};
+constexpr std::array<std::string_view, 8> PROJECT_FOLDERS = {"data", "ui", "config", "scenes", "sounds", "anim", "particles", "loc"};
 
 // Test modules and other game modules sit in the same bin folder as the engine DLLs
 bool skipLibrary(const std::string &stem, const std::string &moduleName) {

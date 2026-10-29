@@ -327,7 +327,7 @@ Acceptance:
      holds the values and the scene screenshot changes colour.
 Human check: yes.
 
-TASK 13.8: Localization
+TASK 13.8: Localization - DONE 2026-10-29 (decision 127; doctest Loc: + player_smoke game.language=de/xx; no Project Settings language list, human check of a menu switch open)
 Read first: engine/src/runtime/ui_runtime.cpp, engine/src/game/gameplay.cpp, engine/src/game/data_store.cpp, decision 071.
 Goal: one game, several languages, switchable at run time.
 Deliverables: string tables project://loc/<lang>.json (key -> text, {0} placeholders, plural forms one/other), cvar game.language,
