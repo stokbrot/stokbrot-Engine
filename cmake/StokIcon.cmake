@@ -1,0 +1,16 @@
+# Windows resources for our executables: the Stokbrot icon (resources/stokbrot.ico, made by tools/make_icon.py) and the version
+# block Explorer shows under Properties > Details. SDL uses the first icon of the exe for its windows.
+function(stok_add_icon target description)
+    if(NOT WIN32)
+        return()
+    endif()
+    get_target_property(output_name ${target} OUTPUT_NAME)
+    if(NOT output_name)
+        set(output_name ${target})
+    endif()
+    set(STOK_RC_ICON "${CMAKE_SOURCE_DIR}/resources/stokbrot.ico")
+    set(STOK_RC_DESCRIPTION "${description}")
+    set(STOK_RC_FILENAME "${output_name}.exe")
+    configure_file(${CMAKE_SOURCE_DIR}/cmake/stok_app.rc.in ${CMAKE_CURRENT_BINARY_DIR}/${target}_app.rc @ONLY)
+    target_sources(${target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/${target}_app.rc)
+endfunction()

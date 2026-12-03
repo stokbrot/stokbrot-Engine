@@ -19,6 +19,10 @@ option(STOK_BUILD_PROJECTS "Build the game modules of projects/ (fps_game)" ON)
 
 include(cmake/StokTargetDefaults.cmake)
 include(cmake/StokShaders.cmake)
+include(cmake/StokIcon.cmake)
+if(WIN32)
+    enable_language(RC)
+endif()
 
 # engine_assets/ next to the executables (build/<preset>/bin/engine_assets); the player mounts it as engine://
 add_custom_target(stok_engine_assets ALL
@@ -50,6 +54,7 @@ endif()
 add_subdirectory(editor)
 add_subdirectory(player)
 add_subdirectory(cooker)
+add_subdirectory(launcher)
 if(STOK_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
@@ -62,6 +67,7 @@ endif()
 # Use the release preset: `cmake --install build/release --prefix <sdk>` (the SDK is meant for release game modules).
 include(CMakePackageConfigHelpers)
 install(TARGETS stok_player stok_editor stok_cooker RUNTIME DESTINATION bin)
+install(TARGETS stok_launcher RUNTIME DESTINATION .) # "Stokbrot Engine.exe" at the SDK root
 foreach(tool stok_player stok_editor stok_cooker)
     install(FILES $<TARGET_PDB_FILE:${tool}> DESTINATION bin OPTIONAL)
 endforeach()

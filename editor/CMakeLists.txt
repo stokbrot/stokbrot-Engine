@@ -31,3 +31,4 @@ add_executable(stok_editor
 target_link_libraries(stok_editor PRIVATE stok::engine)
 add_dependencies(stok_editor stok_shaders stok_engine_assets stok_templates)
 stok_target_defaults(stok_editor)
+stok_add_icon(stok_editor "Stokbrot Editor")

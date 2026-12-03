@@ -16,9 +16,7 @@ Libraries: SDL3, EnTT, Jolt, GLM, RmlUi, Tracy and a few more, all pinned in [vc
 
 ## Just want to make a game?
 
-Grab the SDK from the Releases page (or build it yourself, below), unzip it, then:
-
-    stok_editor.exe --new-project MyGame --dir C:\games
+Grab the SDK from the Releases page (or build it yourself, below), extract the zip and start `Stokbrot Engine.exe`. The editor opens and lets you create a project.
 
 The manual walks through everything from there: [docs/manual/Stokbrot_Engine_Manual.pdf](docs/manual/Stokbrot_Engine_Manual.pdf). [docs/SDK.md](docs/SDK.md) is the short version.
 
@@ -42,6 +40,8 @@ Tests: `ctest --preset dev -L fast`. Windows, MSVC and an RTX 3060 Ti are the on
 |---|---|
 | `engine/` | the engine library, public headers in `engine/include/stok/` |
 | `editor/`, `player/`, `cooker/` | the three executables |
+| `launcher/` | `Stokbrot Engine.exe`, the double-click entry at the root of the SDK |
+| `resources/` | the app icon (`tools/make_icon.py` rebuilds it) |
 | `projects/` | example projects (`sandbox`, `fps_game`, `showcase`) |
 | `shaders/` | Slang shaders |
 | `tests/` | unit tests, smoke tests, golden images |
