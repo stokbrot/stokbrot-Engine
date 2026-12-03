@@ -460,4 +460,11 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     # the menu tutorial page end to end: its code blocks are built and played headless (Task H6)
     add_test(NAME tutorial_scenario COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/tutorial_scenario.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
     set_tests_properties(tutorial_scenario PROPERTIES LABELS slow TIMEOUT 1800 SKIP_RETURN_CODE 77)
+    # the engine manual's code examples (docs/manual/manual.html) built against the SDK and played headless (Task 13.10)
+    add_test(NAME manual_examples COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/manual_scenario.py ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR})
+    set_tests_properties(manual_examples PROPERTIES LABELS slow TIMEOUT 1800 SKIP_RETURN_CODE 77)
 endif()
+
+# Task 13.10: the manual names every public module, facade function, cvar and component
+add_test(NAME manual_coverage COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/manual_coverage.py --player $<TARGET_FILE:stok_player>)
+set_tests_properties(manual_coverage PROPERTIES LABELS fast TIMEOUT 300)

@@ -127,7 +127,6 @@ own changed fields (for example its position). **Unpack Prefab** cuts the link. 
 
 ## 9. What is NOT there (yet)
 
-No box select; no snapping; no local/world toggle;
-no prefab tools; no material editor; no drag from Assets into the Viewport; no native file
+No box select; no local/world toggle; no native file
 dialogs; no module hot reload or data file editing; no selection outline, light/camera gizmos or grid; no custom
 fonts or DPI scaling. Priorities and sizes: [EDITOR_TODO.md](EDITOR_TODO.md).

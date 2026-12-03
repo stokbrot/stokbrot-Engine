@@ -877,6 +877,7 @@ Every automated run passes `--headless`; a plain run opens a real window that st
 
 | Flag | Meaning |
 |---|---|
+| `--dump-reference FILE` | writes every cvar and reflected component as JSON and exits after the run (input of the manual, decision 136) |
 | `--headless` | no display: SDL's dummy video driver |
 | `--headless-vulkan` | `--headless`, and create the Vulkan device and the renderer (no swapchain) for the run, destroyed before the stats are written; `--screenshot` does the same; non-headless runs also create the device, renderer and swapchain and present |
 | `--frames N` | run exactly N rendered frames, then exit; without it, run until the window closes or Ctrl+C |
@@ -916,6 +917,10 @@ After argument parsing, every exit writes the stats file (if requested) with `ru
 
 `p95` is the nearest-rank 95th percentile. `run` holds only what was set for that run, including one `cvar.<name>` entry
 for every cvar whose value differs from its default (for example `"cvar.log.level": "debug"`).
+
+## Engine manual (`docs/manual/`, decision 136)
+
+`manual.html` is the source, `python tools/make_manual.py` writes `Stokbrot_Engine_Manual.pdf` (headless Edge). Tests: `manual_coverage` (label fast: every module, facade function, cvar and component is named) and `manual_examples` (Release, label slow: the examples in `docs/manual/code` build against the SDK at /W4 /WX and run headless, driven by `tests/manual_scenario.py`).
 
 ## Project model
 

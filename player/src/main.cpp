@@ -32,6 +32,7 @@
 #include "stok/platform/input_trace.hpp"
 #include "stok/platform/window.hpp"
 #include "stok/render/camera.hpp"
+#include "stok/render/lightmap_baker.hpp"
 #include "stok/render/perf_overlay.hpp"
 #include "stok/render/quality.hpp"
 #include "stok/render/renderer.hpp"
@@ -158,6 +159,64 @@ stok::FrameStats::RunValue toRunValue(const stok::CVarValue &value) {
 
 bool isVirtualPath(const fs::path &path) {
     return path.string().find("://") != std::string::npos;
+}
+
+std::string jsonText(std::string_view text) {
+    std::string out = "\"";
+    for (const char c : text) {
+        if (c == '"' || c == '\\') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (static_cast<unsigned char>(c) < 0x20) {
+            out += ' ';
+        } else {
+            out += c;
+        }
+    }
+    return out + "\"";
+}
+
+// Task 13.10: the registries as JSON for the manual (tools/make_manual.py).
+bool writeReference(const std::filesystem::path &path, const stok::CVarRegistry &cvars) {
+    std::string out = "{\"cvars\":[";
+    bool first = true;
+    for (const stok::CVarInfo &info : cvars.list()) {
+        std::string value;
+        if (const auto *b = std::get_if<bool>(&info.defaultValue)) {
+            value = *b ? "true" : "false";
+        } else if (const auto *i = std::get_if<int64_t>(&info.defaultValue)) {
+            value = std::to_string(*i);
+        } else if (const auto *d = std::get_if<double>(&info.defaultValue)) {
+            value = std::format("{}", *d);
+        } else {
+            value = std::get<std::string>(info.defaultValue);
+        }
+        out += std::string(first ? "" : ",") + "{\"name\":" + jsonText(info.name) + ",\"type\":" + jsonText(stok::cvarTypeName(info.type)) +
+               ",\"default\":" + jsonText(value) + ",\"saved\":" + (info.flags & stok::CVAR_SAVED ? "true" : "false") +
+               ",\"readOnly\":" + (info.flags & stok::CVAR_READ_ONLY ? "true" : "false") + ",\"description\":" + jsonText(info.description) + "}";
+        first = false;
+    }
+    out += "],\"components\":[";
+    stok::TypeRegistry types;
+    stok::registerBuiltinComponents(types);
+    first = true;
+    for (const stok::ComponentInfo *component : types.components()) {
+        out += std::string(first ? "" : ",") + "{\"name\":" + jsonText(component->name) + ",\"tag\":" + (component->isTag ? "true" : "false") + ",\"fields\":[";
+        first = false;
+        bool firstField = true;
+        for (const stok::FieldInfo &field : component->fields) {
+            out += std::string(firstField ? "" : ",") + "{\"name\":" + jsonText(field.name) + ",\"type\":" + jsonText(stok::fieldTypeName(field.type)) +
+                   ",\"tooltip\":" + jsonText(field.tooltip) + "}";
+            firstField = false;
+        }
+        out += "]}";
+    }
+    out += "]}\n";
+    std::ofstream file(path, std::ios::binary);
+    file << out;
+    return static_cast<bool>(file);
 }
 
 } // namespace
@@ -389,6 +448,13 @@ int main(int argc, char **argv) {
 
     // every exit after argument parsing leaves a stats file behind, with the exit code in it
     auto finish = [&](int exitCode) {
+        if (options.dumpReference && exitCode == EXIT_SUCCESS) { // Task 13.10
+            const std::optional<fs::path> referencePath = realPath(*options.dumpReference, true, nullptr);
+            if (!referencePath || !writeReference(*referencePath, cvars)) {
+                STOK_LOG_ERROR(Player, "cannot write {}", options.dumpReference->string());
+                exitCode = static_cast<int>(EXIT_RUNTIME_FAILURE);
+            }
+        }
         if (options.saveScene && exitCode == EXIT_SUCCESS && typeRegistry) { // Task 4.5b
             std::string saveError;
             const stok::Entity runtimeCamera =
@@ -578,6 +644,9 @@ int main(int argc, char **argv) {
     stok::registerAudioCVars(cvars);
     stok::registerUiCVars(cvars);
     stok::registerWindowCVars(cvars);
+    if (options.dumpReference && !options.bakeLightmaps) {
+        stok::registerLightmapCVars(cvars); // normally registered by the bake run only; the manual lists them too
+    }
     {
         std::string error;
         if (options.logLevel &&

@@ -36,6 +36,7 @@ struct CommandLine {
     std::optional<std::filesystem::path> benchOut;  // --bench-out PATH: the result file (default bench_NAME.json)
     bool bakeLightmaps = false;             // --bake-lightmaps (Task 11.9b): bake the scene's lightmaps headless, then exit
     bool forceNoRayQuery = false;           // --force-no-ray-query: pretend the GPU has no ray query (tests of the refusal)
+    std::optional<std::filesystem::path> dumpReference; // --dump-reference PATH (Task 13.10): every cvar and component as JSON, for the manual
     bool saveConfig = false;                // write user://user.cfg at the end of a successful run
 };
 

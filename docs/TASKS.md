@@ -352,7 +352,7 @@ Acceptance:
      no clicks (sample-to-sample step limit) when a zone or the occlusion changes.
 Human check: yes (listen).
 
-TASK 13.10: Engine manual (PDF)
+TASK 13.10: Engine manual (PDF) - DONE 2026-10-30 (decision 136; 69-page PDF; manual_coverage 0 missing of 12 modules, 82 facade functions, 151 cvars, 23 components; ctest -L slow -R manual_examples 12/12 checks pass; fast 927/928, crash_scenario flaked under -j4 and passes alone; human check open)
 Read first: every docs/*.md, docs/SDK.md, docs/EDITOR_GUIDE.md, the tutorial pages, engine/include/stok/**, docs/decisions/INDEX.md.
 Goal: one document that explains every feature of the engine; a reader who works through it can use ALL of them.
 Deliverables: docs/manual/manual.html, one styled source with chapters: install and the SDK; the editor; projects and files; entities

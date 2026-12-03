@@ -139,3 +139,4 @@ One line per decision: number, title, status. Full notes are in this folder. Not
 | [133](133-ragdolls.md) | Ragdolls: skeleton-generated capsules + swing-twist limits, `.ragdoll` overrides, `game::ragdoll/endRagdoll`, powered drive | accepted (Task 13.4) |
 | [134](134-material-editor.md) | Material editor panel, `.mat` source shared with the cooker, `MeshRenderer::material` override, drop on viewport | accepted (Task 13.7) |
 | [135](135-audio-spaces.md) | Audio spaces: per-voice occlusion low-pass, Doppler, one reverb return fed by `ReverbZone`, raycast occlusion probe | accepted (Task 13.9) |
+| [136](136-engine-manual.md) | Engine manual: HTML source printed to PDF by headless Edge, cvar/component reference generated from `--dump-reference`, coverage and example tests | accepted (Task 13.10) |

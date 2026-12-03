@@ -1,0 +1,1106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stokbrot Engine Manual</title>
+<style>
+@page { size: A4; margin: 20mm 18mm 22mm 18mm; @bottom-center { content: counter(page); font: 9pt Segoe UI, sans-serif; color: #666; } }
+@page :first { @bottom-center { content: ""; } }
+* { box-sizing: border-box; }
+body { font: 10.5pt/1.5 "Segoe UI", Arial, sans-serif; color: #1c1c1c; margin: 0; }
+h1 { font-size: 22pt; margin: 0 0 6mm; padding-bottom: 2mm; border-bottom: 2px solid #2b5fa8; color: #17365f; break-before: page; }
+h2 { font-size: 14.5pt; margin: 8mm 0 3mm; color: #17365f; break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 5mm 0 2mm; color: #2b5fa8; break-after: avoid; }
+p, li { orphans: 3; widows: 3; }
+code { font: 9pt Consolas, "Courier New", monospace; background: #f0f2f5; padding: 0 2px; border-radius: 2px; }
+pre { font: 8.6pt/1.35 Consolas, "Courier New", monospace; background: #f6f7f9; border: 1px solid #d8dce2; border-left: 3px solid #2b5fa8; padding: 2.5mm 3mm; white-space: pre-wrap; word-break: break-word; break-inside: avoid; }
+pre[data-file]::before { content: attr(data-file); display: block; font: bold 8pt "Segoe UI", sans-serif; color: #2b5fa8; margin-bottom: 1.5mm; }
+table { border-collapse: collapse; width: 100%; margin: 3mm 0 4mm; font-size: 9.2pt; }
+th, td { border: 1px solid #cfd4db; padding: 1.2mm 2mm; text-align: left; vertical-align: top; }
+th { background: #e8eef7; }
+tr { break-inside: avoid; }
+td code { white-space: nowrap; }
+.note, .tip, .warn { margin: 3mm 0; padding: 2mm 3mm; border-left: 3px solid; break-inside: avoid; }
+.note { background: #eef4fb; border-color: #2b5fa8; }
+.tip { background: #eef8ef; border-color: #3a8a45; }
+.warn { background: #fff4e5; border-color: #d9822b; }
+.cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; }
+.cover h1 { font-size: 40pt; border: 0; break-before: avoid; margin-bottom: 4mm; }
+.cover p { font-size: 14pt; color: #444; }
+.toc { break-before: page; }
+.toc h1 { break-before: avoid; }
+.toc ul { list-style: none; padding-left: 0; margin: 0; }
+.toc li { display: flex; margin: 0.6mm 0; }
+.toc li.l2 { padding-left: 7mm; font-size: 9.5pt; }
+.toc li.l1 { margin-top: 2.2mm; font-weight: 600; }
+.toc li span.t { flex: 0 1 auto; }
+.toc li span.d { flex: 1 1 auto; border-bottom: 1px dotted #999; margin: 0 2mm 1.2mm; }
+.toc li span.n { flex: 0 0 auto; }
+a { color: inherit; text-decoration: none; }
+.ref td:first-child { white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<div class="cover">
+<h1>Stokbrot Engine</h1>
+<p>The manual for game makers: install it, build a game in the editor, write its code, ship it.</p>
+<p>Every statement in this manual was checked against the engine code. Every code example builds and runs against the SDK as part of the test suite.</p>
+</div>
+
+<!--TOC-->
+
+<h1 id="intro">Introduction</h1>
+
+<p>The Stokbrot Engine is a 3D engine for Windows. You build a game in two places: the <b>editor</b> (place things, set values, build menus, look at the result) and <b>C++ code</b> (what the game does). There is no scripting language; game code is a small C++ module that the engine loads and reloads while it runs.</p>
+
+<h2 id="intro-how">How this manual is organised</h2>
+<ul>
+<li>Chapters 1 to 4 get you started: installing, the editor in full, the files of a project, entities and components.</li>
+<li>Chapters 5 to 7 are about game code and the <b>gameplay façade</b>, the one header (<code>stok/game/gameplay.hpp</code>) your code talks to the engine through, and about scenes, levels, prefabs and saves.</li>
+<li>Chapters 8 to 15 cover one system each: input, animation, audio, particles, UI and localization, materials, rendering and lighting, assets and exporting.</li>
+<li>Chapters 16 and 17 are generated references: every console variable and every built-in component.</li>
+<li>Chapter 18 covers physics, the character and navigation; chapter 19 debugging and profiling; chapter 20 the command lines.</li>
+</ul>
+
+<h2 id="intro-headers">The engine's public headers</h2>
+<p>Game code includes <code>stok/game.hpp</code> and almost never anything else. The headers behind it live in <code>stok/&lt;module&gt;/</code>: <code>core</code> (math, logging, cvars, virtual file system), <code>platform</code> (window, input devices), <code>gpu</code> and <code>render</code> (Vulkan renderer), <code>asset</code> (cooked assets, materials), <code>scene</code> (world, components, scene files), <code>physics</code>, <code>audio</code>, <code>anim</code>, <code>nav</code>, <code>runtime</code> (the glue that runs all of it) and <code>game</code> (the façade and the module host). Only these public headers are part of the SDK.</p>
+
+<h2 id="intro-conv">Conventions</h2>
+<table>
+<tr><th>Thing</th><th>Rule</th></tr>
+<tr><td>Coordinates</td><td>Right-handed, Y is up, 1 unit is 1 metre. Rotations in files are quaternions; the Inspector shows degrees.</td></tr>
+<tr><td>Colours</td><td>Colour values in files and components are linear (not sRGB). Colour textures are read as sRGB, data textures (normal maps and so on) as linear.</td></tr>
+<tr><td>Paths</td><td>Always virtual: <code>engine://</code> (built in), <code>project://</code> (your project folder), <code>user://</code> (settings and saves), <code>cache://</code>.</td></tr>
+<tr><td>Names</td><td>Console variables (cvars) are lowercase and dot-separated, like <code>render.bloom.strength</code>.</td></tr>
+<tr><td>Code examples</td><td>Boxes with a file name above them are complete files. They are compiled and run by the test <code>manual_examples</code>.</td></tr>
+</table>
+
+<h1 id="install">1. Install and first project</h1>
+
+<h2 id="install-req">1.1 What you need</h2>
+<ul>
+<li>Windows 11 (the engine is developed and tested on Windows 11 only).</li>
+<li>Visual Studio 2022 (the MSVC C++ compiler), CMake 3.24 or newer, and Ninja. Start every build from an x64 developer shell (&ldquo;Developer PowerShell for VS 2022&rdquo;).</li>
+<li>A GPU with Vulkan 1.3. Some features need more: lightmap baking needs ray query support, meshlets need mesh shaders. Everything else works on any Vulkan 1.3 card.</li>
+</ul>
+<div class="note">Games and the SDK are built in <b>release</b> mode. The engine refuses to load a game module of another build flavour (a debug module in a release engine).</div>
+
+<h2 id="install-sdk">1.2 The engine SDK</h2>
+<p>As a game maker you do not build the engine from source; you use the SDK, a folder with everything you need. Whoever maintains the engine makes it with:</p>
+<pre>python tools/make_sdk.py --out C:\stokbrot-sdk
+python tools/make_sdk.py --out C:\stokbrot-sdk --zip      # also writes a zip to hand around</pre>
+<p>The first run takes about four minutes, later runs about twenty seconds. The SDK folder contains:</p>
+<table>
+<tr><th>Folder</th><th>Content</th></tr>
+<tr><td><code>bin\</code></td><td><code>stok_editor.exe</code>, <code>stok_player.exe</code>, <code>stok_cooker.exe</code>, the engine DLLs, built-in assets (<code>engine_assets</code>), project templates and the MSVC runtime DLLs.</td></tr>
+<tr><td><code>include\</code></td><td>The public headers (<code>stok/...</code>).</td></tr>
+<tr><td><code>lib\</code> and <code>lib\cmake\Stokbrot</code></td><td>Import libraries and the CMake package, so <code>find_package(Stokbrot)</code> works.</td></tr>
+</table>
+
+<h2 id="install-new">1.3 Creating a project</h2>
+<p>Start <code>bin\stok_editor.exe</code>. With no arguments it shows the <b>project browser</b>: recent projects, a path box for an existing <code>.stokproj</code>, and <b>New project</b> (name and location; the default location is <code>Documents\Stokbrot Projects</code>). The same from the command line, without a window:</p>
+<pre>stok_editor.exe --new-project MyGame --dir C:\games
+stok_editor.exe --project C:\games\MyGame\MyGame.stokproj</pre>
+<p>A new project is already a working game: a scene <code>scenes/main.scene</code> with a <b>Main Camera</b> and a <b>Sun</b>, a project file <code>MyGame.stokproj</code>, and a <code>code/</code> folder with a <code>CMakeLists.txt</code> and an empty <code>src/module.cpp</code>, ready for your first component.</p>
+
+<h2 id="install-run">1.4 Running and building</h2>
+<p>Press <b>Play</b> in the editor to try the game inside the editor, or <b>Play Standalone</b> to start the real player in its own window. To run from the command line:</p>
+<pre>stok_player.exe --project C:\games\MyGame</pre>
+<p>The editor builds your code for you whenever you save a file under <code>code/src/</code> (Code &gt; Build Code, Ctrl+B, does it on demand). To build by hand:</p>
+<pre>cmake -S code -B code\build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\stokbrot-sdk
+cmake --build code\build</pre>
+<p>The project&rsquo;s <code>code/CMakeLists.txt</code> uses one CMake function from the SDK package:</p>
+<pre>stok_add_game_module(MyGame SOURCES src/module.cpp [LIBRARIES ...] [OUTPUT_DIRECTORY dir])</pre>
+<p>It builds the DLL and writes it next to the engine. The module name must equal <code>settings.gameModule</code> in the <code>.stokproj</code>; the project template sets both for you.</p>
+
+<h1 id="editor">2. The editor</h1>
+
+<p>The editor is where you place things, set values, test the game and build menus. This chapter covers every part of it.</p>
+
+<h2 id="editor-start">2.1 Starting, windows and layout</h2>
+<p>The window title and the status bar show the project and scene name. A trailing <code> *</code> means the scene has unsaved changes. New, Open, Close Project, Exit and the window close button all ask <b>Save / Discard / Cancel</b> first when there are unsaved changes.</p>
+<p>The editor is made of dockable panels: drag a panel by its tab to move or dock it, and show or hide panels in the <b>View</b> menu. The layout is saved between runs; <b>View &gt; Reset Layout</b> (or the command line option <code>--reset-layout</code>) restores the default.</p>
+
+<table>
+<tr><th>Panel</th><th>What it is for</th></tr>
+<tr><td><b>Hierarchy</b> (left)</td><td>The tree of entities.</td></tr>
+<tr><td><b>Viewport</b> (middle)</td><td>The scene as the renderer draws it, with the gizmos and the toolbar.</td></tr>
+<tr><td><b>Inspector</b> (right)</td><td>All components of the selected entity.</td></tr>
+<tr><td><b>Assets</b> (bottom)</td><td>The files under <code>assets/</code>, as tiles.</td></tr>
+<tr><td><b>Console</b> (bottom)</td><td>Tabs Log, CVars and Stats.</td></tr>
+<tr><td><b>Material</b></td><td>Opens when you edit a <code>.mat</code> material (section 2.9).</td></tr>
+</table>
+
+<h2 id="editor-hier">2.2 The Hierarchy</h2>
+<ul>
+<li>Entities are shown as a tree: arrows fold children, a tag shows the kind and child count, and the search box filters by name. Click selects; selecting in the viewport unfolds the parents.</li>
+<li><b>+ Entity</b> (also the right-click menu) creates the premade entities listed in section 2.5 and selects the new one.</li>
+<li><b>Rename</b>: F2 or a double click. <b>Delete</b>: Delete key or right click &gt; Delete (children go with it).</li>
+<li><b>Parenting</b>: drag one entity onto another to make it a child; drop on empty space to make it a root again. Right click &gt; Create Child makes a new child.</li>
+<li><b>Multi-select</b>: Ctrl-click toggles one entity, Shift-click selects a range.</li>
+<li>Right click on an entity also offers the prefab actions <b>Create Prefab</b>, <b>Apply to Prefab</b> and <b>Unpack Prefab</b> (section 2.8).</li>
+</ul>
+
+<h2 id="editor-viewport">2.3 The Viewport, camera and gizmos</h2>
+<h3>Flying the camera</h3>
+<table>
+<tr><th>Input</th><th>Effect</th></tr>
+<tr><td>Right mouse button held + W A S D</td><td>Fly forward / left / back / right</td></tr>
+<tr><td>(right button held) E and Q</td><td>Up and down</td></tr>
+<tr><td>(right button held) Shift</td><td>Faster</td></tr>
+<tr><td>(right button held) mouse wheel</td><td>Changes the fly speed</td></tr>
+<tr><td>Middle mouse button drag</td><td>Pan</td></tr>
+<tr><td>Alt + left mouse drag</td><td>Orbit around the point of interest</td></tr>
+<tr><td>Wheel alone</td><td>Zoom</td></tr>
+<tr><td>F (entity selected)</td><td>Move the camera to look at the selection</td></tr>
+<tr><td>Left click</td><td>Select the entity under the pointer; click the sky to clear</td></tr>
+</table>
+<h3>Gizmos and snapping</h3>
+<ul>
+<li><b>W</b> Move: drag an arrow. <b>E</b> Rotate: drag a ring. <b>R</b> Scale: drag an axis square, or the white box in the middle to scale all three axes together (right/up grows, left/down shrinks).</li>
+<li>With several entities selected, the gizmo moves, rotates or scales all of them.</li>
+<li>The <b>magnet</b> in the toolbar turns snapping on: Move 0.5 m, Rotate 15 degrees, Scale 0.1. Holding <b>Ctrl</b> while dragging flips the setting for that drag. The steps are cvars: <code>editor.snap.*</code> (CVars tab).</li>
+<li>A drag is one undo step.</li>
+</ul>
+<h3>The toolbar</h3>
+<p>Move / Rotate / Scale buttons, the snap magnet, a scene dropdown (click it to switch scenes), and <b>Play</b>, <b>Pause</b> (Resume), <b>Stop</b> and <b>Play Standalone</b>. See 2.10.</p>
+<h3>Dropping assets</h3>
+<p>Drag a model tile from the Assets panel into the viewport to place it; drag a prefab tile to place an instance; drag a material onto an entity to assign it.</p>
+
+<h2 id="editor-inspector">2.4 The Inspector</h2>
+<p>The Inspector lists every component of the selected entity, with a widget per field: drag or Ctrl+click a number to type it, a checkbox for booleans, a dropdown for enums, a colour picker for colours, a text box for strings.</p>
+<ul>
+<li>Rotation is shown in degrees. The lock next to <code>Transform.scale</code> keeps the three values in proportion while you type.</li>
+<li>A refused value (out of range, wrong type) changes nothing and says why.</li>
+<li><b>Add Component</b> at the bottom lists all built-in components plus every component your game module registers. <b>Right click a component header</b> to remove it.</li>
+<li>Asset fields (a model, a material, a sound, a particle effect) hold a GUID. Drag a tile from the Assets panel onto the field, or type a GUID and press Enter.</li>
+<li>With several entities selected, the Inspector shows the components all of them share; an edit applies to all, and differing values are marked <b>(mixed)</b>.</li>
+</ul>
+<div class="note">Edits made while the game is playing in the editor are not recorded. Stop restores the scene exactly as it was.</div>
+
+<h2 id="editor-create">2.5 Creating entities</h2>
+<table>
+<tr><th>Menu item</th><th>What you get</th></tr>
+<tr><td>Empty</td><td>An entity with only a Name and a Transform.</td></tr>
+<tr><td>3D Objects &gt; Cube, Sphere, Plane</td><td>A mesh with a grey default material and a static collider. The mesh files are written to <code>assets/primitives/</code> and cooked.</td></tr>
+<tr><td>Lights &gt; Directional, Point, Spot</td><td>A Light component of that kind.</td></tr>
+<tr><td>Camera</td><td>A Camera component.</td></tr>
+<tr><td>Player (first person)</td><td>A <b>Player</b> with a walking CharacterController and a <b>Player Camera</b> that looks through its eyes. Other cameras are switched off so this view renders.</td></tr>
+</table>
+<p>Each creation is one undo step, and the new entity is selected (not renamed).</p>
+
+<h2 id="editor-assets">2.6 The Assets panel and importing</h2>
+<ul>
+<li>Copy a <code>.glb</code> / <code>.gltf</code> model, a texture, a sound or a font into <code>&lt;project&gt;/assets/</code>. The editor writes a <code>.meta</code> file with a GUID next to it and cooks it in the background into <code>.cache/</code>. The status bar shows progress (&ldquo;Cooking ABeautifulGame 12/43 textures&rdquo;) and the Assets panel has a progress bar and <b>Cancel</b>.</li>
+<li>The editor cooks in a fast mode (textures at most 512 px) so the first look is quick; the cooker used for shipping (chapter 15) produces full quality. A model that is not cooked yet shows as a cube and is replaced when the cook finishes.</li>
+<li>Change a file and it is cooked again within about a second (hot reload: running games pick it up too).</li>
+<li>If a cook fails, the status bar turns red (<code>Cook failed: path: message</code>) and the Console log (category <code>autocook</code>) has the cooker&rsquo;s output. After a cancel, <b>Cook now</b> starts it again.</li>
+<li>The cvar <code>editor.auto_cook=false</code> turns the background cook off (applies at the next project open).</li>
+<li>Tiles: a name and type filter, a size slider. <b>Right click</b> a model tile &gt; <b>Add to Scene</b> creates a MeshRenderer entity at the origin. Double click opens text files such as <code>.rml</code>.</li>
+<li><b>Create</b> (the button, or right click on empty space) offers: <b>UI Document</b> (Empty, Main Menu or HUD; writes <code>ui/&lt;name&gt;.rml</code> and <code>.rcss</code> and opens the <code>.rml</code>), <b>Scene</b>, <b>C++ Component</b> and <b>Material</b>.</li>
+</ul>
+
+<h2 id="editor-menus">2.7 The menus</h2>
+<h3>File</h3>
+<table>
+<tr><th>Item</th><th>What it does</th></tr>
+<tr><td>New Scene</td><td>Asks for a name and saves a new scene into <code>scenes/</code>.</td></tr>
+<tr><td>Open Scene...</td><td>Lists every <code>.scene</code> in the project; double click opens.</td></tr>
+<tr><td>Save Scene (Ctrl+S) / Save Scene As...</td><td>Saves the scene (not while playing).</td></tr>
+<tr><td>Rename Scene... / Delete Scene...</td><td>Delete moves the file to the Recycle Bin; the start scene is refused.</td></tr>
+<tr><td>Play Standalone</td><td>Saves the scene and starts <code>stok_player.exe</code> in its own window with <code>--project</code> and <code>--scene</code>. Its log appears in the Console (category <code>player</code>). One at a time.</td></tr>
+<tr><td>Project Settings...</td><td>Start scene (a dropdown), the <code>settings</code> table of the <code>.stokproj</code>, and the <b>Input</b> tab (section 8.2).</td></tr>
+<tr><td>Export Game</td><td>Cooks and packs your game for players (chapter 15).</td></tr>
+<tr><td>Close Project / Exit</td><td>Ask to save first.</td></tr>
+</table>
+<h3>Edit</h3>
+<p>Undo (Ctrl+Z; 256 steps), Redo (Ctrl+Y or Ctrl+Shift+Z), Duplicate (Ctrl+D), Rename (F2), Delete, Copy and Paste (Ctrl+C / Ctrl+V; they use the system clipboard, so they work between scenes and between editor windows). Duplicate, Delete and Copy act on the whole selection.</p>
+<h3>Code</h3>
+<p>Needs a project with a <code>code/</code> folder (and an editor run from the SDK).</p>
+<ul>
+<li><b>New Component...</b>: asks for a name and fields and writes <code>code/src/&lt;Name&gt;.cpp</code> in the standard form (a struct, an empty <code>update</code>, and <code>STOK_COMPONENT</code>). See chapter 5.</li>
+<li><b>Build Code</b> (Ctrl+B): runs CMake and the compiler as a child process; the output goes to the Console, a double click on an error opens the file at that line. After a good build the module is reloaded and component values are kept. Skipped while Play runs.</li>
+<li><b>Open Code Folder</b>.</li>
+<li>The code is also built when you save a file under <code>code/src/</code> (cvar <code>editor.code.auto_build</code>) and once when a project opens without a built module.</li>
+</ul>
+<h3>View and Help</h3>
+<p>View shows or hides each panel and has Reset Layout. Help has About.</p>
+
+<h2 id="editor-short">2.8 Prefabs</h2>
+<p>A prefab is a saved entity (with its children and components) that you can place many times.</p>
+<ol>
+<li>Right click an entity in the Hierarchy &gt; <b>Create Prefab</b>. This writes <code>assets/&lt;name&gt;.prefab</code>, and the entity becomes an instance (a <code>PrefabInstance</code> component with the source path).</li>
+<li>Prefabs show as tiles in the Assets panel. Drag a tile into the viewport to place a new instance.</li>
+<li>Change one instance and choose <b>Apply to Prefab</b>: the prefab file is rewritten and every other instance is updated. Each instance keeps its own changed fields (for example its position).</li>
+<li><b>Unpack Prefab</b> cuts the link and leaves a plain entity.</li>
+</ol>
+<div class="note">Children you add to one instance are not kept by Apply. In game code, <code>game::spawnPrefab(world, "project://assets/crate.prefab", position)</code> places an instance at runtime (chapter 6).</div>
+
+<h2 id="editor-material">2.9 The Material editor</h2>
+<p><b>Assets &gt; Create &gt; Material</b> writes <code>assets/materials/&lt;name&gt;.mat</code> and opens the Material panel; double click a material tile to reopen it. The panel has the PBR parameters (base colour, metallic, roughness, emissive), colour pickers, five texture slots (base colour, normal, metallic-roughness, occlusion, emissive; use the picker or drag a texture from Assets onto the slot), the alpha mode (opaque, mask, blend) with its cutoff, and a double-sided checkbox. Every edit is saved at once and the cooker hot-reloads it, so a running game updates live. The preview is a lit sphere drawn by the editor. The panel has its own undo (200 steps). To use a material, set the MeshRenderer&rsquo;s <code>material</code> field or drop the material on an entity in the viewport. More in chapter 13.</p>
+
+<h2 id="editor-play">2.10 Play, Pause, Stop</h2>
+<ul>
+<li><b>Play</b> runs the game inside the editor, on a <b>copy</b> of the scene, with the gameplay façade, physics, navigation and audio connected. Click in the viewport to give the mouse to the game (look, shoot, press E); <b>Esc</b> gives it back.</li>
+<li><b>Pause</b> freezes the simulation; <b>Stop</b> throws the copy away: the scene you were editing is untouched.</li>
+<li>UI and sound in Play are drawn by a simple overlay, so they can look a little different from the player. Use <b>Play Standalone</b> for the exact result.</li>
+<li><code>game::loadLevel</code> works in Play (the level is swapped inside the play world).</li>
+<li>Code changes: Play does not rebuild; stop, build and play again.</li>
+</ul>
+
+<h2 id="editor-console">2.11 The Console</h2>
+<ul>
+<li><b>Log</b>: every message of the engine and your code, with a level filter (trace to error), a category filter and a text filter. Errors from your code show here; double click a compile error to jump to the line.</li>
+<li><b>CVars</b>: every console variable, editable live (see chapter 16 for the full list).</li>
+<li><b>Stats</b>: frame times and the counters of every system (draw calls, entities, physics bodies, audio voices and so on).</li>
+</ul>
+
+<h2 id="editor-keys">2.12 All shortcuts</h2>
+<table>
+<tr><th>Keys</th><th>Where</th><th>Action</th></tr>
+<tr><td>Ctrl+S</td><td>anywhere (not while typing)</td><td>Save scene (not while playing)</td></tr>
+<tr><td>Ctrl+Z</td><td>anywhere</td><td>Undo</td></tr>
+<tr><td>Ctrl+Y, Ctrl+Shift+Z</td><td>anywhere</td><td>Redo</td></tr>
+<tr><td>Ctrl+D</td><td>Hierarchy / viewport</td><td>Duplicate</td></tr>
+<tr><td>Ctrl+C, Ctrl+V</td><td>Hierarchy / viewport</td><td>Copy / paste entities</td></tr>
+<tr><td>Ctrl+B</td><td>anywhere</td><td>Build code</td></tr>
+<tr><td>W / E / R</td><td>pointer over viewport</td><td>Move / Rotate / Scale gizmo</td></tr>
+<tr><td>F</td><td>pointer over viewport, entity selected</td><td>Focus the camera</td></tr>
+<tr><td>F2</td><td>Hierarchy</td><td>Rename</td></tr>
+<tr><td>Delete</td><td>viewport or Hierarchy</td><td>Delete selection</td></tr>
+<tr><td>Right button + W A S D E Q, Shift, wheel</td><td>viewport</td><td>Fly camera</td></tr>
+<tr><td>Middle drag / Alt + left drag / wheel</td><td>viewport</td><td>Pan / orbit / zoom</td></tr>
+<tr><td>Esc</td><td>while playing</td><td>Give the mouse back to the editor</td></tr>
+<tr><td>Enter</td><td>GUID text field</td><td>Apply the typed GUID</td></tr>
+</table>
+<p>Keys never act while a text box has the keyboard or while you fly (right or middle button or Alt held).</p>
+
+<h2 id="editor-limits">2.13 What the editor does not have</h2>
+<p>No box select, no local/world gizmo toggle, no node-based material graph, no per-submesh material override, no native file dialogs, no editor for the JSON data files (use a text editor; running games reload them on save), no light or camera gizmos or ground grid, no custom editor fonts or DPI scaling. Component types are not defined in the editor; they come from your code (chapter 5).</p>
+
+<h1 id="project">3. Projects and files</h1>
+
+<h2 id="project-layout">3.1 The folder layout</h2>
+<table>
+<tr><th>Path</th><th>Content</th></tr>
+<tr><td><code>MyGame.stokproj</code></td><td>The project file (JSON): name, start scene and the <code>settings</code> table (for example <code>gameModule</code>, <code>fallbackLanguage</code>).</td></tr>
+<tr><td><code>scenes/</code></td><td><code>.scene</code> files (levels). The start scene is set in Project Settings.</td></tr>
+<tr><td><code>assets/</code></td><td>Source assets: models, textures, sounds, fonts, materials, prefabs. Cooked into <code>.cache/</code>.</td></tr>
+<tr><td><code>code/</code></td><td>Your C++ module: <code>CMakeLists.txt</code> and <code>src/*.cpp</code>.</td></tr>
+<tr><td><code>config/input.json</code></td><td>Input actions and key bindings (chapter 8).</td></tr>
+<tr><td><code>data/</code></td><td>JSON data files read by game code (<code>game::data&lt;T&gt;</code>, chapter 6).</td></tr>
+<tr><td><code>ui/</code></td><td>RmlUi documents (<code>.rml</code>) and styles (<code>.rcss</code>) (chapter 12).</td></tr>
+<tr><td><code>loc/</code></td><td>Language tables <code>&lt;lang&gt;.json</code> (chapter 12).</td></tr>
+<tr><td><code>particles/</code></td><td>Particle effects <code>&lt;name&gt;.json</code> (chapter 11).</td></tr>
+<tr><td><code>anim/</code></td><td>Animation controllers (chapter 9).</td></tr>
+<tr><td><code>sounds/</code></td><td>Sound files (<code>.wav</code>) and sound events (chapter 10).</td></tr>
+<tr><td><code>ragdoll/</code></td><td><code>.ragdoll</code> configs (chapter 9).</td></tr>
+<tr><td><code>.cache/</code></td><td>Cooked assets. Generated; do not edit or commit.</td></tr>
+</table>
+<p>Folders the engine reads at runtime are reached with <code>project://</code>, for example <code>project://data/weapon.json</code>.</p>
+
+<h2 id="project-ids">3.2 GUIDs and .meta files</h2>
+<p>Every asset has a GUID stored in a <code>.meta</code> file next to the source. Components refer to assets by GUID, so you can rename and move files without breaking scenes (keep the <code>.meta</code> file with the asset). Never delete a <code>.meta</code> file you still use; the cooker command <code>stok_cooker scan --project P --fix</code> repairs missing ones.</p>
+
+<h2 id="project-user">3.3 The user folder</h2>
+<p>Settings, key bindings, saves and crash reports are written to <code>user://</code>, which is <code>%APPDATA%\Stokbrot\&lt;project&gt;</code>. Contents: <code>user.cfg</code> (saved cvars), <code>input.json</code> (rebound keys), <code>saves/&lt;slot&gt;.save</code> and <code>crashes/</code>.</p>
+
+<h1 id="entities">4. Entities and components</h1>
+
+<h2 id="entities-model">4.1 The model</h2>
+<p>A scene is a list of <b>entities</b>. An entity is only an id; everything it is and does comes from its <b>components</b>, small bundles of values. A mesh renderer makes it visible, a collider makes it solid, a light makes it shine. Your game adds its own components (chapter 5) and they appear in <b>Add Component</b> next to the built-in ones. A <b>tag</b> is a component with no values (<code>Static</code>, <code>Saved</code>).</p>
+<p>Entities can have a parent: a child&rsquo;s Transform is relative to its parent&rsquo;s. Moving the parent moves the children.</p>
+
+<h2 id="entities-builtin">4.2 The built-in components</h2>
+<p>This table says what each built-in component is for. The complete field list of every component, with the tooltips the Inspector shows, is generated from the engine in chapter 17.</p>
+<table>
+<tr><th>Component</th><th>Purpose</th></tr>
+<tr><td><code>Name</code></td><td>The display name (what the Hierarchy shows, what <code>game::find</code> searches).</td></tr>
+<tr><td><code>Id</code></td><td>A stable GUID for the entity (used by saves and prefabs).</td></tr>
+<tr><td><code>Transform</code></td><td>position, rotation, scale (relative to the parent).</td></tr>
+<tr><td><code>MeshRenderer</code></td><td>Draws a model. <code>material</code> overrides all the model&rsquo;s materials; <code>castsShadow</code>, <code>shadowOnly</code>; <code>ownerOnly</code> / <code>hiddenFromOwner</code> for first-person arms and the player&rsquo;s own body; <code>lightmap</code> and <code>lightmapScaleOffset</code> are set by the baker.</td></tr>
+<tr><td><code>Camera</code></td><td>A view. Only the <code>active</code> camera renders. Also the lens for depth of field (<code>focusDistance</code>, <code>focalLength</code>, <code>aperture</code>) and <code>viewModelFovY</code> for a first-person weapon.</td></tr>
+<tr><td><code>Light</code></td><td>Directional, point or spot; color, intensity, range, castsShadows.</td></tr>
+<tr><td><code>Decal</code></td><td>A texture projected onto surfaces (bullet holes, stains).</td></tr>
+<tr><td><code>ReflectionProbe</code></td><td>A box that captures reflections for nearby objects.</td></tr>
+<tr><td><code>FogVolume</code></td><td>A box of local fog.</td></tr>
+<tr><td><code>PostVolume</code></td><td>A box that blends colour grading while the camera is inside.</td></tr>
+<tr><td><code>ReverbZone</code></td><td>A box or sphere that adds reverb to sounds heard inside.</td></tr>
+<tr><td><code>ParticleEmitter</code></td><td>Plays a particle effect.</td></tr>
+<tr><td><code>RigidBody</code></td><td>Makes the entity a physics body (static, kinematic or dynamic).</td></tr>
+<tr><td><code>Collider</code></td><td>The physics shape; also triggers and collision events.</td></tr>
+<tr><td><code>CharacterController</code></td><td>A walking character: speeds, jump, crouch, steps, slopes.</td></tr>
+<tr><td><code>PlayerCamera</code></td><td>First or third person camera rig for a controller.</td></tr>
+<tr><td><code>NavAgent</code></td><td>Lets a character walk over the navigation mesh.</td></tr>
+<tr><td><code>Animator</code></td><td>Plays a clip or a state machine on a skinned model.</td></tr>
+<tr><td><code>IKTarget</code>, <code>FootIK</code></td><td>Inverse kinematics for limbs and feet.</td></tr>
+<tr><td><code>PrefabInstance</code></td><td>Marks an entity as an instance of a prefab file.</td></tr>
+<tr><td><code>Static</code> (tag)</td><td>Geometry that never moves: baked into lightmaps and the navigation mesh.</td></tr>
+<tr><td><code>Saved</code> (tag)</td><td>The entity is stored in save games (chapter 7).</td></tr>
+</table>
+
+<h2 id="entities-fields">4.3 Field types</h2>
+<p>Components can hold: booleans, integers, floats, 3D vectors, quaternions, 4-vectors (shown as a colour picker when marked as a colour), strings, asset GUIDs, references to other entities, and enums. The Inspector builds a widget for each. Attributes of a field (set in code, chapter 5) control the display: a display name, a tooltip, a range and step, hidden, read-only, the asset type for a GUID picker, and as-colour.</p>
+
+<h1 id="code">5. Game code</h1>
+
+<p>Everything your game <i>does</i> is C++ in the folder <code>code/src/</code> of the project. Each <code>.cpp</code> file there describes components (data plus behaviour) and the engine builds them into one game module (a DLL). The editor and the player load that module; with the cvar <code>game.hot_reload</code> turned on they reload it when you rebuild, without leaving Play mode.</p>
+
+<h2 id="code-first">5.1 A first component</h2>
+<p>Use <b>Code &gt; New Component...</b> in the editor to get a file in the right shape, or write one by hand. The one include is <code>stok/game.hpp</code>; it also declares the alias <code>game</code> for <code>stok::game</code>.</p>
+<pre data-file="code/src/manual_spinner.cpp">#include "stok/game.hpp"
+
+// Turns the entity around the Y axis. Add it in the Inspector (Add Component > Spinner) and press Play.
+struct Spinner {
+    float degreesPerSecond = 90.0f;
+
+    static void describe(game::Describe&lt;Spinner&gt;&amp; d) {
+        d.on("degreesPerSecond").tooltip("Turn speed in degrees per second").range(-720.0f, 720.0f);
+    }
+
+    void update(game::Entity self, float dt) {
+        self.rotateY(degreesPerSecond * dt);
+    }
+};
+STOK_COMPONENT(Spinner, degreesPerSecond)
+</pre>
+<p><code>STOK_COMPONENT(Type, field, ...)</code> makes the listed fields known to the Inspector, the scene files, save games and the copy that Play mode works on. Rules:</p>
+<ul>
+<li>Use it at namespace scope with the plain type name, at most 32 fields.</li>
+<li>The component's name in scene files and in the <b>Add Component</b> list is <code>&lt;Project&gt;.&lt;Type&gt;</code>, for example <code>MyGame.Spinner</code>. The project part is the name of the CMake target, which is the project name.</li>
+<li>Field types are those of section 4.3. Anything else (a <code>std::vector</code>, a pointer) is not saved; keep it out of the field list and treat it as temporary state that is lost on a code reload.</li>
+<li>The compiler flags are the engine's own (<code>/W4 /WX</code>): a warning is an error. An unused parameter is a warning, so write <code>(void)dt;</code>.</li>
+</ul>
+
+<h2 id="code-hooks">5.2 The hooks</h2>
+<p>A component may have any of these member functions. The engine runs each one for every entity that has the component.</p>
+<table class="ref">
+<tr><th>Hook</th><th>When</th><th>Use it for</th></tr>
+<tr><td><code>start(game::Entity self)</code></td><td>Once per instance before its first tick, and again after a code reload</td><td>Setup that needs the world, such as finding other entities</td></tr>
+<tr><td><code>earlyUpdate(self, float dt)</code></td><td>Every fixed tick, before physics (PreSimulation)</td><td>Reading input and setting movement</td></tr>
+<tr><td><code>update(self, float dt)</code></td><td>Every fixed tick, after physics (PostSimulation)</td><td>Most gameplay</td></tr>
+<tr><td><code>frame(self, float dt)</code></td><td>Every rendered frame (Presentation); <code>dt</code> is the frame time</td><td>Visuals, camera, menus</td></tr>
+<tr><td><code>event(self, std::string_view name)</code></td><td>A game event was emitted with this entity as subject</td><td>Reacting to triggers, hits and animation events</td></tr>
+</table>
+<p>A fixed tick is 1/60 s (cvar <code>sim.tick_rate</code>), so <code>dt</code> in the fixed hooks is constant and movement code is deterministic. Put anything that moves or fights in the fixed hooks; put things that must look smooth at any frame rate in <code>frame</code>.</p>
+<div class="note">Inside a hook you may destroy <code>self</code>. To destroy <i>another</i> entity, or to add a component to another entity, do it from a timer: <code>self.after(0, [=]{ ... })</code>. Changing the entity list while the engine walks it is the one thing that corrupts a frame.</div>
+<pre data-file="code/src/manual_lifetime.cpp">#include "stok/game.hpp"
+
+#include &lt;string&gt;
+
+// Lives for `seconds`, announces itself, then removes itself. Shows start(), update() and event().
+struct Lifetime {
+    float seconds = 2.0f;
+    float age = 0.0f;
+    int pings = 0;
+
+    void start(game::Entity self) {
+        (void)self;
+        age = 0.0f;
+    }
+
+    void update(game::Entity self, float dt) {
+        age += dt;
+        if (age &gt;= seconds) {
+            self.emit("lifetime.over"); // reaches event() below, and every game::onEvent handler
+            self.destroy();
+        }
+    }
+
+    void event(game::Entity self, std::string_view name) {
+        (void)self;
+        if (name == "lifetime.over") {
+            ++pings;
+        }
+    }
+};
+STOK_COMPONENT(Lifetime, seconds)
+</pre>
+
+<h2 id="code-entity">5.3 game::Entity</h2>
+<p><code>game::Entity</code> is a small handle (a world plus an id) that you copy freely. Check <code>valid()</code> before using a handle you kept from an earlier tick; an entity may have been destroyed since.</p>
+<table class="ref">
+<tr><th>Group</th><th>Members</th></tr>
+<tr><td>Identity</td><td><code>valid()</code>, <code>id()</code>, <code>raw()</code>, <code>world()</code>, <code>name()</code>, <code>destroy()</code></td></tr>
+<tr><td>Components</td><td><code>has&lt;T&gt;()</code>, <code>tryGet&lt;T&gt;()</code> (pointer or null), <code>get&lt;T&gt;()</code>, <code>add&lt;T&gt;(...)</code>, <code>remove&lt;T&gt;()</code>. <code>T</code> may be a built-in component such as <code>stok::RigidBody</code> or one of your own.</td></tr>
+<tr><td>Hierarchy</td><td><code>parent()</code>, <code>children()</code></td></tr>
+<tr><td>Transform</td><td><code>position()</code>, <code>setPosition(v)</code>, <code>move(delta)</code>, <code>rotation()</code>, <code>setRotation(q)</code>, <code>rotate(axis, degrees)</code>, <code>rotateX/Y/Z(degrees)</code>, <code>lookAt(point)</code>, <code>forward()</code>, <code>right()</code>, <code>up()</code>, <code>scale()</code>, <code>setScale(vec3 or float)</code>, <code>distanceTo(entity or point)</code></td></tr>
+<tr><td>Physics</td><td><code>characterState()</code>, <code>moveCharacter(v)</code>, <code>teleport(p)</code>, <code>setVelocity(v)</code>, <code>velocity()</code>, <code>addImpulse(v)</code>, <code>addForce(v)</code></td></tr>
+<tr><td>World shortcuts</td><td><code>find(name)</code>, <code>spawn(name, at)</code>, <code>send(event, target)</code>, <code>emit(event)</code>, <code>down/pressed/released(action)</code>, <code>axis(action)</code>, <code>axis2(action)</code>, <code>after(s, fn)</code>, <code>every(s, fn)</code>, <code>playSound(name)</code>, <code>raycast(direction, maxDistance)</code>, <code>time()</code></td></tr>
+</table>
+<p>Coordinate conventions: right-handed, Y up, one unit is one metre. <code>forward()</code> is the entity's <b>-Z</b> axis. Positions and rotations are <b>local</b> (relative to the parent); an entity without a parent is in world space.</p>
+
+<h2 id="code-build">5.4 Building and reloading</h2>
+<ul>
+<li>The project's <code>code/CMakeLists.txt</code> (made by the "Empty with C++ code" template) globs <code>src/*.cpp</code>, so a new file is picked up on the next configure.</li>
+<li>Build from a developer shell with the SDK: <code>cmake -S code -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=&lt;sdk&gt;</code>, then <code>cmake --build build</code>. The module is written to the SDK's <code>bin</code> folder, where the player and the editor look for it.</li>
+<li>The editor's <b>Code</b> menu can run the build for you and shows the compiler output in the Console panel.</li>
+<li>With <code>game.hot_reload</code> on, a rebuilt module replaces the running one. Fields are kept (they are in the field list); anything else is rebuilt, and every <code>start()</code> runs again.</li>
+</ul>
+<p>The runnable examples in this manual are built exactly like this in a test (<code>ctest -L slow -R manual_examples</code>), so they compile against the shipped SDK.</p>
+
+<h1 id="facade">6. The gameplay façade</h1>
+
+<p>Everything that is not a component field or <code>game::Entity</code> is a free function in <code>stok::game</code> (<code>stok/game/gameplay.hpp</code>, included by <code>stok/game.hpp</code>). Every function takes the <code>World&amp;</code> first (<code>self.world()</code>) and works with <code>EntityId</code> values; a call on a dead entity or with a missing backend does nothing and returns an empty value, it never crashes. This chapter lists every function.</p>
+
+<h2 id="facade-entities">6.1 Entities and transforms</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>spawn(world, name, position)</code></td><td>Creates an entity with a <code>Name</code> and a <code>Transform</code> and returns its id.</td></tr>
+<tr><td><code>destroy(world, entity)</code></td><td>Destroys an entity.</td></tr>
+<tr><td><code>alive(world, entity)</code></td><td>True while the entity exists.</td></tr>
+<tr><td><code>find(world, name)</code></td><td>First entity with that <code>Name</code>, or <code>NO_ENTITY</code>.</td></tr>
+<tr><td><code>name(world, entity)</code></td><td>The entity's name; empty if unnamed or dead.</td></tr>
+<tr><td><code>position</code>, <code>setPosition</code></td><td>Read and write the local position.</td></tr>
+<tr><td><code>rotation</code>, <code>setRotation</code></td><td>Read and write the local rotation (a <code>glm::quat</code>).</td></tr>
+</table>
+
+<h2 id="facade-queries">6.2 Queries and sound</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>raycast(world, origin, direction, maxDistance, ignore)</code></td><td>Closest solid hit as <code>std::optional&lt;RayHit&gt;</code>: <code>entity</code>, <code>point</code>, <code>normal</code>, <code>distance</code>, <code>surface</code> (the surface name, e.g. "metal"). <code>ignore</code> is an entity whose own collider is skipped (the shooter).</td></tr>
+<tr><td><code>playSound(world, name, position)</code></td><td>Plays a sound event or sound by name at a position (chapter 10).</td></tr>
+<tr><td>physics queries</td><td>See 6.4: <code>sphereCast</code>, <code>overlapSphere</code>, <code>overlapBox</code>, <code>raycastAll</code>.</td></tr>
+</table>
+
+<h2 id="facade-anim">6.3 Animation</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>setAnimFloat(world, entity, parameter, value)</code></td><td>Sets a float parameter of the entity's animation controller (chapter 9).</td></tr>
+<tr><td><code>setAnimBool(world, entity, parameter, value)</code></td><td>Sets a bool parameter.</td></tr>
+<tr><td><code>triggerAnim(world, entity, trigger)</code></td><td>Fires a trigger parameter (it is consumed by the first transition that uses it).</td></tr>
+<tr><td><code>rootMotionDelta(world, entity)</code></td><td>The root motion translation of the last animation update (metres, <code>vec3</code>).</td></tr>
+<tr><td><code>rootMotionYaw(world, entity)</code></td><td>The root motion turn of the last update, in radians about +Y.</td></tr>
+</table>
+
+<h2 id="facade-physics">6.4 Characters and physics</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>characterState(world, entity)</code></td><td><code>optional&lt;CharacterInfo&gt;</code>: <code>ground</code> (<code>Air</code>, <code>Steep</code> or <code>Ground</code>), <code>groundNormal</code>, <code>groundEntity</code>, <code>velocity</code>, <code>position</code>, <code>crouched</code>, <code>height</code>, and <code>grounded()</code>.</td></tr>
+<tr><td><code>moveCharacter(world, entity, velocity)</code></td><td>Sets the full velocity of a character with <code>customMovement</code> (you own gravity and jumping).</td></tr>
+<tr><td><code>teleport(world, entity, position)</code></td><td>Moves a character or body instantly.</td></tr>
+<tr><td><code>setVelocity</code>, <code>velocity</code></td><td>Write and read the velocity of a dynamic body.</td></tr>
+<tr><td><code>addImpulse(world, entity, impulse)</code></td><td>Instant push in newton-seconds on a dynamic <code>RigidBody</code>.</td></tr>
+<tr><td><code>addForce(world, entity, force)</code></td><td>Force in newtons for the next physics step only; call it every tick for a constant force.</td></tr>
+<tr><td><code>sphereCast(world, origin, radius, direction, maxDistance, query)</code></td><td>Sweeps a sphere; returns the first <code>QueryHit</code>.</td></tr>
+<tr><td><code>overlapSphere(world, center, radius, query)</code></td><td>Entities touching a sphere.</td></tr>
+<tr><td><code>overlapBox(world, center, halfExtents, rotation, query)</code></td><td>Entities touching an oriented box.</td></tr>
+<tr><td><code>raycastAll(world, origin, direction, maxDistance, query)</code></td><td>Every hit along a ray, closest first.</td></tr>
+</table>
+<p><code>PhysicsQuery</code> has <code>layerMask</code> (which physics layers count) and <code>ignore</code> (one entity to skip). See chapter 18 for layers.</p>
+
+<h2 id="facade-ragdoll">6.5 Ragdolls</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>ragdoll(world, entity, impulse, config)</code></td><td>Turns an animated character into a ragdoll, optionally pushed by <code>impulse</code>; <code>config</code> is a <code>.ragdoll</code> file.</td></tr>
+<tr><td><code>endRagdoll(world, entity)</code></td><td>Blends back to animation.</td></tr>
+<tr><td><code>setRagdollDrive(world, entity, drive)</code></td><td>0..1: how strongly the bodies follow the animation (a powered ragdoll for hit reactions).</td></tr>
+<tr><td><code>isRagdoll(world, entity)</code></td><td>True while the bodies exist.</td></tr>
+</table>
+
+<h2 id="facade-spawning">6.6 Spawning things</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>spawnPrefab(world, source, position)</code></td><td>Instantiates <code>project://assets/&lt;name&gt;.prefab</code>; returns the root entity.</td></tr>
+<tr><td><code>spawnDecal(world, position, normal, size)</code></td><td>A bullet-hole style decal on a surface (chapter 11).</td></tr>
+<tr><td><code>spawnEffect(world, name, position, direction, seconds)</code></td><td>A particle effect from <code>project://particles/&lt;name&gt;.json</code> that removes itself after <code>seconds</code>.</td></tr>
+</table>
+
+<h2 id="facade-nav">6.7 Navigation</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>navMoveTo(world, entity, target, speed)</code></td><td>Starts the entity's <code>NavAgent</code> walking to <code>target</code> (speed -1 keeps the component's speed).</td></tr>
+<tr><td><code>navStop(world, entity)</code></td><td>Stops it.</td></tr>
+<tr><td><code>navPath(world, from, to)</code></td><td>A <code>NavRoute</code> (<code>found</code>, <code>points</code>, <code>length</code>) without moving anyone.</td></tr>
+</table>
+
+<h2 id="facade-ui">6.8 UI, language and settings</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>uiShow</code>, <code>uiHide</code>(world, document)</td><td>Show or hide <code>project://ui/&lt;document&gt;.rml</code>.</td></tr>
+<tr><td><code>uiSetText(world, document, element, text)</code></td><td>Sets the text of the element with that id.</td></tr>
+<tr><td><code>uiSetValue(world, document, element, fraction)</code></td><td>Sets a bar's width to 0..1.</td></tr>
+<tr><td><code>uiEvents(world)</code></td><td>The <code>data-event</code> names of the buttons clicked since the last call.</td></tr>
+<tr><td><code>tr(world, key, args)</code></td><td>Looks the key up in the current language; <code>{0}</code>, <code>{1}</code> are replaced by <code>args</code>.</td></tr>
+<tr><td><code>trPlural(world, key, count, args)</code></td><td>Picks <code>key.one</code> or <code>key.other</code> by <code>count</code>.</td></tr>
+<tr><td><code>setting(world, name)</code>, <code>setSetting(world, name, value)</code></td><td>Reads and writes a cvar by name (as text); <code>setSetting</code> returns false for an unknown name or a bad value.</td></tr>
+<tr><td><code>saveSettings(world)</code></td><td>Writes <code>user://user.cfg</code> and the key overrides.</td></tr>
+<tr><td><code>setMenuOpen(world, open, pause)</code></td><td>Opens a menu: switches to the menu input context, frees the mouse and (by default) stops the fixed ticks.</td></tr>
+<tr><td><code>quitGame(world)</code></td><td>Ends the run.</td></tr>
+<tr><td><code>beginRebind</code>, <code>rebinding</code>, <code>bindingName</code>, <code>resetBindings</code></td><td>Key rebinding menu support (chapter 8).</td></tr>
+</table>
+
+<h2 id="facade-saves">6.9 Saves, levels and progress</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>saveGame(world, slot)</code>, <code>loadGame</code>, <code>hasSave</code></td><td>Write, read and test for <code>user://saves/&lt;slot&gt;.save</code> (chapter 7).</td></tr>
+<tr><td><code>loadLevel(world, path)</code></td><td>Switches to a scene after the current frame.</td></tr>
+<tr><td><code>currentLevel</code>, <code>setCurrentLevel</code></td><td>The scene path of the running level.</td></tr>
+<tr><td><code>attachGameplay</code>, <code>gameplay(world)</code>, <code>behaviourState</code>, <code>countBehaviourHooks</code></td><td>Engine glue used by the player, the editor and the code that <code>STOK_COMPONENT</code> generates. Game code does not call them.</td></tr>
+<tr><td><code>applyLevelRequest(world, loader)</code></td><td>For programs that embed the engine: performs a pending <code>loadLevel</code>. The player and the editor already do this.</td></tr>
+<tr><td><code>setProgress(world, key, value)</code>, <code>progress(world, key)</code></td><td>Small text values that survive level changes and are stored in saves.</td></tr>
+</table>
+
+<h2 id="facade-input">6.10 Input, events, timers, data</h2>
+<table class="ref">
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>actionDown</code>, <code>actionPressed</code>, <code>actionReleased</code>(world, action)</td><td>State of a button action (chapter 8).</td></tr>
+<tr><td><code>actionAxis</code>, <code>actionAxis2</code></td><td>Value of an axis action as <code>float</code> or <code>vec2</code>.</td></tr>
+<tr><td><code>lookAngles(world)</code></td><td>(yaw, pitch) of the player camera in radians.</td></tr>
+<tr><td><code>kickLook(world, yaw, pitch)</code></td><td>Turns the player camera by a delta (recoil).</td></tr>
+<tr><td><code>onEvent(world, name, fn)</code></td><td>Calls <code>fn(EntityId subject)</code> whenever the event is emitted; returns a <code>HandlerId</code>.</td></tr>
+<tr><td><code>offEvent(world, id)</code></td><td>Removes a handler.</td></tr>
+<tr><td><code>onAnyEvent(world, fn)</code></td><td>Calls <code>fn(name, subject)</code> for every event.</td></tr>
+<tr><td><code>emit(world, name, subject)</code></td><td>Sends an event; the subject's components get <code>event()</code>.</td></tr>
+<tr><td><code>after(world, seconds, fn)</code>, <code>every(world, seconds, fn)</code></td><td>One-shot and repeating timers; return a <code>TimerId</code>.</td></tr>
+<tr><td><code>cancel(world, id)</code></td><td>Stops a timer.</td></tr>
+<tr><td><code>time(world)</code></td><td>Game time in seconds (stops while paused).</td></tr>
+<tr><td><code>data&lt;T&gt;(world, name)</code></td><td>The parsed <code>project://data/&lt;name&gt;.json</code> as <code>const T*</code> (see 6.12).</td></tr>
+<tr><td><code>callbacksStale(world, seen)</code></td><td>True when your handlers must be registered again (see 6.11).</td></tr>
+</table>
+<p>The remaining functions of the header, <code>attachGameplay</code>, <code>gameplay</code>, <code>behaviourState</code> and <code>countBehaviourHooks</code>, are plumbing used by the player, the editor and the code <code>STOK_COMPONENT</code> generates. Game code does not call them.</p>
+
+<h2 id="facade-stale">6.11 Handlers and hot reload</h2>
+<p>Timers and event handlers hold function pointers into your module, so they are dropped when the module is reloaded or the level changes through code. Register them in a way that repeats safely: keep a <code>uint32_t seen = UINT32_MAX;</code> and call <code>game::callbacksStale(world, seen)</code> each tick. It returns true the first time and again after every reload, and that is when you register.</p>
+<pre data-file="code/src/manual_tour.cpp">#include "stok/game.hpp"
+
+#include &lt;cstdint&gt;
+#include &lt;string&gt;
+
+// A tour of the façade: spawning, finding, timers, events, raycasts, progress and saves. Put it on any entity.
+struct FacadeTour {
+    int ticks = 0;
+    int checks = 0;
+
+    uint32_t seen = UINT32_MAX; // not a field: it must restart at "never registered" after a reload
+
+    void update(game::Entity self, float dt) {
+        (void)dt;
+        stok::World *world = &amp;self.world();
+        if (game::callbacksStale(*world, seen)) { // first tick, and again after every code reload
+            (void)game::onEvent(*world, "tour.ping", [world](game::EntityId) { game::setProgress(*world, "tour.pinged", "yes"); });
+            (void)game::every(*world, 0.5, [world] { game::emit(*world, "tour.ping"); });
+        }
+        ++ticks;
+        if (ticks == 5) {
+            const game::EntityId marker = game::spawn(*world, "tour_marker", self.position() + glm::vec3(0.0f, 2.0f, 0.0f));
+            game::setPosition(*world, marker, game::position(*world, marker) + glm::vec3(1.0f, 0.0f, 0.0f));
+            if (game::find(*world, "tour_marker") == marker &amp;&amp; game::name(*world, marker) == "tour_marker") {
+                ++checks;
+            }
+            const auto hit = game::raycast(*world, self.position() + glm::vec3(0.0f, 5.0f, 0.0f), glm::vec3(0.0f, -1.0f, 0.0f), 20.0f, marker);
+            if (hit) {
+                ++checks; // the ground (or any collider) below
+            }
+            (void)game::after(*world, 0.1, [world, marker] { game::destroy(*world, marker); });
+        }
+        if (ticks == 10) {
+            game::saveGame(*world, "tour");
+            if (game::hasSave(*world, "tour")) {
+                ++checks;
+            }
+        }
+    }
+};
+STOK_COMPONENT(FacadeTour, ticks, checks)
+</pre>
+<p>Components with their own <code>event()</code> hook, such as <code>Lifetime</code> in chapter 5, do not need <code>onEvent</code> when the event has the entity as its subject: the engine calls <code>event()</code> on it.</p>
+
+<h2 id="facade-data">6.12 Data files</h2>
+<p>Numbers a designer wants to tweak (weapon damage, enemy speed) belong in <code>project://data/&lt;name&gt;.json</code>, not in code. Register a struct once and read it anywhere:</p>
+<pre>struct WeaponData { float damage = 10.0f; float fireRate = 8.0f; };
+// in the module's type registration:  registerStruct&lt;WeaponData&gt;("MyGame.WeaponData", damage, fireRate)  (see projects/fps_game/code/src/components.cpp)
+
+// data/weapon.json:  { "$type": "MyGame.WeaponData", "damage": 25, "fireRate": 5 }
+if (const WeaponData* w = game::data&lt;WeaponData&gt;(world, "weapon")) { /* use w-&gt;damage */ }
+</pre>
+<p>The file is reloaded when it changes (cvar <code>data.hot_reload</code>, default on, polled every <code>data.poll_ms</code> = 250 ms), so you can retune while playing. A file with a syntax error keeps the last good data and logs a warning. <code>data&lt;T&gt;</code> returns null until the file has been read once.</p>
+
+<h1 id="scenes">7. Scenes, levels, prefabs and saves</h1>
+
+<h2 id="scenes-files">7.1 Scene files</h2>
+<p>A scene is a JSON <code>.scene</code> file in <code>scenes/</code>: a list of entities, each with its components and a 32-digit hexadecimal id. The editor writes it with <b>File &gt; Save</b>. You can read and diff it as text, which is what makes scenes mergeable in git. Entity ids are the stable identity: references between entities (a <code>Waypoint</code> pointing at the next one) are stored by id and survive renames and reordering.</p>
+<p>The project's start scene is set in the Project Settings (field <code>startScene</code> in the <code>.stokproj</code>); the player opens it when no <code>--scene</code> is given.</p>
+
+<h2 id="scenes-levels">7.2 Levels</h2>
+<p>A level is just a scene. <code>game::loadLevel(world, "scenes/level2.scene")</code> asks the program to switch: after the current frame every entity is destroyed, the scene is loaded and the event <code>level.loaded</code> is emitted. Timers, event handlers and progress values carry over; entities do not. To keep something (the player) across levels, either store it in progress values and re-create it, or tag it <code>Saved</code> and use a save slot. Register a <code>level.loaded</code> handler to set the new level up (spawn the player, restore progress).</p>
+
+<h2 id="scenes-prefabs">7.3 Prefabs</h2>
+<p>A prefab is an entity tree saved as <code>project://assets/&lt;name&gt;.prefab</code>. Make one in the editor (section 2.8) or place it from code with <code>game::spawnPrefab</code>. A scene stores each instance as a <code>PrefabInstance</code> component naming the source and the overrides; changing the prefab changes every instance that did not override the same field.</p>
+
+<h2 id="scenes-saves">7.4 Save games</h2>
+<p>Add the <code>Saved</code> tag component to every entity that belongs in a save (the player, doors that can open, pickups). <code>game::saveGame(world, "slot1")</code> writes <code>user://saves/slot1.save</code>: the current level, all progress values, and the tagged entities with every field the component lists. <code>game::loadGame</code> destroys the current tagged entities, creates the saved ones with their original ids and emits <code>game.loaded</code>; it is all or nothing, a broken save leaves the game as it was. Saves from an older save-file version are upgraded on load; saves from a newer one are refused with a message naming the file. The cvar <code>game.load_slot</code> loads a slot at startup.</p>
+<div class="tip">Everything in a save has to be a reflected field (named in <code>STOK_COMPONENT</code>). A value that lives only in a private member is lost on load; that is the first thing to check when "the door is closed again after loading".</div>
+
+<h1 id="input">8. Input</h1>
+
+<p>Game code never asks "is the W key down". It asks for an <b>action</b> ("Move"), and a file maps keys, mouse and gamepad to actions. That is what makes rebinding and gamepad support free.</p>
+
+<h2 id="input-actions">8.1 The action file</h2>
+<p>The file is <code>config/input.json</code> in the project. It holds <b>contexts</b> (sets of actions that are switched on or off together, for example "gameplay" and "menu"):</p>
+<pre>{
+  "version": 1,
+  "contexts": [
+    { "name": "gameplay", "priority": 0, "blocking": false, "enabled": true,
+      "actions": [
+        { "name": "Move",  "type": "axis2d", "bindings": [
+            { "keys": { "up": "W", "down": "S", "left": "A", "right": "D" } },
+            { "stick": "left" } ] },
+        { "name": "Jump",  "type": "button", "bindings": [ { "key": "Space" }, { "gamepad": "South" } ] },
+        { "name": "Look",  "type": "axis2d", "bindings": [ { "mouse": "delta", "scale": 0.003 }, { "stick": "right" } ] },
+        { "name": "Fire",  "type": "button", "bindings": [ { "mouse": "Left" }, { "trigger": "right" } ] }
+      ] },
+    { "name": "menu", "priority": 10, "blocking": true, "enabled": false, "actions": [] }
+  ]
+}</pre>
+<table class="ref">
+<tr><th>Action type</th><th>Read with</th><th>Typical bindings</th></tr>
+<tr><td><code>button</code></td><td><code>actionDown</code>, <code>actionPressed</code> (this tick only), <code>actionReleased</code></td><td><code>{"key":"Space"}</code>, <code>{"mouse":"Left"}</code>, <code>{"gamepad":"South"}</code></td></tr>
+<tr><td><code>axis1d</code></td><td><code>actionAxis</code> (a float, -1..1 or 0..1)</td><td>wheel, trigger, a single stick axis, two keys</td></tr>
+<tr><td><code>axis2d</code></td><td><code>actionAxis2</code> (a <code>vec2</code>)</td><td><code>{"keys":{"up","down","left","right"}}</code>, <code>{"stick":"left"}</code>, <code>{"mouse":"delta","scale":0.003}</code></td></tr>
+</table>
+<ul>
+<li>Several bindings on one action are combined, so keyboard and gamepad work at the same time.</li>
+<li>A <b>blocking</b> context hides the actions of every context below its <code>priority</code>. Opening a menu enables the blocking "menu" context, so Space in a menu does not make the player jump behind it. <code>game::setMenuOpen</code> does exactly this switch.</li>
+<li><code>"invert_y": true</code> on a look binding flips it; the cvar <code>input.invert_y</code> does the same for the player's camera. An axis binding accepts <code>"clamp": false</code> to allow values beyond 1.</li>
+</ul>
+<p>The editor edits this file in <b>Project Settings &gt; Input</b> (section 2.5): add an action, pick its type, and press <b>Listen</b> to capture a key or button.</p>
+
+<h2 id="input-use">8.2 Reading actions in code</h2>
+<pre>void earlyUpdate(game::Entity self, float dt) {
+    (void)dt;
+    const glm::vec2 move = self.axis2("Move");         // or game::actionAxis2(self.world(), "Move")
+    if (self.pressed("Jump")) { /* a jump key was pressed during this tick */ }
+    if (self.down("Fire")) { /* held */ }
+}</pre>
+<p>Read input in <code>earlyUpdate</code> or <code>update</code>, not in <code>frame</code>: "pressed" is true for exactly one fixed tick. For the camera, <code>game::lookAngles(world)</code> returns the player camera's (yaw, pitch) in radians (yaw turns left, pitch looks up) and <code>game::kickLook(world, yaw, pitch)</code> adds recoil.</p>
+
+<h2 id="input-rebind">8.3 Rebinding at run time</h2>
+<p>A rebinding screen needs three calls: <code>game::beginRebind(world, action)</code> makes the next key or mouse button the player presses the new binding of that button action (Escape cancels), <code>game::rebinding(world)</code> tells the UI whether it is still waiting, and <code>game::bindingName(world, action)</code> returns the key's name ("Space", "Mouse Left") for the button label. <code>game::resetBindings(world)</code> restores the file. Changes are stored in <code>user://input.json</code> by <code>game::saveSettings</code> and loaded at the next start; the project file is never modified.</p>
+
+<h2 id="input-player">8.4 The built-in player</h2>
+<p>An entity with a <code>CharacterController</code> whose <code>playerControlled</code> is on reads the actions <b>Move</b>, <b>Run</b>, <b>Crouch</b>, <b>Jump</b> and <b>Look</b>, so those four names must exist in the file (the templates have them). The <code>PlayerCamera</code> component places the camera at the player (first person) or behind it (third person). Mouse sensitivity is the saved cvar <code>input.mouse_sensitivity</code>; the field of view is <code>camera.fov</code> (default 75).</p>
+
+<h1 id="anim">9. Animation</h1>
+
+<h2 id="anim-clips">9.1 Importing and playing clips</h2>
+<p>A glTF/GLB file with a skin and animations imports as a mesh, a skeleton and one clip per animation (they show in the Assets panel as sub-assets). The simplest use is the <code>Animator</code> component with a <code>clip</code> set: it loops that clip, <code>speed</code> scales the playback.</p>
+
+<h2 id="anim-controller">9.2 Animation controllers</h2>
+<p>For anything that changes state (idle, walk, attack) an <code>Animator</code> uses a <b>controller</b>, a JSON file in <code>anim/</code>:</p>
+<pre>{
+  "parameters": [ { "name": "speed", "type": "float" }, { "name": "attack", "type": "trigger" } ],
+  "layers": [ {
+    "name": "base", "initial": "idle",
+    "states": [ { "name": "idle", "clip": "Idle", "loop": true },
+                { "name": "walk", "clip": "Walk", "loop": true },
+                { "name": "hit",  "clip": "Attack" } ],
+    "transitions": [
+      { "from": "idle", "to": "walk", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "greater", "value": 0.1 } ] },
+      { "from": "walk", "to": "idle", "duration": 0.15, "conditions": [ { "parameter": "speed", "compare": "less", "value": 0.1 } ] },
+      { "from": "walk", "to": "hit",  "duration": 0.05, "conditions": [ { "parameter": "attack", "compare": "triggered" } ] },
+      { "from": "hit",  "to": "idle", "duration": 0.1,  "exitTime": 0.95 }
+    ] } ],
+  "events": [ { "clip": "Attack", "time": 0.4, "name": "attack.hit" } ]
+}</pre>
+<ul>
+<li><b>Parameters</b> are <code>float</code>, <code>bool</code> or <code>trigger</code>. Set them with <code>game::setAnimFloat</code>, <code>setAnimBool</code>, <code>triggerAnim</code>. A trigger is consumed by the first transition that uses it.</li>
+<li><b>Transitions</b> cross-fade over <code>duration</code> seconds. A transition fires when all its <code>conditions</code> hold; with <code>exitTime</code> it also waits until that fraction of the state's clip has played. The compare modes are <code>greater</code>, <code>less</code>, <code>greaterEqual</code>, <code>lessEqual</code>, <code>equal</code>, <code>notEqual</code>, <code>isTrue</code>, <code>isFalse</code> and <code>triggered</code>. A parameter may have a <code>"default"</code> value. See the controllers in <code>projects/fps_game/anim/</code>.</li>
+<li><b>Events</b> fire at a time in a clip and are emitted as game events with the animated entity as subject: the name above reaches <code>event(self, "attack.hit")</code>. Use them for footsteps, hit frames and "spawn the projectile now".</li>
+<li><b>Layers</b> run in parallel (an upper-body layer over a locomotion layer). A layer has a <code>mode</code> (<code>override</code> or <code>additive</code>), a <code>weight</code>, and <code>maskRoot</code>, the name of a bone: the layer then affects only that bone and its children (the upper body).</li>
+</ul>
+
+<h2 id="anim-blend">9.3 Blend spaces</h2>
+<p>A state can blend several clips by one or two parameters instead of playing one clip. Walk-to-run by speed is a 1D space; strafing in eight directions is a 2D one:</p>
+<pre>{ "name": "locomotion", "blend": { "x": "moveX", "y": "moveY", "samples": [
+    { "clip": "Idle",      "x": 0,  "y": 0 },
+    { "clip": "WalkFwd",   "x": 0,  "y": 1 },
+    { "clip": "WalkBack",  "x": 0,  "y": -1 },
+    { "clip": "StrafeL",   "x": -1, "y": 0 },
+    { "clip": "StrafeR",   "x": 1,  "y": 0 } ] } }</pre>
+<p><code>x</code> and <code>y</code> name <b>float parameters</b> of the controller (declare them in <code>parameters</code>); each sample sits at a point of that plane and the current parameter values mix the nearby samples. For a 1D space (walk to run by speed) leave <code>y</code> out of the blend and the samples.</p>
+
+<h2 id="anim-root">9.4 Root motion</h2>
+<p>Put <code>"rootMotion": true</code> on a state of the <b>base</b> layer and the movement baked into the clip's root bone (a lunge, a vault) moves the character instead of being played in place. The engine extracts it per play-through and applies it to the entity's <code>CharacterController</code> and <code>Transform</code>. Game code can also read it: <code>game::rootMotionDelta(world, entity)</code> (metres) and <code>game::rootMotionYaw(world, entity)</code> (radians about +Y). The clip should start facing yaw 0 (+Z).</p>
+
+<h2 id="anim-ik">9.5 Inverse kinematics</h2>
+<ul>
+<li><code>IKTarget</code>: makes a bone chain reach a target entity. With <code>mid</code> set it solves a two-bone chain (arm, leg: root, mid, tip); without it the bone looks at the target (head, turret).</li>
+<li><code>FootIK</code>: plants feet on uneven ground. It raycasts under each foot through physics, so the ground needs colliders; it adjusts the hips and bends the legs.</li>
+</ul>
+<p>Both are components you add in the Inspector; their fields (bone names, weights, targets) are in the reference in chapter 17.</p>
+
+<h2 id="anim-ragdoll">9.6 Ragdolls</h2>
+<p>Call <code>game::ragdoll(world, entity, impulse)</code> when something dies: the engine builds capsule bodies and joints from the skeleton, hands the pose over to physics and the character falls. <code>game::endRagdoll</code> blends back to animation (a stunned enemy getting up), <code>game::setRagdollDrive(world, entity, 0..1)</code> makes the bodies follow the animation with a given strength (a hit reaction: set 0.8 and lower it), and <code>game::isRagdoll</code> tells the state. The optional config is a <code>.ragdoll</code> JSON file next to the model:</p>
+<pre>{ "friction": 0.6, "joints": { "UpperArm.L": { "radius": 0.06, "swing": 70, "twist": 40 }, "Finger.L": { "exclude": true } } }</pre>
+<p><code>radius</code> sizes the capsule, <code>swing</code> and <code>twist</code> are the joint limits in degrees, <code>exclude</code> leaves a bone out (fingers, props).</p>
+
+<h1 id="audio">10. Audio</h1>
+
+<h2 id="audio-model">10.1 How sound works</h2>
+<p>The mixer runs at 48 kHz with 32 voices. Sounds go through four buses: <b>master</b>, <b>music</b>, <b>sfx</b> and <b>ui</b>. 3D sounds get distance attenuation and panning from the listener (the camera). When more than 32 sounds play, the one with the lowest <code>priority</code> is stolen. Moving sources get a Doppler shift, a wall between the source and the listener muffles it (a ray from the listener; cutoff 700 Hz, half the gain), and an entity inside a <code>ReverbZone</code> hears the room's reverb.</p>
+<p>Volumes are cvars: <code>audio.volume.master</code>, <code>.music</code>, <code>.sfx</code>, <code>.ui</code>; <code>audio.doppler.*</code> and <code>audio.occlusion.*</code> tune the effects (chapter 16).</p>
+
+<h2 id="audio-sounds">10.2 sounds.json</h2>
+<p>Audio files (OGG, WAV, MP3) go in <code>sounds/</code>. <code>sounds/sounds.json</code> names them and defines <b>sound events</b>, which are what game code plays:</p>
+<pre>{
+  "sounds": { "blaster": "project://sounds/blaster.ogg", "land": "project://sounds/land.ogg" },
+  "events": [
+    { "name": "weapon.fire", "sounds": ["blaster"], "bus": "sfx", "volume": 0.8,
+      "volumeVariation": 0.1, "pitchVariation": 0.5, "spatial": true,
+      "minDistance": 1, "maxDistance": 80, "priority": 5, "maxInstances": 6, "loop": false }
+  ],
+  "footsteps": { "stride": 2.2, "runStride": 3.0 }
+}</pre>
+<table class="ref">
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>sounds</code> (event)</td><td>One or more sound names; one is picked at random each play.</td></tr>
+<tr><td><code>bus</code></td><td>master, music, sfx or ui.</td></tr>
+<tr><td><code>volume</code>, <code>volumeVariation</code>, <code>pitchVariation</code></td><td>Base volume and the random spread applied on each play.</td></tr>
+<tr><td><code>spatial</code>, <code>minDistance</code>, <code>maxDistance</code></td><td>3D positioning: full volume inside <code>minDistance</code>, silent beyond <code>maxDistance</code>.</td></tr>
+<tr><td><code>priority</code>, <code>maxInstances</code></td><td>Which sound survives when voices run out; how many copies of this event may play at once.</td></tr>
+<tr><td><code>loop</code></td><td>For music and ambience.</td></tr>
+</table>
+<p>Play with <code>game::playSound(world, "weapon.fire", position)</code> or <code>self.playSound("weapon.fire")</code>. An unknown name logs an error, so keep names in one place.</p>
+
+<h2 id="audio-foot">10.3 Footsteps and impacts</h2>
+<p>A character with a <code>CharacterController</code> triggers <code>footstep.&lt;surface&gt;</code> every <code>stride</code> metres walked (<code>runStride</code> when running); the surface comes from the ground collider (chapter 18), and <code>footstep.default</code> is used when no event exists for that surface. Physics impacts play <code>impact.&lt;surface&gt;</code> the same way. A new floor type is therefore two steps: name the surface on its collider, add the two events.</p>
+
+<h2 id="audio-zones">10.4 Music, reverb, checking</h2>
+<ul>
+<li>Music: an event with <code>"bus": "music"</code> and <code>"loop": true</code>, played once from a component's <code>start</code>.</li>
+<li><code>ReverbZone</code>: a box component; entities and the listener inside it get the reverb, fields in chapter 17.</li>
+<li>Without speakers: <code>stok_player --audio-dump out.wav</code> writes the mixed stream to a file, and <code>--audio-demo</code> plays a built-in test sound.</li>
+</ul>
+
+<h1 id="fx">11. Particles and visual effects</h1>
+
+<h2 id="fx-particles">11.1 Particle effects</h2>
+<p>A particle effect is a JSON file in <code>particles/</code>. A <b>burst</b> effect emits that many particles at once; the emitter is removed after a short time:</p>
+<pre>{
+  "$type": "stok.ParticleEffect",
+  "additive": true,
+  "burst": 14,
+  "lifetimeMin": 0.35, "lifetimeMax": 0.35,
+  "speedMin": 2.0, "speedMax": 5.0,
+  "coneAngle": 0.9, "radius": 0.0,
+  "sizeStart": 0.04, "sizeEnd": 0.01,
+  "color0": [6.0, 3.0, 0.8, 1.0], "color1": [2.0, 0.4, 0.1, 0.0],
+  "gravity": [0.0, -9.81, 0.0], "drag": 0.4, "softness": 0.0
+}</pre>
+<table class="ref">
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>additive</code></td><td>Add light instead of blending (sparks, fire) or blend normally (smoke).</td></tr>
+<tr><td><code>burst</code></td><td>Number of particles per spawn.</td></tr>
+<tr><td><code>lifetimeMin/Max</code>, <code>speedMin/Max</code></td><td>Random range per particle (seconds, metres per second).</td></tr>
+<tr><td><code>coneAngle</code>, <code>radius</code></td><td>Spread around the emitter direction (radians) and the emitter's spawn radius.</td></tr>
+<tr><td><code>sizeStart/End</code></td><td>Size over the lifetime, metres.</td></tr>
+<tr><td><code>color0/1</code></td><td>RGBA at birth and at death; values above 1 are HDR and make the particles bloom.</td></tr>
+<tr><td><code>gravity</code>, <code>drag</code>, <code>spin</code></td><td>Acceleration, slowing, rotation.</td></tr>
+<tr><td><code>softness</code></td><td>Fades particles near surfaces so they do not cut hard lines (needs depth).</td></tr>
+</table>
+<p>Fire one from code with <code>game::spawnEffect(world, "impact_sparks", hit.point, hit.normal, 0.2f)</code>: the direction is the particles' +Z (use a surface normal for sparks, the barrel direction for a muzzle flash). A <code>ParticleEmitter</code> component placed in a scene emits continuously (fire, smoke). The limit on live particles is <code>render.particles.max</code>; <code>render.particles</code> turns the effect off.</p>
+
+<h2 id="fx-decals">11.2 Decals</h2>
+<p>A decal projects a texture onto the surfaces inside its box (bullet holes, dirt, blood). Add a <code>Decal</code> component in the editor or call <code>game::spawnDecal(world, hit.point, hit.normal, 0.25f)</code> after a raycast. Decals are limited by <code>render.decals</code>.</p>
+
+<h2 id="fx-lights">11.3 Lights</h2>
+<p>The <code>Light</code> component is directional (sun), point or spot, with color, intensity, range and shadows. Clustered shading handles hundreds of lights; shadows use the atlas (<code>render.shadow.atlas_*</code>). More in chapter 14.</p>
+
+<h1 id="ui">12. User interface and localization</h1>
+
+<h2 id="ui-docs">12.1 Documents</h2>
+<p>Menus and HUDs are written in <b>RmlUi</b> (6.3), HTML-like markup with CSS-like styles: <code>ui/&lt;name&gt;.rml</code> plus a <code>.rcss</code> style file. Create one with <b>Create &gt; UI Document</b> in the Assets panel (empty, main menu or HUD starter); PNG images and fonts (<code>engine://ui/fonts</code>, then <code>project://ui/fonts</code>) are found automatically. A document is reloaded when its file changes.</p>
+<pre>&lt;rml&gt;
+&lt;head&gt;&lt;link type="text/rcss" href="menu.rcss"/&gt;&lt;/head&gt;
+&lt;body&gt;
+    &lt;div class="title"&gt;{{tr:menu.title}}&lt;/div&gt;
+    &lt;div class="button" id="start" data-event="start"&gt;{{tr:menu.start}}&lt;/div&gt;
+    &lt;div id="ammo"&gt;&lt;/div&gt;
+    &lt;div class="bar"&gt;&lt;div id="health"&gt;&lt;/div&gt;&lt;/div&gt;
+&lt;/body&gt;
+&lt;/rml&gt;</pre>
+<div class="warn">RmlUi has no default stylesheet: a <code>div</code> is inline until your <code>.rcss</code> says <code>div { display: block; }</code>. Start from the templates' <code>menu.rcss</code> instead of an empty file.</div>
+
+<h2 id="ui-code">12.2 Driving the UI from code</h2>
+<pre>void start(game::Entity self) {
+    game::uiShow(self.world(), "hud");                       // ui/hud.rml
+    game::uiSetText(self.world(), "hud", "ammo", "30 / 90"); // element with id="ammo"
+    game::uiSetValue(self.world(), "hud", "health", 0.75f);  // the bar element's width: 75 %
+}
+void frame(game::Entity self, float dt) {
+    (void)dt;
+    for (const std::string&amp; e : game::uiEvents(self.world())) {   // buttons with data-event="..."
+        if (e == "start") { game::uiHide(self.world(), "main_menu"); game::setMenuOpen(self.world(), false); }
+        if (e == "quit")  { game::quitGame(self.world()); }
+    }
+}</pre>
+<p>A menu is: <code>uiShow</code> the document, <code>setMenuOpen(world, true)</code> (frees the mouse, switches the input context, pauses the game), then handle <code>uiEvents</code>. <code>ui.scale</code> scales the whole interface.</p>
+
+<h2 id="ui-settings">12.3 Settings menus</h2>
+<p>Settings are cvars (chapter 16). A settings screen reads a value with <code>game::setting(world, "audio.volume.master")</code>, writes it with <code>game::setSetting(world, name, value)</code> (it returns false for a bad name or value) and stores the choices with <code>game::saveSettings(world)</code>. Video options work live: <code>window.display_mode</code>, <code>window.width</code>, <code>window.height</code>, <code>render.quality</code> (chapter 14).</p>
+
+<h2 id="ui-loc">12.4 Localization</h2>
+<p>Text shown to players goes in language files <code>loc/&lt;language&gt;.json</code>, flat objects from key to text:</p>
+<pre>{ "menu.start": "Start", "hud.ammo": "Ammo: {0} / {1}", "pickup.coin.one": "{0} coin", "pickup.coin.other": "{0} coins" }</pre>
+<ul>
+<li>In code: <code>game::tr(world, "hud.ammo", {"30", "90"})</code> substitutes <code>{0}</code>, <code>{1}</code>; <code>game::trPlural(world, "pickup.coin", count, {std::to_string(count)})</code> picks <code>.one</code> or <code>.other</code>.</li>
+<li>In <code>.rml</code> documents write <code>{{tr:menu.start}}</code>.</li>
+<li>The language is the cvar <code>game.language</code> (a file name without <code>.json</code>, saved with the settings). A missing key falls back to the project setting <code>fallbackLanguage</code> (default <code>en</code>) and, as a last resort, shows the key itself, so a missing translation is visible in the game and never crashes.</li>
+</ul>
+
+<h1 id="materials">13. Materials</h1>
+
+<h2 id="materials-file">13.1 The material file</h2>
+<p>A material is a small JSON file with the extension <code>.mat</code> anywhere under your project's <code>assets</code> folder. The editor's material inspector (section 2.9) writes it; you can also edit it by hand. It uses the metallic-roughness PBR model of glTF:</p>
+<pre>{
+  "shader": "mesh",
+  "baseColorFactor": [1, 1, 1, 1],
+  "emissiveFactor": [0, 0, 0],
+  "metallicFactor": 0.0,
+  "roughnessFactor": 0.6,
+  "alphaMode": "opaque",
+  "alphaCutoff": 0.5,
+  "doubleSided": false,
+  "textures": { "baseColor": "&lt;guid&gt;", "normal": "&lt;guid&gt;", "metallicRoughness": "&lt;guid&gt;", "occlusion": "&lt;guid&gt;", "emissive": "&lt;guid&gt;" }
+}</pre>
+<table class="ref">
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>shader</code></td><td>Optional name, 1 to 31 characters; leave it at <code>mesh</code>.</td></tr>
+<tr><td><code>baseColorFactor</code></td><td>Linear RGBA multiplied with the base color texture (the color alone when there is none).</td></tr>
+<tr><td><code>metallicFactor</code>, <code>roughnessFactor</code></td><td>0 to 1; multiplied with the metallicRoughness texture (green = roughness, blue = metallic).</td></tr>
+<tr><td><code>emissiveFactor</code></td><td>Light the surface gives off (HDR values above 1 bloom).</td></tr>
+<tr><td><code>alphaMode</code></td><td><code>opaque</code>, <code>mask</code> (cut out at <code>alphaCutoff</code>: leaves, fences) or <code>blend</code> (glass, sorted transparency).</td></tr>
+<tr><td><code>doubleSided</code></td><td>Draw both faces (foliage, thin cloth).</td></tr>
+<tr><td><code>textures</code></td><td>Texture assets by GUID; the editor's pickers fill these in.</td></tr>
+</table>
+<p>Unknown keys or wrong types are errors that name the key, and the cooker refuses the file. Texture GUIDs are the 32-digit ids from the textures' <code>.meta</code> files; the editor's texture pickers fill them in for you.</p>
+
+<h2 id="materials-use">13.2 Using materials</h2>
+<p>A <code>MeshRenderer</code> has a <code>model</code> and a <code>material</code> field. Several entities can share one material file; changing it updates all of them, and the material hot-reloads when the file is saved (section 15.3). A <code>Decal</code> also takes a material (chapter 11).</p>
+
+<h1 id="rendering">14. Rendering, lighting and effects</h1>
+
+<p>The renderer is a clustered forward renderer on Vulkan 1.3 with a render graph, reversed-Z depth and HDR internally. Everything below is controlled by cvars (full table in chapter 16), set on the command line with <code>--set name=value</code>, in the Project Settings, or live from the console.</p>
+
+<h2 id="rendering-quality">14.1 Quality presets</h2>
+<p><code>render.quality</code> is <code>low</code>, <code>medium</code>, <code>high</code> or <code>ultra</code>. A preset sets many cvars at once, but a value you set yourself (config file, <code>--set</code>) still wins over the preset.</p>
+<table class="ref">
+<tr><th>Cvar</th><th>low</th><th>medium</th><th>high</th><th>ultra</th></tr>
+<tr><td><code>render.shadow.size</code></td><td>1024</td><td>2048</td><td>2048</td><td>4096</td></tr>
+<tr><td><code>render.shadow.pcf</code></td><td>0</td><td>1</td><td>1</td><td>2</td></tr>
+<tr><td><code>render.shadow.atlas_size</code></td><td>1024</td><td>2048</td><td>2048</td><td>4096</td></tr>
+<tr><td><code>render.shadow.atlas_budget</code></td><td>4</td><td>8</td><td>16</td><td>32</td></tr>
+<tr><td><code>render.max_anisotropy</code></td><td>4</td><td>8</td><td>16</td><td>16</td></tr>
+<tr><td><code>render.bloom.strength</code></td><td>0</td><td>0.04</td><td>0.04</td><td>0.04</td></tr>
+<tr><td><code>render.taa</code>, <code>render.gtao</code>, <code>render.reflection_probes</code></td><td>off</td><td>on</td><td>on</td><td>on</td></tr>
+<tr><td><code>render.dof.samples</code></td><td>8</td><td>12</td><td>16</td><td>24</td></tr>
+<tr><td><code>render.motion_blur.samples</code></td><td>6</td><td>8</td><td>12</td><td>16</td></tr>
+<tr><td><code>render.particles.max</code></td><td>4096</td><td>8192</td><td>16384</td><td>32768</td></tr>
+<tr><td><code>render.scale</code></td><td>0.67</td><td>0.77</td><td>1</td><td>1</td></tr>
+</table>
+<p>All presets keep <code>render.lightmaps</code>, <code>render.decals</code>, <code>render.particles</code> and <code>render.clustered</code> on, and <code>render.ssr</code>, <code>render.fog</code>, <code>render.dof</code> and <code>render.motion_blur</code> off: those four are opt-in looks that you switch on per game. Offer <code>render.quality</code> in your settings menu with <code>game::setSetting</code>.</p>
+
+<h2 id="rendering-lights">14.2 Lights and shadows</h2>
+<ul>
+<li><b>Light</b> component: <code>kind</code> (directional, point, spot), <code>color</code>, <code>intensity</code>, <code>range</code>, <code>castsShadows</code>. One directional light is the sun; the cvars <code>render.environment.*</code> set the sky and image-based ambient light.</li>
+<li>Shadows: cascaded maps for the sun (<code>render.shadow.size</code>, <code>.distance</code>, <code>.lambda</code> for the cascade split, <code>.stabilize</code> against shimmering) and an atlas for point and spot lights (<code>render.shadow.atlas_*</code>). Acne and peter-panning are tuned with <code>render.shadow.depth_bias</code> and <code>.normal_bias</code>.</li>
+<li>Exposure: <code>render.exposure.auto</code> adapts to brightness (<code>.speed</code>), or fix it with <code>render.exposure.ev</code>. <code>render.tonemap</code> is <code>neutral</code>, <code>none</code>, <code>reinhard</code> or <code>aces</code>.</li>
+</ul>
+
+<h2 id="rendering-bake">14.3 Lightmaps and reflection probes</h2>
+<p>Static geometry can have baked global illumination. Mark objects <code>Static</code> (the tag component), then bake with the player on a GPU that supports ray queries (exit code 4 otherwise): <code>stok_player --project P --scene S --bake-lightmaps</code>. The result is stored with the project and used when <code>render.lightmaps</code> is on. The baker's cvars are <code>lightmap.bake.samples</code>, <code>.bounces</code>, <code>.texel_density</code>, <code>.atlas_size</code>, <code>.denoise</code> and <code>.seed</code>: more samples and bounces for the final bake, a lower density for a quick preview.</p>
+<p>A <code>ReflectionProbe</code> box captures its surroundings into a cube map (<code>extents</code>, <code>resolution</code>, <code>blendDistance</code>, <code>importance</code>); shiny surfaces inside it reflect the room instead of the sky. Place one per room. <code>render.reflection_probes</code> turns them on; <code>render.ssr</code> adds screen-space reflections on top (<code>.max_steps</code>, <code>.thickness</code>, <code>.intensity</code>).</p>
+
+<h2 id="rendering-post">14.4 Post-processing</h2>
+<table class="ref">
+<tr><th>Effect</th><th>Switch</th><th>Main controls</th></tr>
+<tr><td>Ambient occlusion (GTAO)</td><td><code>render.gtao</code></td><td><code>.radius</code>, <code>.intensity</code></td></tr>
+<tr><td>Temporal anti-aliasing</td><td><code>render.taa</code></td><td><code>.weight</code>, <code>render.sharpness</code></td></tr>
+<tr><td>Upscaling (FSR 1)</td><td><code>render.scale</code> below 1</td><td>renders smaller and scales up</td></tr>
+<tr><td>Bloom</td><td><code>render.bloom.strength</code></td><td>0 turns it off</td></tr>
+<tr><td>Fog</td><td><code>render.fog</code></td><td><code>.density</code>, <code>.color</code>, <code>.height</code>, <code>.height_falloff</code>, <code>.anisotropy</code>, <code>.max_distance</code>; <code>FogVolume</code> components add local fog</td></tr>
+<tr><td>Depth of field</td><td><code>render.dof</code></td><td><code>.samples</code>, <code>.max_radius</code>; focus comes from the camera's <code>focusDistance</code>, <code>focalLength</code>, <code>aperture</code></td></tr>
+<tr><td>Motion blur</td><td><code>render.motion_blur</code></td><td><code>.samples</code>, <code>.shutter</code>, <code>.max</code></td></tr>
+<tr><td>Color grading</td><td><code>render.grading.enabled</code></td><td><code>.temperature</code>, <code>.tint</code>, <code>.lift</code>, <code>.gamma</code>, <code>.gain</code>, <code>.contrast</code>, <code>.saturation</code>, <code>.lut</code> (a .cube file) with <code>.lut_strength</code></td></tr>
+</table>
+<p><b>PostVolume</b> makes grading local: a box with its own temperature, tint, lift, gamma, gain, contrast and saturation, blended in over <code>blendDistance</code> when the camera is inside, with a <code>priority</code> when volumes overlap. Use it for a red alarm room or a cold cave without changing the global look.</p>
+
+<h2 id="rendering-perf">14.5 Performance switches</h2>
+<p>When a scene is too slow, in this order: lower <code>render.scale</code> (FSR), turn off <code>render.ssr</code> and <code>render.dof</code>, reduce <code>render.shadow.size</code> and <code>render.shadow.atlas_budget</code>, lower <code>render.particles.max</code>. <code>render.max_fps</code> caps the rate to save power. The performance overlay (<code>perf.overlay</code>, section 19.4) shows where the time goes. Large scenes benefit from GPU culling and meshlets (<code>render.gpu_cull</code>, <code>render.meshlets</code>) and from the level-of-detail controls <code>render.lod_bias</code> and <code>render.lod_force</code>.</p>
+
+<h1 id="assets">15. Assets, the cooker and exporting</h1>
+
+<h2 id="assets-pipeline">15.1 From source file to game asset</h2>
+<p>You work with ordinary files (glTF, PNG, WAV, OGG). Every source file has a <code>.meta</code> sidecar that stores its stable GUID and import settings; scenes refer to assets by GUID, so renaming or moving a file in the editor never breaks a scene. The <b>cooker</b> converts sources into engine formats (<code>.stok</code> files: compressed textures with mip maps, optimized meshes) in the cache. The editor cooks in the background when you add or change a file, and the Assets panel shows the progress. Cooked data is a cache: deleting <code>cache/</code> only costs time.</p>
+<p>Always copy a file together with its <code>.meta</code> (or let the editor do it); a file without a meta gets a new GUID and scenes that used the old one lose the reference. <code>stok_cooker scan --project P --fix</code> finds and repairs missing metas and reports duplicates.</p>
+
+<h2 id="assets-cooker">15.2 The cooker command</h2>
+<table class="ref">
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>stok_cooker scan --project P [--fix]</code></td><td>Lists assets and problems; <code>--fix</code> creates missing metas.</td></tr>
+<tr><td><code>stok_cooker cook --project P [--only guid] [--force] [--fast] [--progress-file F]</code></td><td>Cooks everything that changed (or one asset, or everything again with <code>--force</code>); <code>--fast</code> trades compression quality for speed.</td></tr>
+<tr><td><code>stok_cooker pack --project P --out file.stokpak [--engine folder]</code></td><td>Packs cooked assets into one archive.</td></tr>
+<tr><td><code>stok_cooker export --project P --out DIR [--bin BINDIR] [--zip]</code></td><td>Makes a shippable game (section 15.3).</td></tr>
+</table>
+<p>With <code>--only</code>, a GUID is the 32-digit id from the asset's <code>.meta</code>.</p>
+
+<h2 id="assets-hot">15.3 Hot reload</h2>
+<p>In the editor, saving a changed texture, model or material cooks it in the background and swaps it in. Data files reload while the game runs (<code>data.hot_reload</code>, on by default); the player can also watch the asset folder (<code>asset.hot_reload</code>, development builds only). Code reloads are separate (<code>game.hot_reload</code>, chapter 5).</p>
+
+<h2 id="export">15.4 Exporting a game</h2>
+<p>Build your game module in <b>Release</b> against the SDK, then use <b>File &gt; Export Game...</b> in the editor, or on the command line:</p>
+<pre>stok_cooker export --project C:\games\MyGame --out C:\Builds\MyGame --zip</pre>
+<p>Use the SDK's release <code>stok_cooker</code> for a release export. The export folder contains:</p>
+<ul>
+<li>the player executable and the engine DLLs, your game module, and the Microsoft C++ runtime DLLs next to them (app-local, so the game runs on a PC without Visual Studio);</li>
+<li><code>game/&lt;name&gt;.stokpak</code>: your cooked assets in one archive;</li>
+<li><code>stok_launch.txt</code>, which names the project the player opens.</li>
+</ul>
+<p><code>--zip</code> also writes a ZIP of the folder, ready to upload. Settings, saves and crash reports of the installed game go to <code>%APPDATA%\Stokbrot\&lt;project&gt;</code>. Test the export on a clean machine or user account before you ship: start it, play a level, save, quit, start again, load.</p>
+
+<h1 id="cvars">16. Cvar reference</h1>
+<p>A <b>cvar</b> is a named setting: <code>render.shadow.size</code>, <code>audio.volume.master</code>. Cvars can be set from the console (section 19.1), in the Project Settings, with <code>--set name=value</code>, in a config file, or from code with <code>game::setSetting</code>. "Saved" cvars are written by <code>game::saveSettings</code> and restored on the next start. A value from <code>--set</code> wins over the saved one, which wins over a quality preset, which wins over the default. The tables below are generated from the engine itself, so they always match the build.</p>
+<!--CVARS-->
+
+<h1 id="components">17. Component reference</h1>
+<p>The built-in components, with the fields shown in the Inspector (generated from the engine's reflection data). A <i>tag</i> has no fields: it only marks an entity. Your own components are listed in the Add Component menu after the built-in ones.</p>
+<!--COMPONENTS-->
+
+<h1 id="physics">18. Physics, the character and navigation</h1>
+
+<h2 id="physics-bodies">18.1 Bodies and colliders</h2>
+<p>Physics is Jolt 5.6. Units are meters, kilograms and seconds; gravity is (0, -9.81, 0). An entity takes part by having a <code>RigidBody</code> and a <code>Collider</code> (section 2.4: Add Component).</p>
+<table class="ref">
+<tr><th>Kind (<code>RigidBody.kind</code>)</th><th>Behaviour</th></tr>
+<tr><td>static</td><td>Never moves: floors, walls. Cheap; also what the navigation mesh is built from.</td></tr>
+<tr><td>kinematic</td><td>Moved by you (doors, elevators, moving platforms); pushes dynamic bodies but is not pushed.</td></tr>
+<tr><td>dynamic</td><td>Simulated: falls, collides, can be pushed with <code>addForce</code>/<code>addImpulse</code>. <code>mass</code> 0 means "from the collider volume at 1000 kg/m³".</td></tr>
+</table>
+<p>The collider <code>shape</code> is <code>box</code> (<code>halfExtents</code>), <code>sphere</code> (<code>radius</code>) or <code>capsule</code> (<code>radius</code> and <code>halfHeight</code>, the half of the straight part). The entity's scale multiplies these sizes. Complex shapes are built from several simple colliders on child entities; there are no mesh colliders.</p>
+<p>Other body fields: <code>friction</code>, <code>restitution</code> (bounciness), <code>linearDamping</code> and <code>angularDamping</code> (air drag), <code>gravityFactor</code> (0 floats, 0.3 drifts).</p>
+
+<h2 id="physics-layers">18.2 Layers and triggers</h2>
+<p>Every collider lives in a <b>layer</b> (the <code>layer</code> field; empty means <code>static</code> for static bodies and <code>dynamic</code> for the others). The engine provides four:</p>
+<table class="ref">
+<tr><th>Layer</th><th>Collides with</th></tr>
+<tr><td><code>static</code></td><td>dynamic, character</td></tr>
+<tr><td><code>dynamic</code></td><td>static, dynamic, character, trigger</td></tr>
+<tr><td><code>character</code></td><td>static, dynamic, character, trigger</td></tr>
+<tr><td><code>trigger</code></td><td>dynamic, character</td></tr>
+</table>
+<p>A <b>trigger</b> is a collider with <code>trigger</code> ticked: it reports bodies that enter and leave but blocks nothing (static or kinematic bodies only). Fill <code>enterEvent</code> and <code>exitEvent</code> with event names; when a body enters, the game event fires with the entering entity as subject, and your <code>game::onEvent</code> handler or a component's <code>event</code> hook receives it (chapter 6). A solid collider reports contacts only with <code>contactEvents</code> ticked.</p>
+<p>Queries (<code>raycast</code>, <code>sphereCast</code>, <code>overlapSphere</code> and so on) take a <code>PhysicsQuery</code>: a <code>layerMask</code> (bit n = layer n in the order of the table) and an entity to <code>ignore</code>. Triggers never block a ray.</p>
+
+<h2 id="physics-surfaces">18.3 Surfaces</h2>
+<p>The <code>surface</code> field of a collider names what the material is made of. The available names are <code>default</code>, <code>stone</code>, <code>metal</code>, <code>flesh</code>, <code>wood</code> and <code>dirt</code>. Raycasts report the surface they hit, and footsteps and impacts use it to pick the sounds <code>footstep.&lt;surface&gt;</code> and <code>impact.&lt;surface&gt;</code> (section 10.4).</p>
+
+<h2 id="physics-character">18.4 The character controller</h2>
+<p>Add <code>CharacterController</code> for a player or a monster: a capsule that walks, climbs steps, slides along walls and stays on slopes. It is not a rigid body.</p>
+<table class="ref">
+<tr><th>Field</th><th>Meaning</th></tr>
+<tr><td><code>walkSpeed</code>, <code>runSpeed</code>, <code>crouchSpeed</code></td><td>Meters per second.</td></tr>
+<tr><td><code>jumpHeight</code></td><td>How high the feet rise; 0 disables jumping. The engine computes the launch speed from gravity.</td></tr>
+<tr><td><code>radius</code>, <code>height</code>, <code>crouchHeight</code></td><td>Capsule size. The character can only stand up again where there is room.</td></tr>
+<tr><td><code>stepHeight</code>, <code>maxSlopeDegrees</code></td><td>The tallest step it climbs and the steepest slope it can stand on.</td></tr>
+<tr><td><code>groundAcceleration</code>, <code>airAcceleration</code>, <code>friction</code></td><td>How quickly it reaches the wanted speed and stops; 0 = instantly.</td></tr>
+<tr><td><code>playerControlled</code></td><td>Moved by the input actions <code>Move</code>, <code>Jump</code>, <code>Crouch</code> and <code>Run</code> (chapter 8).</td></tr>
+<tr><td><code>customMovement</code></td><td>Your code sets the whole velocity every tick with <code>game::moveCharacter</code> and owns gravity and jumping (a dash, a swim, a ladder).</td></tr>
+</table>
+<p>A <code>PlayerCamera</code> on the camera entity gives a first person view or a third person view (<code>armLength</code>, <code>shoulderOffset</code>); <code>follow</code> names the entity to follow, empty = the first player-controlled character. <code>game::characterState</code> tells whether the character is on the ground, crouching and so on.</p>
+
+<h2 id="physics-nav">18.5 Navigation</h2>
+<p>Enemies find their way with a navigation mesh (Recast and Detour). The mesh is built when the scene loads from the <b>static box colliders</b>, and rebuilt when they change; it is not stored on disk. So: give floors, ramps and walls static box colliders, and there is a walkable surface.</p>
+<ol>
+<li>Give the enemy <code>NavAgent</code> and <code>CharacterController</code>.</li>
+<li>Call <code>game::navMoveTo(world, enemy, target, speed)</code>; the engine walks it along the path with <code>NavAgent.velocity</code> and the character moves.</li>
+<li>Read <code>NavAgent.state</code> (0 idle, 1 moving, 2 arrived, 3 unreachable, 4 stuck, 5 off mesh) in <code>update</code> to decide what to do next.</li>
+</ol>
+<p><code>game::navPath</code> returns a route without moving anyone, useful to ask "can I reach that cover point, and how far is it?". Several agents avoid each other.</p>
+
+<h1 id="debug">19. Debugging and profiling</h1>
+
+<h2 id="debug-log">19.1 The log</h2>
+<p>Everything the engine and your code report goes through the log, in categories (<code>core</code>, <code>asset</code>, <code>autocook</code>, <code>nav.runtime</code>, <code>anim.runtime</code>, <code>crash</code> and so on). In the editor, the Console's <b>Log</b> tab filters by level, category and text. In the player, <code>--log FILE</code> writes a file and <code>--log-level LEVEL</code> sets the minimum level (<code>trace</code>, <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>critical</code>, <code>off</code>); the cvar <code>log.level</code> does the same for all categories. Treat every <code>warn</code> and <code>error</code> as a bug in your content or code: a clean run has none.</p>
+
+<h2 id="debug-cvars">19.2 Cvars live</h2>
+<p>Open the Console's <b>CVars</b> tab (section 2.11) to change a setting while the game runs: shadow quality, fog, exposure, the tick rate. Once a value looks right, put it in the Project Settings or in your game's settings menu (<code>game::setSetting</code>). Cvars marked "read when the player starts" in chapter 16 need a restart to take effect.</p>
+
+<h2 id="debug-stats">19.3 Stats and headless runs</h2>
+<p>Every system reports counters (draw calls, entities, physics bodies, audio voices, nav queries...). The editor's <b>Stats</b> tab shows them live. The player writes them to a file:</p>
+<pre>stok_player --project C:\games\MyGame --headless --frames 600 --stats stats.json --screenshot last.png</pre>
+<p><code>--headless</code> opens no window; <code>--fixed-dt 0.016667</code> makes the run deterministic (same frames, same ticks, same result every time), which is what you want for automated tests. The stats file has a <code>counters</code> object; <code>log.errors</code> counts logged errors and <code>gpu.validation.errors</code> the Vulkan validation messages: both should be 0. <code>--input-script FILE</code> plays scripted input (chapter 8) and <code>--input-trace FILE</code> records what the game saw, so a bug that needs "walk forward, jump, shoot" can be reproduced in a test without a person.</p>
+
+<h2 id="debug-perf">19.4 The performance overlay</h2>
+<p>Set <code>perf.overlay=true</code> (command line <code>--set perf.overlay=true</code>, or the CVars tab) to draw a CPU and GPU frame-time graph and a table of GPU time per render pass. Read it from the top: if the CPU time is higher than the GPU time, look at your <code>update</code> hooks and the number of entities; if the GPU time is higher, look at the pass table and the switches in section 14.5.</p>
+
+<h2 id="debug-gpu">19.5 Validation and graphics problems</h2>
+<p>The Vulkan validation layer (<code>gpu.validation</code>) reports misuse of the GPU API as log errors. <code>gpu.sync_validation=true</code> adds synchronization checks. <code>render.debug_view</code> switches the renderer to show a single intermediate buffer, which tells a lighting problem from a material problem. <code>gpu.present_mode</code> selects vsync (<code>fifo</code>), <code>mailbox</code> or <code>immediate</code>.</p>
+
+<h2 id="debug-draw">19.6 Debug lines and Tracy</h2>
+<p>The header <code>stok/core/debug_draw.hpp</code> is a collector of debug lines, boxes and spheres that the renderer draws on top of the frame; the engine's physics and navigation use it. It is not part of the gameplay façade. The engine also marks its systems with Tracy zones, but Tracy is compiled in only in the <code>dev</code> preset when you build the engine from source; the SDK and release builds contain no profiler code.</p>
+
+<h2 id="debug-crash">19.7 Crash reports</h2>
+<p>If the player crashes (access violation, uncaught C++ exception, abort), it writes <code>&lt;program&gt;_&lt;time&gt;.dmp</code> (a minidump) and a <code>.log</code> with the last 200 log lines into <code>user://crashes</code>, i.e. <code>%APPDATA%\Stokbrot\&lt;project&gt;\crashes</code>, and shows a message box. Ask players to send you both files. <code>python tools/symbolize_dump.py file.dmp BINDIR</code> prints the stack of a dump; it needs the Debugging Tools for Windows (<code>cdb</code>) and the PDB files of your Release build. The export does not ship PDBs, so keep them for every version you publish. <code>--crash-test access|abort|exception</code> crashes on purpose to test the setup.</p>
+
+<h2 id="debug-hot">19.8 Hot reload of code and data</h2>
+<p>With <code>game.hot_reload</code> on, rebuilding your game module replaces the code while the game runs, keeping component values (chapter 5). Data files (<code>data.hot_reload</code>, default on) reload when saved. Asset hot reload in the player (<code>asset.hot_reload</code>) is for development builds; in the editor, the auto-cook does the equivalent (section 15.1).</p>
+
+<h1 id="cli">20. Command-line reference</h1>
+<p>Exit codes of the player: <b>0</b> ok, <b>1</b> runtime failure, <b>2</b> usage error (also a bad <code>--set</code>), <b>3</b> an input file is missing or invalid, <b>4</b> a feature is not available (for example baking lightmaps on a GPU without ray query).</p>
+
+<h2 id="cli-player">20.1 stok_player</h2>
+<table class="ref">
+<tr><th>Flag</th><th>Meaning</th></tr>
+<tr><td><code>--project DIR</code></td><td>Open this project (its start scene, game module, settings).</td></tr>
+<tr><td><code>--scene PATH</code></td><td>Start with this scene (<code>project://scenes/x.scene</code>) instead of the start scene.</td></tr>
+<tr><td><code>--save-scene PATH</code></td><td>Write the scene at the end of the run.</td></tr>
+<tr><td><code>--headless</code></td><td>No window (SDL dummy video driver); for tests.</td></tr>
+<tr><td><code>--headless-vulkan</code></td><td>Headless, but with a real Vulkan device (needed to render screenshots).</td></tr>
+<tr><td><code>--relative-mouse</code></td><td>Start with the mouse captured.</td></tr>
+<tr><td><code>--frames N</code></td><td>Stop after N frames.</td></tr>
+<tr><td><code>--fixed-dt SECONDS</code></td><td>Deterministic time step: every frame advances exactly this long.</td></tr>
+<tr><td><code>--stats FILE</code>, <code>--screenshot FILE.png</code></td><td>Write the counters (JSON) and the last frame.</td></tr>
+<tr><td><code>--input-script FILE</code>, <code>--input-trace FILE</code></td><td>Play scripted input; record the input state of every frame.</td></tr>
+<tr><td><code>--set NAME=VALUE</code></td><td>Set a cvar (repeatable); wins over every config file.</td></tr>
+<tr><td><code>--user-dir DIR</code></td><td>Where settings, saves and crash reports go (default <code>%APPDATA%\Stokbrot\&lt;project&gt;</code>).</td></tr>
+<tr><td><code>--save-config</code></td><td>Write the changed cvars to the user's <code>user.cfg</code>.</td></tr>
+<tr><td><code>--log FILE</code>, <code>--log-level LEVEL</code></td><td>Log file and minimum level.</td></tr>
+<tr><td><code>--bake-lightmaps</code></td><td>Bake lightmaps for the scene's Static meshes and exit (section 14.3).</td></tr>
+<tr><td><code>--dump-reference FILE</code></td><td>Write every cvar and component as JSON (chapters 16 and 17 of this manual come from it).</td></tr>
+<tr><td><code>--force-no-ray-query</code></td><td>With <code>--bake-lightmaps</code>: behave as if the GPU had no ray query.</td></tr>
+<tr><td><code>--audio-demo</code>, <code>--audio-dump FILE</code></td><td>Play a demo sound; render audio offline into a WAV.</td></tr>
+<tr><td><code>--benchmark NAME</code>, <code>--bench-out FILE</code></td><td>Run a named benchmark and write its percentiles.</td></tr>
+<tr><td><code>--seed N</code></td><td>Random seed, recorded in the stats.</td></tr>
+<tr><td><code>--crash-test access|abort|exception</code></td><td>Crash on purpose (section 19.7).</td></tr>
+<tr><td><code>-h</code></td><td>Help.</td></tr>
+</table>
+
+<h2 id="cli-editor">20.2 stok_editor</h2>
+<table class="ref">
+<tr><th>Flag</th><th>Meaning</th></tr>
+<tr><td><code>--project DIR</code></td><td>Open a project directly.</td></tr>
+<tr><td><code>--new-project NAME [--template ID] [--dir PATH]</code></td><td>Create a project from a template and exit.</td></tr>
+<tr><td><code>--list-templates</code>, <code>--templates-dir DIR</code></td><td>List templates; use another template folder.</td></tr>
+<tr><td><code>--headless</code>, <code>--frames N</code>, <code>--width</code>, <code>--height</code></td><td>Run without a window for N frames at a given size.</td></tr>
+<tr><td><code>--screenshot FILE</code>, <code>--stats FILE</code></td><td>Save the last frame; write counters.</td></tr>
+<tr><td><code>--user-dir DIR</code></td><td>Settings folder (use a scratch folder in tests).</td></tr>
+<tr><td><code>--input-script FILE</code></td><td>Scripted input.</td></tr>
+<tr><td><code>--wait-for-cook</code></td><td>With <code>--frames</code>: keep running until the background cook has finished.</td></tr>
+<tr><td><code>--test-do FRAME:ACTION[:ARG]</code></td><td>Do an editor action at a frame (for example <code>3:add_plane</code>, <code>8:save</code>); for scripted editor tests.</td></tr>
+<tr><td><code>--perf-panel</code>, <code>--reset-layout</code></td><td>Show the performance panel; forget the saved window layout.</td></tr>
+<tr><td><code>--help</code></td><td>Help.</td></tr>
+</table>
+
+<h2 id="cli-cooker">20.3 stok_cooker</h2>
+<p>See section 15.2 for <code>scan</code>, <code>cook</code>, <code>pack</code> and <code>export</code>.</p>
+
+<h2 id="cli-sdk">20.4 Building your game</h2>
+<pre>cmake -S code -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=C:\stokbrot-sdk
+cmake --build build</pre>
+<p>Run this in a "Developer PowerShell for VS 2022". The editor's <b>Code &gt; Build Code</b> (Ctrl+B) does the same. <code>find_package(Stokbrot)</code> and <code>stok_add_game_module</code> are explained in chapter 1.</p>
+
+
+</body>
+</html>
