@@ -1,0 +1,25 @@
+ ____  _        _    _               _
+/ ___|| |_ ___ | | _| |__  _ __ ___ | |_
+\___ \| __/ _ \| |/ / '_ \| '__/ _ \| __|
+ ___) | || (_) |   <| |_) | | | (_) | |_
+|____/ \__\___/|_|\_\_.__/|_|  \___/ \__|   E N G I N E   0.2.0
+
+
+  Stokbrot Editor.cmd             open the editor
+  New Project.cmd                 make a game and open it in the editor
+  Open Manual.cmd                 the manual (PDF)
+  Create Desktop Shortcuts.cmd    put the editor and the manual on your desktop
+
+  bin\      the engine programs (stok_editor, stok_player, stok_cooker)
+  include\  headers for your game code
+  lib\      libraries and the CMake package (find_package(Stokbrot))
+
+
+FIRST GAME IN FIVE MINUTES
+
+  1. Double-click "New Project.cmd" and type a name.
+  2. The editor opens your project. Add objects, press Play.
+  3. To write game code you need Visual Studio 2022 (C++ tools), CMake and
+     Ninja. The manual, chapter 1, shows the two commands to build it.
+
+The manual covers everything else, starting from zero.

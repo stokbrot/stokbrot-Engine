@@ -65,6 +65,13 @@ configure = "cmake --preset sdk" + (" --fresh" if args.fresh else "")
 step("configure", configure, prefix)
 step("build", "cmake --build --preset sdk", prefix)
 step("install", f'cmake --install build/sdk --prefix "{out}"', prefix)
+for f in (REPO / "tools" / "sdk_root").iterdir():  # launchers and START HERE.txt at the SDK root, so nobody has to dig into bin/
+    shutil.copy2(f, out / f.name)
+manual = REPO / "docs" / "manual" / "Stokbrot_Engine_Manual.pdf"
+if manual.exists():
+    shutil.copy2(manual, out / manual.name)
+else:
+    print("note: no manual PDF found (python tools/make_manual.py); the SDK ships without it")
 if args.zip:
     start = time.perf_counter()
     archive = shutil.make_archive(str(out), "zip", root_dir=str(out))
